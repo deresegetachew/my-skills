@@ -13,6 +13,7 @@ My reusable skills for Claude Code, kept in one place so every project can use t
 | **nestjs-best-practices** | 40 NestJS rules in 10 categories, each with a wrong and a right example. |
 | **study-notes** | Builds and fills an Astro site for study notes. |
 | **saas-launch-playbook** | What worked taking a SaaS to staging and toward its first payment: hosting, Cloudflare, Terraform, secrets, email, Stripe and tax, CI, costs. |
+| **requirements-flows** | Requirements as flows: interview for every case and edge case, then one commentable page with sequence diagrams, decision flows and a cases table per step. |
 | **design** | The design process from idea to done: settle the business first, brief, wide round, reviews by buyer panels that skim, then iterate with the owner's page comments to a target score. |
 
 <br>
