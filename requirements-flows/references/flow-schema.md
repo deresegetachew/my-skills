@@ -9,7 +9,7 @@ Write ONE JSON file per area: an array of flow objects. Plain English, short sen
   "title": "Sign up with an email code",
   "who": "New owner",                    // the person
   "trigger": "Taps Build my guide on the home page",
-  "journeys": ["J3.1", "J3.2"],          // step ids from docs/journeys.md that this flow covers
+  "journeys": ["J3.1", "J3.2"],          // step ids from the journeys document that this flow covers
   "summary": "Two or three sentences: what happens end to end.",
   "sequence": "sequenceDiagram\n  autonumber\n  actor O as Owner\n  participant S as Studio\n  participant A as API\n  ...",
   "flow": "flowchart TD\n  A[Start] --> B{Code right?}\n  ...",   // decisions and branches; optional for trivial flows
@@ -22,7 +22,9 @@ Write ONE JSON file per area: an array of flow objects. Plain English, short sen
       "status": "handled" | "gap" | "question",
       "ref": "file:line or test name that proves it (handled), or where the gap is",
       "test": "name of the test that covers it, or empty",
-      "fix": "for gap: the smallest fix. for question: the decision the owner must make"
+      "fix": "for gap: the smallest fix. for question: the decision the owner must make",
+      "issue": 123,                       // the issue filed for a gap or question (added after triage)
+      "severity": "high" | "medium" | "low" // gaps only: high = money, data loss or leak, stuck with no way out
     }
   ]
 }

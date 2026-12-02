@@ -1,8 +1,11 @@
 // Usage: bun build.ts "<title>" [folder]. Builds flows.html from every *.json flow file in the folder. Mermaid renders natively in artifacts.
+// Optional env: ISSUES_URL (e.g. https://github.com/org/repo/issues/) turns a case's issue number into a link;
+// JOURNEYS_URL (the journeys page's link) turns each journey step id into a link to that step (#J3-4).
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-type Case = { step: number; case: string; now: string; status: string; ref?: string; test?: string; fix?: string };
+type Case = { step: number; case: string; now: string; status: string; ref?: string; test?: string; fix?: string;
+  issue?: number; severity?: 'high' | 'medium' | 'low' };
 type Flow = {
   id: string; group: string; title: string; who?: string; trigger?: string; journeys?: string[]; summary?: string;
   sequence?: string; flow?: string; steps?: { n: number; text: string; ref?: string }[]; cases?: Case[];
@@ -10,6 +13,8 @@ type Flow = {
 
 const dir = process.argv[3] ?? process.cwd();
 const TITLE = process.argv[2] ?? 'Flows';
+const ISSUES_URL = process.env.ISSUES_URL ?? '';
+const JOURNEYS_URL = process.env.JOURNEYS_URL ?? '';
 const order: string[] = []; // file order: alphabetical unless listed here
 const files = readdirSync(dir).filter(f => f.endsWith('.json'))
   .sort((a, b) => (order.indexOf(a.replace('.json', '')) + 99) % 100 - (order.indexOf(b.replace('.json', '')) + 99) % 100);
@@ -32,12 +37,18 @@ function nav(): string {
   }).join('');
 }
 
+function issueRef(c: Case): string {
+  if (!c.issue && !c.severity) return '';
+  const num = c.issue ? (ISSUES_URL ? `<a href="${esc(ISSUES_URL)}${c.issue}" target="_blank" rel="noopener">#${c.issue}</a>` : `#${c.issue}`) : '';
+  return `<div class="ref">${[num, c.severity ? esc(c.severity) : ''].filter(Boolean).join(' · ')}</div>`;
+}
+
 function caseRow(f: Flow, c: Case, i: number): string {
   const cid = `${f.id}--${i + 1}`;
   return `<tr id="${cid}" class="case" data-status="${esc(c.status)}">
 <td class="num">${c.step ?? ''}</td>
 <td><div class="cname">${esc(c.case)}</div>${c.fix ? `<div class="fix"><span>${c.status === 'question' ? 'Decide' : 'Fix'}:</span> ${esc(c.fix)}</div>` : ''}</td>
-<td>${esc(c.now)}${c.ref ? `<div class="ref">${esc(c.ref)}</div>` : ''}${c.test ? `<div class="ref">test: ${esc(c.test)}</div>` : ''}</td>
+<td>${esc(c.now)}${c.ref ? `<div class="ref">${esc(c.ref)}</div>` : ''}${c.test ? `<div class="ref">test: ${esc(c.test)}</div>` : ''}${issueRef(c)}</td>
 <td><span class="pill ${esc(c.status)}">${statusLabel[c.status] ?? esc(c.status)}</span></td>
 <td class="rv" data-case="${cid}"></td>
 </tr>`;
@@ -47,7 +58,7 @@ function flowSection(f: Flow): string {
   const cases = f.cases ?? [];
   return `<section class="flow" id="${f.id}">
 <div class="fh"><div class="grp">${esc(f.group)}</div><h2>${esc(f.title)}</h2>
-<dl class="meta">${f.who ? `<div><dt>Who</dt><dd>${esc(f.who)}</dd></div>` : ''}${f.trigger ? `<div><dt>Starts when</dt><dd>${esc(f.trigger)}</dd></div>` : ''}${f.journeys?.length ? `<div><dt>Journey steps</dt><dd class="mono">${esc(f.journeys.join(', '))}</dd></div>` : ''}</dl>
+<dl class="meta">${f.who ? `<div><dt>Who</dt><dd>${esc(f.who)}</dd></div>` : ''}${f.trigger ? `<div><dt>Starts when</dt><dd>${esc(f.trigger)}</dd></div>` : ''}${f.journeys?.length ? `<div><dt>Journey steps</dt><dd class="mono">${f.journeys.map(j => JOURNEYS_URL ? `<a href="${esc(JOURNEYS_URL)}#${esc(j.replace('.', '-'))}" target="_blank" rel="noopener">${esc(j)}</a>` : esc(j)).join(', ')}</dd></div>` : ''}</dl>
 ${f.summary ? `<p class="sum">${esc(f.summary)}</p>` : ''}
 <div class="tally"><span class="pill gap">${count('gap', [f])} gaps</span><span class="pill question">${count('question', [f])} questions</span><span class="pill handled">${count('handled', [f])} handled</span></div></div>
 ${f.sequence ? `<h3>Sequence</h3><div class="dia"><pre class="mermaid">${esc(f.sequence)}</pre></div>` : ''}
