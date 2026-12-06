@@ -19,12 +19,18 @@
 #                                each task opens a normal Claude session you can type into, with the task
 #                                already started. When the task is done the session closes by itself and the
 #                                next one starts after a 10 s countdown (q stops). If the session closes before
-#                                the task is done (/exit, a crash, a usage limit), it also carries on after 10 s
+#                                the task is done (/exit, a crash), it also carries on after 10 s; when it ended on
+#                                Claude's usage limit, it waits for the reset instead (#614, factory_claude_limit.ts).
+#                                In tmux, a coding agent's session that finished its task but did not close, or that
+#                                sits at an empty prompt with no task for loop.idleNextTaskMinutes while one is ready,
+#                                gets /next-task typed in (#640, factory_loop_watch.ts)
+# A loop that can't start (leftover changes in its folder, #640) says why on screen and to the heartbeat
+# (`down: <reason>`), so the web UI's Needs attention offers the fix.
 #   (or: ./factory loop [-i] [N])
 #
 # Several loops can run at once: start this script again in another terminal. Each loop gets its own checkout
-# (the first uses this folder, the others a git worktree in <project>-agents/<name>) and claims each task in
-# a shared lock file before building it, so no two loops build the same task (.claude/hooks/factory_claims.ts).
+# (a git worktree in <project>-agents/<name>, the first agent's too: this folder stays on main, #572) and claims each
+# task in a shared lock file before building it, so no two loops build the same task (.claude/hooks/factory_claims.ts).
 # Loops on other machines see each other's task/<id>-... branches on the remote and skip those tasks too.
 # Parallel loops pay off when the plan has tasks that don't build on each other; the dev manager merges in order.
 #
@@ -103,6 +109,12 @@ resume_first="${FACTORY_RESUME:-0}"; unset FACTORY_RESUME  # for this first task
 if [ -n "${FACTORY_RELOAD_DIR:-}" ]; then
   # Restarted by reload_if_changed: same pid, so the same agent and folder (its checkout claim still holds).
   agent="$FACTORY_RELOAD_AGENT"; dir="$FACTORY_RELOAD_DIR"; unset FACTORY_RELOAD_AGENT FACTORY_RELOAD_DIR
+  # An older loop built in the project folder (#572). Its task is done (it restarts between tasks), so it moves to its
+  # own worktree now; what it left in the project folder stays as it is.
+  if [ "$role" = coding-agent ] && [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)" ]; then
+    moved="$(fh "$hooks/factory_claims" relocate --agent "$agent" --pid $$)" || exit 1
+    [ -n "$moved" ] && { echo "[$agent] the project folder stays on $(setting mainBranch main) now: moving to $moved"; dir="$moved"; }
+  fi
 else
   # The coding agent's call is today's; another role names itself and its role, and may ask for a name.
   if [ "$role" = coding-agent ]; then
@@ -111,10 +123,32 @@ else
     read -r agent dir < <(fh "$hooks/factory_claims" checkout --pid $$ --role "$role" ${req_name:+--name "$req_name"}) || exit 1
   fi
 fi
-# On exit: drop the local claims, and say on GitHub that this agent is down (issues mode; a no-op otherwise).
-trap 'fh "$hooks/factory_claims" release --agent "$agent" >/dev/null 2>&1; fh "$hooks/factory_agents" down --agent "$agent" >/dev/null 2>&1' EXIT
+# On exit: stop the claim's keeper, drop the local claims, and say this agent is down (on GitHub in issues mode, on the
+# message board with tasks.source board; a no-op otherwise). A wait on Claude's limit (#614) is stopped too.
+keeper=""; limit_pid=""; watcher=""; started_ok=0; loop_started=$(date +%s)
+# A loop that stops before its first task says why, unless it already did (loop_down below; #640): the heartbeat shows it
+# as `down: <reason>`, and the web UI's Start says so.
+on_exit() {
+  local rc=$?
+  [ -n "${limit_pid:-}" ] && kill "$limit_pid" 2>/dev/null
+  type keep_stop >/dev/null 2>&1 && keep_stop
+  type watch_stop >/dev/null 2>&1 && watch_stop
+  if [ "$started_ok" = 0 ] && [ "$rc" != 0 ] && [ "$rc" != 130 ] && [ -n "${agent:-}" ] && [ -f "$hooks/factory_loop_watch.ts" ]; then
+    fh "$hooks/factory_loop_watch" down --agent "$agent" --role "$role" --code exited --exit "$rc" --since "$loop_started" >/dev/null 2>&1
+  fi
+  fh "$hooks/factory_claims" release --agent "$agent" >/dev/null 2>&1; fh "$hooks/factory_agents" down --agent "$agent" >/dev/null 2>&1
+}
+trap on_exit EXIT
 trap 'exit 130' INT TERM
 main=$(setting mainBranch main)
+# The loop can't prepare its folder (#640): say why ($1: dirty_worktree or checkout_failed) on screen and to the heartbeat, so
+# Needs attention offers the fix (save the leftover changes aside and start). A release without the script says it plainly.
+loop_down() {
+  if [ -f "$hooks/factory_loop_watch.ts" ]; then
+    fh "$hooks/factory_loop_watch" down --agent "$agent" --role "$role" --code "$1" --dir "$dir" --main "$main" && return 0
+  fi
+  echo "[$agent] Could not check out origin/$main in $dir (uncommitted changes there?). Clean it up, or remove it: git worktree remove $dir"
+}
 if [ "$dir" != "$PWD" ]; then
   # A new worktree has no untracked local files: bring the local env files over, then install.
   for f in .env.local .env.*.local; do [ -f "$f" ] && [ ! -e "$dir/$f" ] && cp "$f" "$dir/$f"; done
@@ -124,8 +158,9 @@ if [ "$dir" != "$PWD" ]; then
   if [ "$resume_first" = 1 ]; then
     git fetch -q origin || true  # resuming after a restart: stay on the agent's branch with its changes
   else
+    # Leftovers from an earlier run that stop the checkout (a half-done merge, #640): say why, on screen and to the heartbeat.
     git fetch -q origin && git checkout -q --detach "origin/$main" || {
-      echo "[$agent] Could not check out origin/$main in $dir (uncommitted changes there?). Clean it up, or remove it: git worktree remove $dir"
+      if [ -n "$(git status --porcelain --ignore-submodules=all 2>/dev/null)" ]; then loop_down dirty_worktree; else loop_down checkout_failed; fi
       exit 1; }
   fi
   [ -f .gitmodules ] && git submodule update --init -q  # skills from my-skills, for example
@@ -170,6 +205,8 @@ if [ "$rc" = 3 ]; then
   trap - EXIT; fh "$hooks/factory_claims" release --agent "$agent" >/dev/null 2>&1; exit 1
 fi
 rm -f "${TMPDIR:-/tmp}/factory-register.$$"
+# It got going: a reason it gave for an earlier failed start goes (#640).
+[ -f "$hooks/factory_loop_watch.ts" ] && fh "$hooks/factory_loop_watch" up --agent "$agent" >/dev/null 2>&1
 if [ "$role" = coding-agent ]; then echo "[$agent] working in $PWD ${FACTORY_SLOT:+(slot $FACTORY_SLOT)}"
 else echo "[$agent] $role working in $PWD"; fi
 
@@ -195,10 +232,17 @@ home="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
 # Only the project's MCP servers: never the user's own claude.ai connectors or the servers in their settings, which
 # would put tool definitions nobody here needs into every turn (#55). The config is the .mcp.json main has on origin
 # (factory_mcp.ts), never this worktree's copy, since Claude starts those servers without asking. Set before each
-# run, since main may change it. --mcp-config takes several values, so another flag must follow it.
+# run, since main may change it. With the message board on (#501), only the board's server, as this agent in its
+# role. --mcp-config takes several values, so another flag must follow it.
 isolate() {
   local cfg
-  cfg="$(fh "$hooks/factory_mcp")" || cfg='{"mcpServers":{}}'
+  # The `claude` to run (#568): on the PATH, else ~/.local/bin, else ~/.claude/local, so a loop started from a shell that is
+  # not a login shell still finds it. None: the claude_missing error says where it looked, and no session starts.
+  claude_bin=claude
+  if [ -f "$hooks/factory_claude.ts" ]; then
+    claude_bin="$(fh "$hooks/factory_claude" path)" || { echo "[$agent] Claude Code was not found (the error above says where it looked and what to do); no session was started."; exit 1; }
+  fi
+  cfg="$(fh "$hooks/factory_mcp" --as "$agent" --role "$role")" || cfg='{"mcpServers":{}}'
   [ -n "$cfg" ] || cfg='{"mcpServers":{}}'
   if [ "$role" = coding-agent ]; then
     # The agents' rules (deny list, PR gate, hooks) as main has them on origin, never this worktree's copy (#258).
@@ -239,7 +283,7 @@ reload_if_changed() {
 }
 
 # Waits `$1` minutes, still registered as idle: a manager or a product owner that sleeps is not dead (the dev manager's
-# sweep would otherwise mark it down). Ctrl-C stops it. A wake-up over NATS (#410) ends the wait early.
+# sweep would otherwise mark it down). Ctrl-C stops it. A wake-up on the board (#410) ends the wait early.
 role_sleep() {
   local left
   left=$(bun --no-env-file --config=/dev/null -e 'console.log(Math.trunc(Number(process.argv[1]) * 60))' "$1")
@@ -251,8 +295,8 @@ role_sleep() {
   done
 }
 
-# Wake-ups (#410, decision 0004): with `wake` in messaging.kinds, factory_wake.ts waits up to $1 seconds for one over
-# NATS that was said since this loop last looked ($looked), and returns 0 (one line says by whom) when it came; with
+# Wake-ups (#410, #500): with `wake` in messaging.kinds, factory_wake.ts waits up to $1 seconds for one on the
+# message board that was said since this loop last looked ($looked), and returns 0 (one line says by whom) when it came; with
 # wake-ups off it sleeps the time itself. A release without it, or a wait that failed, sleeps here. 1: nobody woke it.
 looked=$(date +%s)
 wake_wait() {
@@ -264,7 +308,7 @@ wake_wait() {
   fi
   sleep "$1"; return 1
 }
-# How long an idle wait of $1 minutes lasts: messaging.pollMinutes when that is longer and wake-ups come over NATS (they
+# How long an idle wait of $1 minutes lasts: messaging.pollMinutes when that is longer and wake-ups come on the board (they
 # end it early, so GitHub is asked less often), else $1.
 wake_minutes() {
   local m
@@ -287,11 +331,85 @@ idle_minutes() {
   echo "$1"
 }
 
+# With the message board on (main's tasks.source or messaging.transport is board), each dev manager pass first runs
+# `factory board mirror` (#502), which brings GitHub's mirror of the board up to date: safe to run twice, and cheap when
+# nothing changed. A release without factory_board.ts, or the board off, skips it. Never stops the pass, and never stalls
+# it: a pass that runs longer than mirror_seconds is stopped (#511; macOS has no `timeout`, so the limit is the
+# command's own --max-seconds), and the next pass sends the rest.
+mirror_seconds=300
+mirror_board() {
+  [ -f "$hooks/factory_board.ts" ] || return 0
+  fh "$hooks/factory_mcp" board-on >/dev/null 2>&1 || return 0
+  fh "$hooks/factory_board" mirror --max-seconds "$mirror_seconds" 2>&1 | sed "s/^/[$agent] /"
+  return 0
+}
+# ... and `factory board sweep` (#513): the claims whose time passed and whose agent sent no heartbeat for 30 minutes go
+# back to ready, so a crashed builder's task is picked up again without a job on the hub. Its own time limit, like the
+# mirror's; it never stops the pass.
+sweep_seconds=60
+sweep_board() {
+  [ -f "$hooks/factory_board.ts" ] || return 0
+  fh "$hooks/factory_mcp" board-on >/dev/null 2>&1 || return 0
+  fh "$hooks/factory_board" sweep --max-seconds "$sweep_seconds" 2>&1 | grep -v '^No stale claims\.$' | sed "s/^/[$agent] /"
+  return 0
+}
+
+# While a builder's session runs on a claimed board task, its claim is kept alive (#513): `factory_agents.ts keep` sends a
+# heartbeat every few minutes (a third of the claim time), so a long quiet build isn't swept, and stops when the session
+# ends (keep_stop), when this loop is gone, or when the task is no longer held here. Outside board mode it ends at once.
+keep_start() {
+  keep_stop
+  [ -f "$hooks/factory_agents.ts" ] && command -v bun >/dev/null 2>&1 || return 0
+  bun --no-env-file --config=/dev/null "$hooks/factory_agents.ts" keep --agent "$agent" --task "$1" --pid $$ >/dev/null 2>&1 &
+  keeper=$!
+}
+keep_stop() {
+  [ -n "${keeper:-}" ] || return 0
+  kill "$keeper" 2>/dev/null; wait "$keeper" 2>/dev/null; keeper=""
+}
+
+# Beside an interactive coding agent's session in tmux (#640), factory_loop_watch.ts types /next-task into it when its task
+# is done but the session did not close, or when it sits at an empty prompt with no task for `loop.idleNextTaskMinutes`
+# while one is ready. Never into a prompt that holds text, nor while a question waits in its picker. Outside tmux, or with
+# a release without the script, nothing runs.
+watch_start() {
+  watch_stop
+  [ "$role" = coding-agent ] && [ -n "${TMUX_PANE:-}" ] && [ -f "$hooks/factory_loop_watch.ts" ] && command -v bun >/dev/null 2>&1 || return 0
+  bun --no-env-file --config=/dev/null "$hooks/factory_loop_watch.ts" watch --agent "$agent" --pid $$ --pane "$TMUX_PANE" >/dev/null 2>&1 &
+  watcher=$!
+}
+watch_stop() {
+  [ -n "${watcher:-}" ] || return 0
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; watcher=""
+}
+
+# Claude's usage limit (#614). A session that ends on the login's 5-hour or weekly limit would end again at once, so the
+# loop waits for the reset instead of starting one every 10 s. claude_limit_check $1 (when the session started) reads
+# the session's transcript (factory_claude_limit.ts says which messages count) and writes the reset time to the shared
+# file in the state folder; claude_limit_wait, before every session, waits while that file says the limit holds (one loop
+# finds it, every loop of the project on this machine waits), printing "Claude limit reached; waiting until HH:MM
+# (local)", and while the last 5 hours passed claudeLimit.softTokens5h. It runs in the background so Ctrl-C and a stop
+# end it at once (the EXIT trap kills it). 0: it waited; 1: nothing to wait for, or a release without it.
+claude_limit_wait() {
+  [ -f "$hooks/factory_claude_limit.ts" ] && command -v bun >/dev/null 2>&1 || return 1
+  bun --no-env-file --config=/dev/null "$hooks/factory_claude_limit.ts" wait --name "$agent" &
+  limit_pid=$!
+  local rc=0
+  wait "$limit_pid" || rc=$?
+  limit_pid=""
+  return "$rc"
+}
+claude_limit_check() {
+  [ -f "$hooks/factory_claude_limit.ts" ] || return 1
+  fh "$hooks/factory_claude_limit" check --since "$1" --name "$agent"
+}
+
 # One pass of a manager or a product owner. Returns 0 (it had work and did it), 3 (nothing to do), 4 (GitHub was busy)
 # or 1 (it failed).
 # When factory_roles.ts finds work, one fresh `claude -p` runs the role's skill (`claude` without -p under -i).
 role_pass() {
   local found rc prompt discover=0
+  [ "$role" = dev-manager ] && { mirror_board; sweep_board; }
   if [ "$role_kind" = orchestrator ]; then
     # No model here: the orchestrator reads GitHub, posts to the owner queue and starts one-item sub-managers.
     fh "$hooks/factory_orchestrator" cycle --name "$agent" $([ "$interactive" = 1 ] && echo --interactive); rc=$?
@@ -313,18 +431,23 @@ role_pass() {
   if [ "$repeats" -ge 3 ]; then
     echo "[$agent] '$item' came up 3 times in a row; stopping so a person can look."; exit 1
   fi
+  claude_limit_wait || true  # Claude's limit holds: wait for its reset before starting a session (#614)
   echo "=== [$agent] $(date '+%H:%M') $role: $item ==="
   isolate
   prompt="$(fh "$hooks/factory_roles" prompt "$role" "$agent" $([ "$discover" = 1 ] && echo discover))"
   fh "$hooks/factory_agents" ping --agent "$agent" --status "$item" >/dev/null 2>&1 || true
+  started=$(date +%s)
   if [ "$interactive" = 1 ]; then
-    if [ "${FACTORY_REMOTE_CONTROL:-1}" = 1 ]; then claude "${claude_flags[@]}" --remote-control="$agent" "$prompt"; else claude "${claude_flags[@]}" "$prompt"; fi
+    if [ "${FACTORY_REMOTE_CONTROL:-1}" = 1 ]; then "$claude_bin" "${claude_flags[@]}" --remote-control="$agent" "$prompt"; else "$claude_bin" "${claude_flags[@]}" "$prompt"; fi
     rc=$?; stty sane 2>/dev/null
   else
     trust_gate || exit 1
-    claude "${claude_flags[@]}" ${headless_flags[@]+"${headless_flags[@]}"} -p "$prompt"; rc=$?
+    "$claude_bin" "${claude_flags[@]}" ${headless_flags[@]+"${headless_flags[@]}"} -p "$prompt"; rc=$?
   fi
   [ "$discover" = 0 ] || exit "$rc"
+  # Ended on Claude's limit: not a failed pass, and not counted as the item coming up again; the next pass waits for the
+  # reset (#614).
+  if claude_limit_check "$started"; then repeats=$((repeats - 1)); return 0; fi
   [ "$rc" = 0 ] || return 1
   return 0
 }
@@ -347,6 +470,7 @@ give_back() {
 }
 
 last=""; repeats=0; last_item=""; fails=0; busy=0
+started_ok=1  # from here on a stop is the loop's own (3 failures, nothing to do), said on screen, not a failed start
 for ((n = 1; n <= limit; n++)); do
   if [ "$resume_first" = 1 ]; then
     echo "[$agent] resuming after a restart: leaving $PWD as it is (branch $(git branch --show-current 2>/dev/null))."
@@ -368,10 +492,13 @@ for ((n = 1; n <= limit; n++)); do
     if [ "$rc" = 4 ]; then github_wait "$busy"
     elif [ "$rc" = 3 ]; then
       [ "$role_idle" != 0 ] || { echo "[$agent] Nothing to do; exiting (idleMinutes is 0)."; exit 0; }
-      role_sleep "$(wake_minutes "$(idle_minutes "$role_idle")")"  # with wake-ups on NATS, GitHub is asked less often
+      role_sleep "$(wake_minutes "$(idle_minutes "$role_idle")")"  # with wake-ups on the board, GitHub is asked less often
     else role_sleep "$role_busy"; fi
     continue
   fi
+  # Claude's limit holds (this loop or another found it): wait for its reset before claiming a task, so no claim is held
+  # through the wait (#614). The check just before the session covers a limit found while this loop looked for work.
+  claude_limit_wait || true
   # Nothing to do: wait for work instead of exiting (`waitMinutes` in factory.json; 0 = exit as before). While it waits
   # the agent stays registered as idle, so the dev manager doesn't take it for dead. Ctrl-C stops it.
   waited=0
@@ -407,6 +534,7 @@ for ((n = 1; n <= limit; n++)); do
     echo "[$agent] Task $id came up 3 times in a row without being ticked or pushed; stopping so a person or the dev manager can look."
     exit 1
   fi
+  claude_limit_wait || true  # a limit found while this loop looked for work: wait for its reset first (#614)
   echo "=== [$agent] $(date '+%H:%M') task $next ==="
   case "$id" in issue-*) echo "[$agent] claimed issue #${id#issue-} (this run claims this one only)" ;; esac
   isolate
@@ -427,11 +555,16 @@ for ((n = 1; n <= limit; n++)); do
     # off` on this machine): the session also appears at claude.ai/code and in the Claude app, so you can watch it and
     # type into it (/exit included) from your phone.
     rc="${FACTORY_REMOTE_CONTROL:-}"; [ -n "$rc" ] || rc="$(fh "$hooks/factory_machine" remote 2>/dev/null || echo 1)"
+    keep_start "$id"
+    watch_start
+    started=$(date +%s)
     if [ "$rc" = 1 ]; then
-      claude "${claude_flags[@]}" --remote-control="$agent $id" "$prompt" || true
+      "$claude_bin" "${claude_flags[@]}" --remote-control="$agent $id" "$prompt" || true
     else
-      claude "${claude_flags[@]}" "$prompt" || true
+      "$claude_bin" "${claude_flags[@]}" "$prompt" || true
     fi
+    watch_stop
+    keep_stop
     stty sane 2>/dev/null
     fh "$hooks/factory_claims" release --agent "$agent" --tasks-only >/dev/null
     give_back "$id"
@@ -440,8 +573,14 @@ for ((n = 1; n <= limit; n++)); do
       # The agent finished and the Stop hook closed the session: go on unless you say stop.
       printf '[%s] Task %s done. Next task in 10 s; type q and Enter to stop: ' "$agent" "$finished"
       if read -r -t 10 answer </dev/tty; then :; else answer=""; echo; fi
+    elif claude_limit_check "$started"; then
+      # It ended on Claude's usage limit (#614): wait for the reset once, instead of a new session every 10 s that
+      # ends at once. Not counted as the task coming up again. Ctrl-C stops the loop during the wait.
+      repeats=$((repeats - 1))
+      claude_limit_wait || true
+      answer=""
     else
-      # The session closed before the task was done (/exit, a crash, a usage limit). Carry on unless you say stop,
+      # The session closed before the task was done (/exit, a crash). Carry on unless you say stop,
       # so a loop never waits all night for a key. The same task usually comes back; 3 times in a row stops the loop.
       printf '[%s] Task %s session ended before it was done. Carrying on in 10 s; type q and Enter to stop: ' "$agent" "$id"
       if read -r -t 10 answer </dev/tty; then :; else answer=""; echo; fi
@@ -450,7 +589,12 @@ for ((n = 1; n <= limit; n++)); do
     continue
   else
     trust_gate || { fh "$hooks/factory_claims" release --agent "$agent" --tasks-only >/dev/null; give_back "$id"; exit 1; }
-    claude "${claude_flags[@]}" ${headless_flags[@]+"${headless_flags[@]}"} -p "$prompt" || echo "[$agent] (the run for $id exited with an error; the next pass picks up from git)"
+    keep_start "$id"
+    started=$(date +%s)
+    "$claude_bin" "${claude_flags[@]}" ${headless_flags[@]+"${headless_flags[@]}"} -p "$prompt" || echo "[$agent] (the run for $id exited with an error; the next pass picks up from git)"
+    keep_stop
+    # Ended on Claude's usage limit (#614): the next pass waits for the reset; not counted as the task coming up again.
+    claude_limit_check "$started" && repeats=$((repeats - 1))
   fi
   fh "$hooks/factory_claims" release --agent "$agent" --tasks-only >/dev/null  # the pushed branch marks it now
   give_back "$id"

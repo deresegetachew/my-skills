@@ -1,16 +1,17 @@
 // The web app's search within the tasks, pull requests and CI channels and across them (#424, matching #392: every
 // word typed is in the row's text, in any case), from web/views_model.ts, which has no React in it.
 import { expect, test } from "bun:test";
-import { checksText, filterRows, searchRows, type ViewsData } from "../web/views_model.ts";
+import { ageNow, checksText, filterRows, originText, searchRows, type ViewsData } from "../web/views_model.ts";
 
 const task = (id: string, title: string, find: string) => ({ id, title, state: "ready", stateText: "ready", holders: [], group: "",
-  todos: { done: 0, all: 0 }, dependsOn: [], url: null, pr: null, next: false, find });
+  todos: { done: 0, all: 0 }, dependsOn: [], url: null, pr: null, next: false, epic: null, find });
 
 function views(): ViewsData {
   return {
     generatedAt: null, age: null, refreshing: false, problems: [],
     tasks: { source: "issues", next: null, problems: [], tasks: [task("7", "Add the login page", "#7 Add the login page in progress menelik Phase 1"),
       task("10", "Export to CSV", "#10 Export to CSV ready — Phase 1")] },
+    epics: { source: "issues", epics: [], problems: [] },
     pulls: { problems: [], pulls: [{ number: 21, title: "Add the login page", url: null, branch: "task/7-login", draft: false, agent: "menelik",
       task: "7", checks: { state: "red", failing: ["test"] }, review: { state: "changes-asked", text: "changes asked", claim: null }, protected: null,
       next: { action: "waiting-for-agent", text: "waiting for agent" }, rework: null, find: "#21 Add the login page task/7-login menelik" }] },
@@ -45,4 +46,22 @@ test("checks say which jobs fail", () => {
   expect(checksText({ state: "red", failing: ["test", "lint"] })).toBe("failing: test, lint");
   expect(checksText({ state: "none", failing: [] })).toBe("no runs yet");
   expect(checksText({ state: "green", failing: [] })).toBe("green");
+});
+
+test("the tasks say where they come from (#498): the message board, live, or GitHub, read every so often, in plain words", () => {
+  expect(originText({ from: "board", every: null })).toBe("From the message board, live");
+  expect(originText({ from: "github", every: 300 })).toBe("From GitHub, read every 5 min");
+  expect(originText({ from: "github", every: 45 })).toBe("From GitHub, read every 45 s");
+  expect(originText({ from: "github", every: 7200 })).toBe("From GitHub, read every 2 h");
+  expect(originText({})).toBe(""); // an older server says nothing
+  expect(originText({ from: "unknown", every: null })).toBe(""); // the board is the record and down: one notice says so (#515)
+});
+
+test("the views' age counts on from when the page got them, since the server no longer resends them as they age (#529)", () => {
+  const at = 1_000_000;
+  expect(ageNow({ age: 30, receivedAt: at }, at)).toBe(30);
+  expect(ageNow({ age: 30, receivedAt: at }, at + 90_000)).toBe(120);
+  expect(ageNow({ age: 30, receivedAt: at }, at - 5_000), "a clock that went back adds nothing").toBe(30);
+  expect(ageNow({ age: 30 }, at), "no stamp: the age as sent").toBe(30);
+  expect(ageNow({ age: null, receivedAt: at }, at + 90_000), "no snapshot stays none").toBeNull();
 });

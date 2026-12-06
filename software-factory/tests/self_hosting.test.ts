@@ -32,11 +32,11 @@ test("the repo has a claude md that names the commands that check it", () => {
   expect(isFile(join(REPO, "tools", "run_tests.ts")) && isFile(join(REPO, "tools", "check_skills.ts"))).toBe(true);
 });
 
-test("the factory settings of this repo are valid and take tasks from issues", () => {
+test("the factory settings of this repo are valid and take tasks from the message board (phase B, decision 0007)", () => {
   const p = runBun(join(HOOKS, "factory_settings.ts"), ["validate"], { cwd: REPO, env: { ...process.env, CLAUDE_PROJECT_DIR: REPO } });
   expect(p.code === 0 && p.stdout.includes("valid"), p.out).toBe(true);
   const cfg = config();
-  expect(cfg.tasks.source).toBe("issues");
+  expect(cfg.tasks.source).toBe("board");
   expect(cfg.commands.test).toBe("bun tools/run_tests.ts");
 });
 
@@ -85,6 +85,24 @@ test("every hook and ci file in software factory has its link in the repo's clau
       expect(existsSync(link), `.claude/${dir}/${name} is missing: run bash software-factory/install.sh . --link`).toBe(true);
       expect(realpathSync(link), `.claude/${dir}/${name}`).toBe(realpathSync(join(SF, dir, name)));
     }
+  }
+});
+
+// The same for the files in the hooks' subfolders (hooks/core, decision 0003): core/domain/epic.ts came without its link
+// (#460), and every agent's PR-gate hook failed on the missing import (6 Nov).
+test("every file in the hooks' subfolders has its link in the repo's claude folder", () => {
+  const walk = (rel: string): string[] =>
+    readdirSync(join(SF, "hooks", rel)).flatMap((name) => {
+      const sub = join(rel, name);
+      if (statSync(join(SF, "hooks", sub)).isDirectory()) return walk(sub);
+      return rel ? [sub] : [];
+    });
+  const nested = walk("");
+  expect(nested.length).toBeGreaterThan(0);
+  for (const sub of nested) {
+    const link = join(REPO, ".claude", "hooks", sub);
+    expect(existsSync(link), `.claude/hooks/${sub} is missing: run bash software-factory/install.sh . --link`).toBe(true);
+    expect(realpathSync(link), `.claude/hooks/${sub}`).toBe(realpathSync(join(SF, "hooks", sub)));
   }
 });
 

@@ -16,7 +16,10 @@
 //                to=dev-manager -->` as #107 defines it)
 //   3 fix        a must-fix, failing CI or a merge conflict on a PR with no new commit for `staleMinutes` (15); failing CI
 //                does not count when a must-fix on the head is newer than the CI result (#361)
-//   4 merge      an approved, green, unmerged PR (a PR the manager opened itself waits for the owner instead)
+//   4 merge      an approved, green, unmerged PR (a PR the manager opened itself, or one only a person may merge because
+//                it changes a `protected` file or says "a person merges this one", waits for the owner instead, #474)
+//   checks 1 and 3 start nothing for a head a sub-manager already skipped (factory-manager-skip) until a new CI result
+//   or a new comment that is not bookkeeping (#474)
 //   5 owner-wait a PR labelled for the product owner (`roles.product-owner.workLabel`) or the owner (`factory:needs-owner`)
 //                that has waited `ownerWaitMinutes` (120)
 //   6 agent      a coding agent silent (for a manager), or down, or idle for `agentIdleMinutes` (45) while tasks are ready
@@ -29,7 +32,11 @@
 // question that has an answer, a claim that is unexpired, all clear their item.
 import { type Config, load, managerSetting, roleSetting, toFloat } from "./factory_config.ts";
 import { agentIssues, current, fields, nameOf, roleOf, stateOf } from "./factory_agents.ts";
-import { JudgeError, stateAt as judgeState, type Verdict } from "./factory_ci_judge.ts";
+import { judge, JudgeError, resultAt, type Row, stateAt as judgeState, type Verdict } from "./factory_ci_judge.ts";
+import { asPull } from "./factory_pr_feed.ts";
+import { personMerges, prFiles } from "./factory_prs.ts";
+import type { PrSnapshot } from "./core/ports/messaging.ts";
+import { closedIn } from "./core/domain/task.ts";
 import { type Comment, gh, ghAll, type Issue, readyIssues } from "./factory_issues.ts";
 import { now as leaseNow } from "./factory_lease.ts";
 import { parseComment, verdicts } from "./factory_messages.ts";
@@ -64,6 +71,8 @@ export interface Item {
   target: number | null;
   lease: [kind: string, key: string];
   pr: number | null;
+  /** What the sub-manager needs that GitHub doesn't hold (a question on the board, #565), for its fact sheet. */
+  detail?: string;
 }
 
 /** Seconds since the epoch for an ISO time, else null. */
@@ -104,21 +113,46 @@ export function reviewState(comments: Comment[], head: string): [string, number 
   return got;
 }
 
-/** The task issue a PR closes (`Closes #n`, else its task/<n>-... branch), else null. */
+/** The task issue a PR closes (`Closes #n`, read as the board closer reads it: not in code or quotes, b233), else its
+ * task/<n>-... branch, else null. */
 export function issueOf(pr: { body?: string | null; head?: { ref?: string } }): number | null {
-  const m = /\b(?:closes|fixes|resolves)\s+#(\d+)/i.exec(pr.body || "");
-  if (m) return Number(m[1]);
+  const n = closedIn(pr.body || "").find((t) => /^\d+$/.test(t));
+  if (n) return Number(n);
   const b = /^task\/(\d+)-/.exec(pr.head?.ref ?? "");
   return b ? Number(b[1]) : null;
+}
+
+/** A sub-manager's "looked at it and did not review it" comment (#195), and the comments that are only bookkeeping. */
+export const SKIP_RX = /<!--\s*factory-manager-skip\s+sha=(\w+)\s*-->/;
+export const BOOKKEEPING = /<!--\s*factory-(?:review-claim|claim-release|manager-note|answer-claim|item-claim)\b/;
+
+/** True when a sub-manager already said why it left this head (a skip on it) and nothing changed since (#474): no newer
+ * CI result, and no comment after it from a person or an agent. A new commit is a new head, so it never settles. */
+export function skipSettles(comments: Comment[], head: string, ciAt: number | null): boolean {
+  let last = -1;
+  comments.forEach((c, i) => {
+    const sha = SKIP_RX.exec(c.body || "")?.[1];
+    if (sha && (head.startsWith(sha) || sha.startsWith(head))) last = i;
+  });
+  if (last < 0) return false;
+  const at = when((comments[last] as Comment).created_at);
+  if (ciAt !== null && (at === null || ciAt > at)) return false;
+  return comments.slice(last + 1).every((c) => BOOKKEEPING.test(c.body || ""));
 }
 
 export function isOwn(pr: { body?: string | null; head?: { ref?: string } }): boolean {
   return OWN_BRANCH.test(pr.head?.ref ?? "") || OWN_BODY.test(pr.body || "");
 }
 
+/** The CI of the heads in the pull request watcher's snapshot, while collect() reads from one (the dev manager's cycle,
+ * with `pr` on the board): ciState() answers from it without asking GitHub. */
+const fedChecks = new Map<string, [Verdict, string[], number | null]>();
+
 /** The manager's CI verdict for a commit, and when its newest result came in (seconds since the epoch, null when
  * unknown); "unknown" when GitHub cannot be read (nothing is acted on then). */
 export function ciState(head: string): [Verdict | "unknown", string[], number | null] {
+  const fed = fedChecks.get(head);
+  if (fed) return fed;
   try {
     const [verdict, jobs, at] = judgeState(head);
     return [verdict, jobs, when(at)];
@@ -138,7 +172,8 @@ const ACTIVITY = /<!--\s*(?:factory-(?:approved|mustfix|answer)|pr-watch|factory
 
 /** When a dev manager last did something visible: a verdict, an answer, a watch or an owner ask on an open PR, a merge,
  * or a "working" ping from a dev-manager agent issue. Claims are left out on purpose: taking a lease is not progress. */
-export function lastActivity(prs: Pull[], commentsOf: (n: number) => Comment[], agents: Map<string, Issue>, cfg: Config): number | null {
+export function lastActivity(prs: Pull[], commentsOf: (n: number) => Comment[], agents: Map<string, Issue>, cfg: Config,
+  merged: (string | null)[] | null = null): number | null {
   let best: number | null = null;
   const see = (t: number | null): void => {
     if (t && (best === null || t > best)) best = t;
@@ -149,9 +184,9 @@ export function lastActivity(prs: Pull[], commentsOf: (n: number) => Comment[], 
       if (ACTIVITY.test(body) || verdicts(body).length || parseComment(c).some((m) => m.kind === "answer")) see(when(c.created_at));
     }
   }
-  for (const p of ghAll<Pull>("repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=10").slice(0, 10)) {
-    see(when(p.merged_at));
-  }
+  const recent = merged ?? ghAll<Pull>("repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=10")
+    .slice(0, 10).map((p) => p.merged_at ?? null);
+  for (const t of recent) see(when(t));
   for (const issue of agents.values()) {
     if (roleOf(issue) === "dev-manager") {
       const st = stateOf(cfg, issue);
@@ -171,12 +206,21 @@ interface Info {
 }
 
 /** All items that need a manager or the owner, most urgent first. Reads GitHub only. `info`, when given, is filled
- * with "activity": the time of the last visible dev-manager action (see lastActivity). */
-export function collect(cfg: Config, nowArg: number | null = null, info: Info | null = null): Item[] {
+ * with "activity": the time of the last visible dev-manager action (see lastActivity).
+ *
+ * With `fed`, the pull request watcher's snapshot (`pr` on the board, factory_pr_feed.ts), the open pull requests, their
+ * heads' times, CI and mergeable state come from it, and a pull request's comments and label events are read again
+ * only when its updated_at moved: a pass over pull requests that didn't change asks GitHub nothing about them. */
+export function collect(cfg: Config, nowArg: number | null = null, info: Info | null = null, fed: PrSnapshot | null = null): Item[] {
   const now = nowArg ?? leaseNow();
   const quiet = toFloat(managerSetting(cfg, "quietMinutes")) ?? 0;
   const stale = toFloat(managerSetting(cfg, "staleMinutes")) ?? 0;
-  const prs = ghAll<Pull>("repos/{owner}/{repo}/pulls?state=open");
+  fedChecks.clear();
+  for (const p of fed?.prs ?? []) {
+    const runs = p.runs as Row[];
+    fedChecks.set(p.head, [...judge(runs, p.statuses as Row[]), when(resultAt(runs, p.statuses as Row[]))]);
+  }
+  const prs: Pull[] = fed ? fed.prs.map(asPull) : ghAll<Pull>("repos/{owner}/{repo}/pulls?state=open");
   const byPr = new Map<number, Pull>(prs.map((p) => [p.number, p]));
   const cache = new Map<number, Comment[]>();
   // A pull request's comments are read again only when the PR changed since the last read (#347).
@@ -187,7 +231,7 @@ export function collect(cfg: Config, nowArg: number | null = null, info: Info | 
     }
     return cache.get(n) as Comment[];
   };
-  const commitTimes = new Map<string, number | null>();
+  const commitTimes = new Map<string, number | null>((fed?.prs ?? []).map((p) => [p.head, when(p.headAt)]));
   const commitTime = (sha: string): number | null => {
     if (!commitTimes.has(sha)) {
       const c = gh<{ commit?: { committer?: { date?: string } | null } | null } | null>("GET", `repos/{owner}/{repo}/commits/${sha}`) ?? {};
@@ -209,6 +253,7 @@ export function collect(cfg: Config, nowArg: number | null = null, info: Info | 
       const p = byPr.get(ref as number) as Pull;
       const t = commitTime(p.head.sha);
       if (t && minutes(t, now) < quiet) continue; // the agent may still be pushing: give it a few minutes
+      if (skipSettles(commentsOf(ref as number), p.head.sha, ciState(p.head.sha)[2])) continue; // said why already (#474)
       const since = t ? t + quiet * 60 : null;
       items.push(make("review", `pr-${ref}`, text, { since, target: ref as number, key: p.head.sha, leaseKind: "review", pr: ref as number }));
     } else if (kind === "question") {
@@ -257,7 +302,8 @@ export function collect(cfg: Config, nowArg: number | null = null, info: Info | 
     const head = p.head.sha;
     const labels = new Set((p.labels ?? []).map((x) => x.name));
     for (const label of [poLabel, OWNER_LABEL].filter((x) => x && labels.has(x))) {
-      const events = ghAll<{ event?: string; created_at?: string; label?: { name?: string } | null }>(`repos/{owner}/{repo}/issues/${n}/events`);
+      const read = () => ghAll<{ event?: string; created_at?: string; label?: { name?: string } | null }>(`repos/{owner}/{repo}/issues/${n}/events`);
+      const events = fed ? remember(cfg, `events-${n}`, settled(p.updated_at), read) : read();
       const marked = events.filter((e) => e.event === "labeled" && (e.label ?? {}).name === label).map((e) => when(e.created_at));
       const ts = marked.filter((x): x is number => Boolean(x));
       const t = ts.length ? Math.max(...ts) : null;
@@ -281,19 +327,29 @@ export function collect(cfg: Config, nowArg: number | null = null, info: Info | 
     if (verdict === "failed" && !covered && t && minutes(t, now) >= stale) reasons.push(`CI failed (${jobs.join(", ")})`);
     if (state === "mustfix" && markedAt && minutes(markedAt, now) >= stale) reasons.push("a must-fix waits for a new commit");
     if ((state === "approved" || state === "mustfix" || state === "watch") && t && minutes(t, now) >= stale) {
-      const detail = gh<Pull | null>("GET", `repos/{owner}/{repo}/pulls/${n}`) ?? ({} as Partial<Pull>);
+      const detail = fed ? p : gh<Pull | null>("GET", `repos/{owner}/{repo}/pulls/${n}`) ?? ({} as Partial<Pull>);
       if (detail.mergeable_state === "dirty") {
         reasons.push("a merge conflict");
         green = false; // approved and green, but it cannot merge as it is
       }
     }
+    // Only a person may merge it (protected files, or its body says so; the PR gate's test): a sub-manager could do
+    // nothing with it, so it goes to the owner once per head (#474). The files of a head never change.
+    const person = green && !isOwn(p)
+      ? personMerges(cfg, p.body, remember(cfg, `files-${n}`, head, () => prFiles(n)))
+      : null;
     if (green && isOwn(p)) {
       items.push(make("owner", `own-${n}`, `PR #${n} is approved and green, but the manager opened it: it waits ` +
         "for the owner to merge", { to: "owner", since: markedAt, target: n, key: `own-${n}`, pr: n }));
+    } else if (person) {
+      const why = person.length ? `it changes protected files (${person.join(", ")})` : "its description says a person merges it";
+      const id = `person-merges-${n}-${head.slice(0, 7)}`;
+      items.push(make("owner", id, `PR #${n} is approved and green at ${head.slice(0, 7)}, but ${why}: it waits for the owner ` +
+        "to merge", { to: "owner", since: markedAt, target: n, key: id, pr: n }));
     } else if (green) {
       items.push(make("merge", `pr-${n}`, `PR #${n}: approved and green, merge pending`, { since: markedAt, target: n, key: head,
         leaseKind: "review", pr: n }));
-    } else if (reasons.length) {
+    } else if (reasons.length && !skipSettles(commentsOf(n), head, ciAt)) { // a skip that nothing followed waits (#474)
       items.push(make("fix", `pr-${n}`, `PR #${n}: ` + reasons.join("; "), { since: t ? t + stale * 60 : null, target: n, key: head,
         leaseKind: "review", pr: n }));
     }
@@ -349,7 +405,9 @@ export function collect(cfg: Config, nowArg: number | null = null, info: Info | 
     if (!(e instanceof Exit)) throw e; // Actions not readable: nothing to report
   }
 
-  if (info !== null) info.activity = lastActivity(prs, commentsOf, agentRoles, cfg);
+  if (info !== null) {
+    info.activity = lastActivity(prs, commentsOf, agentRoles, cfg, fed ? fed.closed.filter((c) => c.merged).map((c) => c.at) : null);
+  }
   const dead = 4 * (toFloat(managerSetting(cfg, "deadManMinutes")) ?? 0); // 2 hours by default
 
   /** 0 for a task PR whose CI is green (#201), and for anything that has already waited four times `deadManMinutes`,

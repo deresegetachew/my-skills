@@ -43,6 +43,7 @@ software-factory/
     factory_agent_settings.ts           the agents' rules from main, passed with `claude --settings` when an agent starts (#258); their hooks run main's copy, unpacked read-only into `<git folder>/factory-hooks/` (#274)
     factory_mcp.ts                      the MCP config a factory session starts with: main's `.mcp.json`, never the worktree's
     factory_trust.ts                    is a folder trusted by Claude Code (doctor and the loop read it)
+    factory_claude.ts                   where the `claude` program is: the PATH, else ~/.local/bin, else ~/.claude/local (#568)
     factory_review_pass.ts              `factory review-pass`: a review agent records its pass for the current commit
     check.ts                            Stop: typecheck and tests (in a factory run only)
     factory_stop.ts                     Stop: closes a finished session in `factory loop -i`
@@ -87,6 +88,7 @@ software-factory/
     factory_settings_interactive.ts     the interactive menu behind `factory settings`
     factory_settings_save.ts            `factory settings pr`: branch, commit, push and open the pull request
     factory_usage.ts                    `factory usage`: tokens per task from the local Claude Code logs
+    factory_usage_logs.ts               where `factory usage` finds those logs (every worktree, each user's folder), and the prices
     factory_budget.ts                   token budgets per task: the issue's Budget line, the claim's record, the loop's prompt line
     factory_artifacts.ts                `factory artifacts`: repo copies of artifacts and designs, the manifest, status
     factory_handover.ts                 `factory handover snapshot`: the state a manager hands over, read from GitHub
@@ -112,8 +114,8 @@ software-factory/
     factory_turbo.ts                    `factory turbo`: the shared Turborepo cache (status, install, down, env, ci-env)
   ci/                                     `factory ci`: ci.sh (the commands), loop.sh (installed as <name>),
                                           compose.yaml, compose-light.yaml, compose-caches.yaml, compose-turbo.yaml,
-                                          runner.Dockerfile, install-tools.sh, entrypoint.sh, ci_names.ts,
-                                          ci_status.ts
+                                          runner.Dockerfile, install-tools.sh, project.Dockerfile,
+                                          project-image.sh, entrypoint.sh, ci_names.ts, ci_status.ts
   kit/                                    what a project is given (templates, agents, skills, settings); no
                                           factory code and no symlinks (the forwarders went in #176)
     CLAUDE.factory.md                     template for the project's CLAUDE.md
@@ -122,7 +124,7 @@ software-factory/
     .claude/factory/lessons.md            template: the curated lessons file (empty)
     .claude/factory/settings.json         the agents' rules (permissions and hooks); the factory passes it when it starts an agent, a plain session never loads it (#258)
     .claude/agents/                       reviewer, architecture-reviewer, safety-auditor, security-reviewer, test-writer
-    .claude/skills/                       next-task, design-check, eval
+    .claude/skills/                       next-task, design-check, design-brief, design-iterate, eval
     .claude/skills/manage-pass/           the dev manager's standing rules (one page)
     .claude/skills/product-pass/          the product owner's standing rules (one page)
     .claude/manager/settings.json         the dev manager's settings profile (gh api, read-only git, no pushes to main); a release installs and updates it
@@ -133,6 +135,8 @@ software-factory/
 ```
 
 Run one test file with `bun tools/run_tests.ts pr_gate` (each file runs in its own process).
+
+The web UI's journeys (#546) run in a real browser against a running `factory ui`, the way a person uses the page: the token gate, the Board (tabs, filter, a card opening its task, Escape and Back), every page rendering, the keyboard, the theme switch and a phone-width layout. They only look and open things, so they are safe on a live project: `UI_TOKEN=<token> bun tools/ui_journeys.ts --base http://127.0.0.1:4747 --project <name>` (`--only board` runs one). Playwright is a dev-only dependency of `software-factory/` (`bun install`, then `bunx playwright install chromium` once); it never ships in a release, and `run_tests.ts` and CI don't run the journeys.
 
 </details>
 

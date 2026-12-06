@@ -34,13 +34,14 @@
 // (core/ports/task_tracker.ts, #377), on its GitHub Issues adapter. The helpers here are still shared with other
 // commands until their own step of decision 0003.
 import { readFileSync } from "node:fs";
-import { type Config, load, type TaskLabels, taskLabels, toFloat } from "./factory_config.ts";
+import { type Config, load, type TaskLabels, taskLabels, taskSource, toFloat } from "./factory_config.ts";
 import { taskTracker } from "./core/compose.ts";
 import { type ClaimEvent, isMe as isMyClaim, standing, winner } from "./core/domain/claim.ts";
 import { CoreError } from "./core/domain/error.ts";
-import { dependencies } from "./core/domain/task.ts";
+import { dependencies, prdChangeIn } from "./core/domain/task.ts";
 import { machineId } from "./factory_machine.ts";
 import { holderIsMe, leasesOn } from "./factory_leases.ts";
+import { asPull, freshPrs, readyOf } from "./factory_pr_feed.ts";
 import { die, Exit, GITHUB_BUSY, githubBusy, parseArgs, parseIso, pyDumps, pyQuote, run, runMain } from "./factory_lib.ts";
 
 export const CLAIM = /<!--\s*factory-claim\s+agent=([\w.-]+)(?:\s+machine=([\w-]+))?\s*-->/;
@@ -165,6 +166,24 @@ export function openDependencies(issue: Issue, openNumbers: Set<number>, lookedU
   return stillOpen;
 }
 
+/** Whether the PRD change in pull request `pr` still holds its tasks back (#578): GitHub has it and it hasn't merged
+ * (open, or closed without merging; an issue in its place holds back while it is open). A number GitHub doesn't have
+ * holds nothing back. `lookedUp` caches the answers across issues. */
+export function prdOpen(pr: number, lookedUp: Map<number, boolean>): boolean {
+  if (!lookedUp.has(pr)) {
+    const found = gh<Issue | null>("GET", `repos/{owner}/{repo}/issues/${pr}`, undefined, true);
+    const pull = found && typeof found.pull_request === "object" && found.pull_request !== null ? (found.pull_request as { merged_at?: unknown }) : null;
+    lookedUp.set(pr, Boolean(found) && (pull ? !pull.merged_at : found?.state === "open"));
+  }
+  return lookedUp.get(pr) as boolean;
+}
+
+/** The pull request of the PRD change `text` names (its `PRD change:` line) while that hasn't merged, else null (#578). */
+export function prdWait(text: string, lookedUp: Map<number, boolean>): string | null {
+  const pr = prdChangeIn(text);
+  return pr !== null && prdOpen(Number(pr), lookedUp) ? pr : null;
+}
+
 export type ClaimMark = [agent: string, machine: string | null];
 
 /** [agent, machine] for the claim comments since the last release, oldest first. `machine` is null for a claim
@@ -200,19 +219,31 @@ export function isMe(claim: ClaimMark | null, agent: string, machine: string): b
 /** Whether this agent on this machine may carry on with in-progress issue `n`: the claim that won it is its own.
  * (The winning claim, not the newest comment: a loser's claim comment is newer and must not hide the winner's issue.) */
 export function ownIssue(n: number, agent: string, machine: string): boolean {
-  const holder = leasesOn()?.holder(`task.${n}`); // claims on NATS (#412); a task claimed before the move has none there
+  const holder = leasesOn()?.holder(`task.${n}`); // claims on the board (#412); a task claimed before the move has none there
   if (holder) return holderIsMe(holder, agent, machine);
   const winner = claimWinner(n);
   return !winner || isMe(winner, agent, machine);
 }
 
-export function readyIssues(cfg: Config, openNow: Issue[] = taskIssues()): Issue[] {
+/** An issue labelled `epic` (#440) groups tasks; it is never a task itself. */
+export const isEpic = (i: Issue): boolean => names(i).has("epic");
+
+/** The ready task issues nobody holds, in build order, whose dependencies are done and whose PRD change (if any) merged.
+ * `heldForPrd` hears the ones held back only for their PRD change; `prds` caches the pull requests looked up. */
+export function readyIssues(cfg: Config, openNow: Issue[] = taskIssues(), heldForPrd: { issue: Issue; pr: string }[] = [],
+  prds: Map<number, boolean> = new Map()): Issue[] {
   const L = taskLabels(cfg);
   const openNumbers = new Set(openNow.map((i) => i.number));
-  const ready = openNow.filter((i) => names(i).has(L.ready) && !names(i).has(L.blocked) &&
+  const ready = openNow.filter((i) => !isEpic(i) && names(i).has(L.ready) && !names(i).has(L.blocked) &&
     ![...names(i)].some((x) => x.startsWith(L.agentPrefix)));
   const lookedUp = new Map<number, boolean>();
-  return sortedByOrder(ready).filter((i) => !openDependencies(i, openNumbers, lookedUp).length);
+  return sortedByOrder(ready).filter((i) => {
+    if (openDependencies(i, openNumbers, lookedUp).length) return false;
+    // a task from a PRD change waits until that change merges (#578); `heldForPrd` hears which, for the caller to say
+    const pr = prdWait(i.body ?? "", prds);
+    if (pr !== null) heldForPrd.push({ issue: i, pr });
+    return pr === null;
+  });
 }
 
 /** How long a claim waits for a simultaneous one to land: 2 s, or FACTORY_CLAIM_SETTLE_SECONDS (the tests set 0). */
@@ -238,18 +269,27 @@ interface Pull {
  * a short reason; else null. A branch with no commits beyond main is still being built, so it doesn't wait. */
 export function waitingForSlot(cfg: Config, issue: Issue): string | null {
   const n = issue.number;
+  const cap = cfg.maxOpenPRs ?? 3;
+  // With `pr` on the board (factory_pr_feed.ts), the watcher's snapshot answers: a free slot, or this task's PR already
+  // open, needs no GitHub read at all.
+  const fed = freshPrs(cfg);
+  if (fed) {
+    const ready = readyOf(fed);
+    if (ready.length < Math.trunc(Number(cap))) return null;
+    if (fed.prs.some((p) => p.branch.startsWith(`task/${n}-`) && (p.headRepo || fed.repo) === fed.repo)) return null;
+  }
   const branches = ghAll<Branch>("repos/{owner}/{repo}/branches").map((b) => b.name).filter((b) => b.startsWith(`task/${n}-`));
   if (!branches.length) return null;
-  const prs = ghAll<Pull>("repos/{owner}/{repo}/pulls?state=open");
-  const base = (gh<{ full_name?: string } | null>("GET", "repos/{owner}/{repo}") ?? {}).full_name;
+  const prs: Pull[] = fed ? fed.prs.map(asPull) : ghAll<Pull>("repos/{owner}/{repo}/pulls?state=open");
+  const base = fed ? fed.repo : (gh<{ full_name?: string } | null>("GET", "repos/{owner}/{repo}") ?? {}).full_name;
   if (prs.some((p) => branches.includes(p.head.ref) && ((p.head.repo ?? {}).full_name || base) === base)) {
     return null; // its PR is open: rework and review go their own way
   }
   const main = cfg.mainBranch ?? "main";
   const ahead = branches.filter((b) => ((gh<{ ahead_by?: number } | null>("GET", `repos/{owner}/{repo}/compare/${main}...${b}`) ?? {}).ahead_by ?? 0) > 0);
-  const me = (gh<{ login?: string } | null>("GET", "user") ?? {}).login; // the gate's cap counts this account's ready PRs (--author @me)
+  // the gate's cap counts this account's ready PRs (--author @me)
+  const me = fed ? fed.login : (gh<{ login?: string } | null>("GET", "user") ?? {}).login;
   const ready = prs.filter((p) => !p.draft && (p.user ?? {}).login === me).map((p) => p.number).sort((a, b) => a - b);
-  const cap = cfg.maxOpenPRs ?? 3;
   if (ahead.length && ready.length >= Math.trunc(Number(cap))) {
     return `${ready.length} of ${cap} open: ` + ready.map((x) => `#${x}`).join(", ");
   }
@@ -265,7 +305,7 @@ export function releaseIssue(cfg: Config, n: number, reason = ""): void {
     if (x.startsWith(L.agentPrefix) || [L.inProgress, L.inReview, L.blocked].includes(x)) removeLabel(n, x);
   }
   addLabels(n, [L.ready]);
-  leasesOn(cfg)?.drop(`task.${n}`); // its claim on NATS too (#412)
+  leasesOn(cfg)?.drop(`task.${n}`); // its claim on the board too (#412)
   const who = agents[0] ?? "none";
   comment(n, `<!-- factory-release agent=${who} -->\nBack to ready` + (reason ? `: ${reason}` : "."));
 }
@@ -357,21 +397,26 @@ function main(argv: string[]): number {
     new: { valued: ["--title", "--body-file", "--milestone"], multi: ["--label"], required: ["--title", "--body-file"] },
   };
   const a = parseArgs(argv.slice(1), specs[cmd] ?? {}, `${PROG} ${cmd}`, `usage: ${PROG} ${cmd} [-h]`);
-  const n = a.n !== undefined ? intArg(a.n, "n", cmd) : 0;
   const cfg = load();
+  // on the board a task made there has no issue behind it and is named b<n> (#531, #544)
+  const boardId = taskSource(cfg) === "board" && typeof a.n === "string" && /^b\d+$/.test(a.n) ? a.n : null;
+  const n = boardId !== null ? 0 : a.n !== undefined ? intArg(a.n, "n", cmd) : 0;
   const L = taskLabels(cfg);
   try {
-    return command(cmd, a, n, cfg, L);
+    return command(cmd, a, n, cfg, L, boardId);
   } catch (e) {
     if (e instanceof CoreError) die(e.message); // a refusal from the tracker, said as this command always said it
     throw e;
   }
 }
 
-function command(cmd: string, a: ReturnType<typeof parseArgs>, n: number, cfg: Config, L: TaskLabels): number {
-  // `factory issues` is the GitHub Issues command, so it takes that tracker whatever `tasks.source` says.
-  const tracker = taskTracker(cfg, "issues");
-  const id = String(n);
+function command(cmd: string, a: ReturnType<typeof parseArgs>, n: number, cfg: Config, L: TaskLabels, boardId: string | null = null): number {
+  // `factory issues` is the GitHub Issues command, so it takes that tracker whatever `tasks.source` says, but on the
+  // message board (`tasks.source: "board"`, #500), where the issues' tasks and claims are: there pick, peek, show,
+  // tick, review, block, release and new act on the board (the rest still read GitHub).
+  const tracker = taskTracker(cfg, taskSource(cfg) === "board" ? "board" : "issues");
+  const named = (t: { id: string }): string => (taskSource(cfg) === "board" ? t.id : `issue-${t.id}`);
+  const id = boardId ?? String(n);
   if (cmd === "pick") {
     const { task, note } = tracker.pick({ agent: a.agent as string, machine: machineId() });
     if (note) process.stderr.write(note + "\n");
@@ -379,14 +424,14 @@ function command(cmd: string, a: ReturnType<typeof parseArgs>, n: number, cfg: C
       console.log("none");
       return 1;
     }
-    console.log(`issue-${task.id} ${task.title}`);
+    console.log(`${named(task)} ${task.title}`);
   } else if (cmd === "peek") {
     const task = tracker.next();
     if (!task) {
       console.log("none");
       return 1;
     }
-    console.log(`issue-${task.id} ${task.title}`);
+    console.log(`${named(task)} ${task.title}`);
   } else if (cmd === "show") console.log(tracker.show(id));
   else if (cmd === "tick") tracker.tick(id, intArg(a.index, "index", cmd));
   else if (cmd === "review") console.log(tracker.setState(id, "in-review"));

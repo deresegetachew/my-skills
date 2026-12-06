@@ -32,7 +32,7 @@ export const SECTIONS: [string, string, string][] = [
   ["design", "Design & eval", "the eval and design-check skills and factory_reviews.ts"],
   ["machine", "Machine (local)", "factory_machine.ts, `factory autostart`, `factory resume` and `factory loop`"],
   // After the machine section, so its menu number (10) stays the same.
-  ["messaging", "Messaging", "the composition root (core/compose.ts), which picks the messaging adapter (decision 0004)"],
+  ["messaging", "Messaging", "the composition root (core/compose.ts), which picks the messaging adapter (decision 0007)"],
   ["ui", "Web UI", "`factory ui` (factory_ui.ts), the web board on this machine (decision 0005)"],
 ];
 export const SECTION_TITLE: Record<string, string> = Object.fromEntries(SECTIONS.map(([slug, title]) => [slug, title]));
@@ -60,6 +60,43 @@ export const NEEDS: Record<string, string> = {
   "reviews.security-reviewer.paths": "the owner's decision: it changes which changes get the security reviewer",
 };
 
+// Plain names for the settings people change most (the web UI's Factory settings, #456). A setting without one is
+// named from its key there (`labelOf`).
+export const LABELS: Record<string, string> = {
+  mainBranch: "Main branch",
+  "commands.test": "Test command",
+  "commands.lint": "Lint command",
+  "commands.typecheck": "Typecheck command",
+  "commands.build": "Build command",
+  "commands.install": "Install command",
+  "tasks.source": "Where tasks come from",
+  protected: "Protected paths",
+  "tasks.staleHours": "A task is stale after (hours)",
+  "manager.claimMinutes": "A dev manager's lease lasts (minutes)",
+  agents: "Coding agents",
+  formerNames: "Earlier agent names",
+};
+export const MACHINE_LABELS: Record<string, string> = {
+  agents: "Agents on this machine",
+  remoteControl: "Remote Control",
+  autostart: "Start again after a reboot",
+  autostartAgents: "Agents started after a reboot",
+  autostartReport: "Post the boot report",
+  "ci.runners": "CI runners on this machine",
+  maxCodingAgents: "Coding agents at once on this machine",
+};
+
+const SHOUTED = new Set(["ci", "ui", "pr", "prs", "api", "env", "prd", "id"]);
+
+/** A setting's name in words, from its key: `tasks.pingMinutes` is "Tasks: ping minutes". */
+export function labelOf(key: string): string {
+  const words = (part: string): string => part.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/-/g, " ").toLowerCase().split(" ")
+    .map((w) => (SHOUTED.has(w) ? w.toUpperCase() : w)).join(" ");
+  const parts = key.split(".").map(words);
+  const text = parts.length > 1 ? `${parts.slice(0, -1).join(" ")}: ${parts.at(-1)}` : (parts[0] ?? key);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /** A value that doesn't fit its setting; the message says what is wrong. */
 export class SettingError extends Error {}
 
@@ -79,6 +116,7 @@ interface More {
   examples?: string[];
   read_by?: string;
   needs?: string;
+  label?: string;
 }
 
 export class Setting {
@@ -97,6 +135,8 @@ export class Setting {
   examples: string[];
   readBy: string;
   needs: string;
+  /** Its plain name on a page (#456). */
+  label: string;
 
   constructor(key: string, kind: Kind, section: string, short: string, more: More = {}) {
     this.key = key;
@@ -114,6 +154,7 @@ export class Setting {
     this.examples = more.examples ?? [];
     this.readBy = more.read_by ?? (SECTION_READERS[section] as string);
     this.needs = more.needs ?? NEEDS[key] ?? "";
+    this.label = more.label ?? (this.scope === "project" ? LABELS : MACHINE_LABELS)[key] ?? labelOf(key);
   }
 
   get default(): unknown {
@@ -202,7 +243,7 @@ export const SETTINGS: Record<string, Setting> = table([
   S("manager.ownerWaitMinutes", "int", "agents", "A pull request labelled for the product owner or the owner that has waited this long is reported (check 5)."),
   S("manager.agentIdleMinutes", "int", "agents", "A coding agent idle this long while tasks are ready is reported to the owner (check 6)."),
   S("manager.ciQueuedMinutes", "int", "agents", "A CI run queued this long is reported (check 7)."),
-  S("manager.subManagerMinutes", "int", "agents", "A sub-manager session is stopped after this many minutes."),
+  S("manager.subManagerMinutes", "int", "agents", "A sub-manager session, the one you can type into under `loop -i` too, is stopped after this many minutes; its item is logged as timed out and the pass goes on to the next. After that `factory agents ls` shows a sub-manager still running as stuck. 0 turns the limit off."),
   S("trustedReviewers", "list", "gate", "GitHub logins whose approvals count. Empty: " + "any.", { default: [] }),
   S("holdLabel", "str", "gate", "The label the dev manager puts on a PR it is reviewing."),
   S("agents", "list", "agents", "The agents' names, in order (lowercase letters, digits, dashes)."),
@@ -213,9 +254,13 @@ export const SETTINGS: Record<string, Setting> = table([
   S("waitMinutes", "int", "agents", "How often an idle loop looks for work. 0: it exits instead.", { default: 1 }),
   S("views.cacheSeconds", "int", "agents", "How long `factory prs`, `factory watch` and `factory messages ls` answer from their cache instead of asking GitHub; they say how old it is, and `--fresh` asks now. 0: no cache.", { default: 45, minimum: 0, read_by: "factory_views_cache.ts (`factory prs`, `factory watch`, `factory messages ls`)" }),
   S("github.reserve", "int", "agents", "GitHub's API limit is shared by every agent on the account (5,000 calls an hour). When fewer than this many are left, idle loops wait twice as long, so the limit is not used up. 0: never slow down.", { default: 500, minimum: 0, read_by: "factory_views_cache.ts limit-idle (the loops)" }),
+  S("claudeLimit.waitMinutes", "int", "agents", "When a session ends on Claude's usage limit and its reset time can't be read, the loops wait this many minutes before they start another session.", { default: 30, minimum: 1, read_by: "factory_claude_limit.ts (the loops)" }),
+  S("claudeLimit.marginSeconds", "int", "agents", "Seconds the loops wait after Claude's usage limit resets, before they start a session again.", { default: 60, minimum: 0, read_by: "factory_claude_limit.ts (the loops)" }),
+  S("claudeLimit.softTokens5h", "int", "agents", "A soft budget for Claude's 5-hour window: once the last 5 hours of this project's sessions on this machine used this many tokens (fresh input + output), the loops start no new task, and running sessions finish. Empty: off.", { default: null, minimum: 1, read_by: "factory_claude_limit.ts (the loops), `factory usage --window` and the web UI" }),
+  S("loop.idleNextTaskMinutes", "int", "agents", "An interactive (`-i`) coding agent's session in tmux that sits at an empty prompt with no task this many minutes, while a task is ready, gets `/next-task` typed in by its loop (also a minute after its task is done, if the session did not close). Never into text typed there, nor while a question waits in its picker. 0: only after a done task.", { default: 5, minimum: 0, read_by: "factory_loop_watch.ts (factory-loop.sh -i)" }),
   S("models", "dict", "agents", 'The model per role (builder, manager, product-owner, test-writer, reviewer, architecture-reviewer, safety-auditor, security-reviewer): {"builder": {"model": "opus", "effort": "high"}, "reviewer": {"model": "sonnet", "escalateTo": "opus"}}. effort (low, medium, high, xhigh, max) is for builder and manager only. A role with no entry keeps today\'s model: the agent file\'s, or Claude Code\'s default.', { default: {} }),
   S("budget.builder", "int", "agents", "The token budget of a task whose issue has no `Budget:` line, counting fresh input (input + cache writes) + output as `factory usage` reports them. Advisory: shown and compared, a warning at 80%, never a stop. Empty: no budget.", { default: null }),
-  S("tasks.source", "enum", "issues", "Where tasks come from.", { options: ["plan", "issues"] }),
+  S("tasks.source", "enum", "issues", "Where tasks come from. `board`: the message board; messages follow the tasks there.", { options: ["plan", "issues", "board"] }),
   S("tasks.staleHours", "int", "issues", "An in-progress issue with no activity this long counts as stale."),
   S("tasks.pingMinutes", "int", "issues", "How often a working agent pings its agent issue, at most."),
   S("tasks.downMinutes", "int", "issues", "No ping for this long: the agent counts as down."),
@@ -223,7 +268,8 @@ export const SETTINGS: Record<string, Setting> = table([
   S("tasks.heartbeatMissMinutes", "int", "issues", "An agent the daemon writes for counts as silent after this many minutes without a keepalive (instead of downMinutes)."),
   S("tasks.releaseDownMinutes", "int", "issues", "An agent that is plainly down (its loop or the daemon said so) gets its in-progress issues back to ready by the sweep after this long."),
   S("tasks.showWhere", "bool", "issues", "Post the machine, folder, tmux session and Remote Control link on agent issues (anyone who can read the repo sees them).", { default: false }),
-  S("machines", "dict", "issues", 'Names for the machines, by machine id (`factory machine id` prints it): {"469ae1ea6a9e": {"name": "dev-pc"}}. The cockpit and `factory agents ls --json` show the name; with none, the hostname (another machine\'s only with tasks.showWhere), else the id.', { default: {}, read_by: "factory_agents_ls.ts (`factory agents ls`, the cockpit)" }),
+  S("machines", "dict", "issues", 'Names for the machines, by machine id (`factory machine id` prints it): {"469ae1ea6a9e": {"name": "dev-pc"}}. The web UI and `factory agents ls --json` show the name; with none, the hostname (another machine\'s only with tasks.showWhere), else the id.', { default: {}, read_by: "factory_agents_ls.ts (`factory agents ls`, the web UI)" }),
+  S("formerNames", "dict", "agents", 'An agent\'s earlier names, by its name now: {"haile": ["tewodros"]}. The web UI\'s Team page adds to it when it renames an agent and shows them; the pull requests, branches, messages and finished tasks of an old name keep that name.', { default: {}, read_by: "the web UI's Team page (factory_ui_settings.ts)" }),
   // #251, #258: the factory adds main's rules to the agents' settings each time it starts one.
   S("permissions.allow", "list", "agents", 'Extra Claude Code allow rules for this project\'s agents, like "Edit(src/**)". A rule applies on an agent\'s next run once the pull request from `factory settings pr` is merged: the factory adds them to the agents\' settings, after the release\'s own.'),
   S("reviews.safety-auditor.paths", "list", "gate", "Regexes of paths that need the safety auditor."),
@@ -233,6 +279,8 @@ export const SETTINGS: Record<string, Setting> = table([
   S("design.references", "str", "design", "The folder of design references. Empty: no design check.", { default: "" }),
   S("notes", "str", "paths", "The folder of project notes for the shared agents and skills."),
   S("usageLog", "str", "paths", "Where `factory usage --record` appends its rows (commit it to keep the history).", { default: "docs/factory-usage.md" }),
+  S("usage.logFolders", "list", "paths", "More Claude Code projects folders `factory usage` reads (for example the agents' user's `/home/factory/.claude/projects`), besides yours and the project folder's owner's.", { default: [] }),
+  S("usage.prices", "dict", "paths", 'Prices `factory usage` adds or corrects, in US dollars per million tokens: {"<model id>": {"input": 4, "output": 20, "cacheRead": 0.2, "cacheWrite": 5}}; cacheWrite defaults to 1.25 x input.', { default: {} }),
   S("release.repo", "str", "paths", "The GitHub repository whose releases `factory update` installs (owner/name). Default: the factory's own, deresegetachew/my-skills."),
   S("styles", "list", "commands", 'Style guides per path: [{"paths": [...], "skills": [...], "check": "..."}].'),
   S("ci.name", "str", "ci", "The self-hosted runner's name (default `<repo>-ci`).", { default: "" }),
@@ -241,21 +289,35 @@ export const SETTINGS: Record<string, Setting> = table([
   S("ci.light", "bool", "ci", "Also run one small runner without Docker for light jobs (the Factory guard), label `<repo>-light`.", { default: true }),
   S("ci.image", "str", "ci", "The heavy runners' image: build (with the project's Node, pnpm and Playwright, faster jobs) or base.", { options: ["build", "base"], default: "build" }),
   S("ci.caches", "bool", "ci", "Keep a pull-through Docker Hub mirror between jobs (heavy runners; read-only to jobs, no workspace or secrets).", { default: true }),
+  S("ci.projectImage", "bool", "ci", "Run the heavy runners' jobs in an image that also holds the packages of main's pnpm lockfile, so jobs install from local disk. Built on the machine from main only, read-only to jobs; needs ci.image build.", { default: false }),
   S("turbo.api", "str", "ci", "The shared Turborepo cache's address, as agents and CI reach it: http://<Tailscale or LAN address>:3335. Empty: no shared cache. `factory turbo install` starts it.", { default: "" }),
   S("turbo.team", "str", "ci", "The cache's team name (default: the repository's name).", { default: "" }),
   S("turbo.bind", "str", "ci", "The address the cache server listens on, on the machine that runs it. 127.0.0.1 reaches only that machine; use its Tailscale or LAN address for others.", { default: "127.0.0.1" }),
   S("turbo.port", "int", "ci", "The port the cache server listens on.", { default: 3335 }),
   S("turbo.secretsCommand", "str", "ci", "A command that prints TURBO_TOKEN=... (and TURBO_REMOTE_CACHE_SIGNATURE_KEY=...) lines, for example `sops -d --output-type dotenv secrets/factory.yaml`. The token is never stored in factory.json; TURBO_TOKEN in the environment wins.", { default: "" }),
   S("ci.lightLabel", "str", "ci", "The light runner's label (default `<repo>-light`).", { default: "" }),
-  S("messaging.transport", "enum", "messaging", "How agents send each other messages: github (comments, markers and labels, as always) or nats (the NATS plugin, for the kinds in messaging.kinds).", { options: ["github", "nats"], default: "github" }),
-  S("messaging.url", "str", "messaging", "The NATS server agents connect to, on their own machine: nats://<address>:4222 (or tls://). Needed when transport is nats.", { default: "" }),
-  S("messaging.creds", "str", "messaging", "The folder of the agents' NATS seed files (<name>.nk). Empty: ~/.secrets/nats/<project>/.", { default: "" }),
-  S("messaging.kinds", "list", "messaging", "The message kinds that have moved to NATS (question, answer, mustfix, approval, status, claim, release, wake, handoff); every other kind stays on GitHub.", { default: [] }),
-  S("messaging.pollMinutes", "int", "messaging", "With wake in messaging.kinds: how long an idle loop or a factory wait listens for a wake-up over NATS before it looks at GitHub anyway.", { default: 15 }),
-  S("messaging.fallback", "enum", "messaging", "When the NATS plugin is missing or fails to load: github goes on over GitHub and says so; none stops the command.", { options: ["github", "none"], default: "github" }),
+  S("messaging.transport", "enum", "messaging", "How agents send each other messages: github (comments, markers and labels, as always) or board (the message board, for the kinds in messaging.kinds). Unset: board on a machine with a board set up, else github.", { options: ["github", "board"], default: null }),
+  S("messaging.kinds", "list", "messaging", "The message kinds that have moved to the board (question, answer, mustfix, approval, status, claim, release, wake, handoff, pr, ask); every other kind stays on GitHub. ask: owner asks are written to the board and mirrored to the owner-queue issue.", { default: [] }),
+  S("messaging.githubCopy", "list", "messaging", "The moved kinds that are still also written to GitHub. Only claim (with its releases) and wake can leave it; every other kind is always written there. Unset: the same as messaging.kinds.", { default: null }),
+  S("messaging.pollMinutes", "int", "messaging", "With wake in messaging.kinds: how long an idle loop or a factory wait listens for a wake-up on the board before it looks at GitHub anyway.", { default: 15 }),
+  S("board.mirror", "bool", "messaging", "Mirror the message board to GitHub, one way (`factory board mirror`): a task's state change sets its issue's labels with one short line, and owner asks and answers go to the owner-queue issue, whose answers come back. Off: nothing is sent to GitHub.", { default: true, read_by: "factory_board.ts (`factory board mirror`, `factory board ask`, `factory owner answer`)" }),
+  S("messaging.fallback", "enum", "messaging", "When the message board can't be reached: github goes on over GitHub and says so; none stops the command.", { options: ["github", "none"], default: "github" }),
   S("ui.projects", "list", "ui", "Other factory projects on this machine the web UI shows beside this one: the path of each one's checkout.", { default: [] }),
   S("ui.port", "int", "ui", "The port `factory ui` listens on (`--port` wins for one run).", { default: 4747 }),
   S("ui.pollSeconds", "int", "ui", "How often `factory ui` reads the agents and machines again and pushes what changed to the open pages.", { default: 5 }),
+  S("ui.url", "str", "ui", "The web UI's address as people open it (for example http://hub:4747), for the link `factory attach` puts on a pull request. Never with a token. Empty: the comment says where to find the page instead.", { default: "", read_by: "`factory attach` (factory_attach.ts)" }),
+  S("attachments.maxFileMb", "int", "ui", "The largest file `factory attach` and the board's `board_attach` take, in MB.", { default: 25, minimum: 1, maximum: 2000, read_by: "`factory attach`, `factory ui` and the board's MCP server (#637)" }),
+  S("attachments.maxProjectMb", "int", "ui", "How many MB of attachments the project may keep on the hub, counting each distinct file once. An attach past it is refused.", { default: 2000, minimum: 1, maximum: 1000000, read_by: "`factory attach`, `factory ui` and the board's MCP server (#637)" }),
+  S("attachments.retentionDays", "int", "ui", "How many days an attachment is kept; older ones, and files nothing points to, are dropped on the next attach or listing.", { default: 30, minimum: 1, maximum: 3650, read_by: "`factory attach`, `factory ui` and the board's MCP server (#637)" }),
+  S("attention.taskQuietMinutes", "int", "ui", "Needs attention: a task in progress shows when nothing has moved on it (no heartbeat from a holder working on it, no change on the board) for this many minutes.", { default: 60 }),
+  S("attention.prWaitHours", "int", "ui", "Needs attention: a pull request shows when it has been open this many hours with red checks, no review, a must-fix nobody picked up, or a merge only a person can do.", { default: 24 }),
+  S("attention.coding-agent.maxMinutes", "int", "ui", "Needs attention: a coding agent's session shows when it has been working this many minutes without a pause.", { default: 120 }),
+  S("attention.dev-manager.maxMinutes", "int", "ui", "Needs attention: a dev manager's session shows when it has been working this many minutes without a pause.", { default: 30 }),
+  S("attention.product-owner.maxMinutes", "int", "ui", "Needs attention: a product owner's session shows when it has been working this many minutes without a pause.", { default: 30 }),
+  S("attention.idleWithReadyMinutes", "int", "ui", "Needs attention: a coding agent shows when it has been idle this many minutes while a task it may take is ready (on the board, ready this long too).", { default: 10 }),
+  S("attention.spinFactor", "int", "ui", "Needs attention: a task being built shows as spinning when its tokens or its agent's working time pass this many times the median of the done tasks (needs 5 done tasks).", { default: 3 }),
+  S("attention.spinReviewRounds", "int", "ui", "Needs attention: a task being built shows as spinning when it has had this many review rounds with must-fixes.", { default: 3 }),
+  S("attention.spinFailedCi", "int", "ui", "Needs attention: a task being built shows as spinning when this many of its CI runs failed in a row.", { default: 3 }),
   S("tasks.labels", "dict", "issues", "The GitHub labels that mark a task: ready, inProgress, inReview, blocked and the agentPrefix."),
   S("structure.roots", "list", "commands", "Folders the structure check (the hexagonal skill's check_structure script) looks at, when a style uses it.", { default: [] }),
   S("structure.legacy", "str", "commands", "The list of legacy files the structure check leaves alone (it only shrinks).", { default: "" }),
@@ -276,7 +338,14 @@ export const MACHINE: Record<string, Setting> = table([
   S("autostart", "bool", "machine", "Bring the stack and this machine's agents back after a reboot (`factory autostart`).", { scope: "machine", default: false }),
   S("autostartAgents", "list", "machine", "The agents it starts at boot. Empty: the names this machine runs.", { scope: "machine", default: [] }),
   S("autostartReport", "bool", "machine", "Post the boot report on the first started agent's issue (issues mode).", { scope: "machine", default: true }),
+  S("maxCodingAgents", "int", "machine", "How many coding agents may run on this machine at once: starting one more (Start in the web UI, `factory owner start`, `factory loop -i`, `factory agent`) is refused, and `factory resume` at boot starts at most this many, in the team's order. Empty: no limit.", { scope: "machine", default: null, minimum: 1, maximum: 32, read_by: "factory_window.ts (`factory owner start`, `factory loop`, `factory agent`), `factory resume`, `factory autostart status` and the web UI's Team page" }),
   S("ci.runners", "int", "machine", "Heavy CI runners for this project on this machine (`factory ci runners <n>`); wins over the project's `ci.runners`. Empty: the project's.", { scope: "machine", default: null, minimum: 1, maximum: 16 }),
+  // signing in to the web UI with a code sent by email (#542): this machine's only, never in the repo
+  S("ui.signIn.allowed", "list", "ui", "This machine only (`--local`): the email addresses that may sign in to the web UI with a code sent by email. Empty: nobody, the token only.", { scope: "machine", default: [], read_by: "`factory ui` (factory_ui_auth.ts)" }),
+  S("ui.signIn.sessionDays", "int", "ui", "This machine only (`--local`): how many days a web UI sign-in lasts before the code is asked for again.", { scope: "machine", default: 30, minimum: 1, maximum: 365, read_by: "`factory ui` (factory_ui_auth.ts)" }),
+  S("ui.signIn.codesPerHour", "int", "ui", "This machine only (`--local`): how many sign-in codes one address may ask for in an hour (one IP: four times that).", { scope: "machine", default: 5, minimum: 1, maximum: 60, read_by: "`factory ui` (factory_ui_auth.ts)" }),
+  S("ui.signIn.maxWrongCodes", "int", "ui", "This machine only (`--local`): wrong sign-in codes before an address is locked (one IP: four times that).", { scope: "machine", default: 5, minimum: 1, maximum: 20, read_by: "`factory ui` (factory_ui_auth.ts)" }),
+  S("ui.signIn.lockoutMinutes", "int", "ui", "This machine only (`--local`): how long a lock after too many wrong codes lasts, in minutes.", { scope: "machine", default: 15, minimum: 1, maximum: 1440, read_by: "`factory ui` (factory_ui_auth.ts)" }),
 ]);
 
 function setting(key: string, local = false): Setting {
@@ -316,6 +385,17 @@ const MORE: Record<string, More> = {
   read_by: "the shared agents and skills", examples: ["factory settings set notes .claude/factory/notes"] },
   usageLog: { long: "`factory usage --record LABEL` appends a row of token numbers per task here. Commit the file " +
     "to keep the history.", read_by: "factory_usage.ts" },
+  "usage.logFolders": { long: "Claude Code keeps each session's log in the home folder of the user that runs it " +
+    "(~/.claude/projects, or $CLAUDE_CONFIG_DIR/projects). `factory usage` and the web UI's Usage and cost page read yours " +
+    "and, when the project folder belongs to another user, that user's; when the agents run as a user whose folder is " +
+    "elsewhere, name it here. `factory usage` says where it looked when it finds no logs (`usage_no_logs`).",
+  read_by: "factory_usage.ts (and the web UI's Usage and cost page through it)",
+  examples: ["factory settings set usage.logFolders '[\"/home/factory/.claude/projects\"]'"] },
+  "usage.prices": { long: "`factory usage` prices each reply at Anthropic's API prices for the models it knows " +
+    "(factory_usage_logs.ts says which, and as of when). A model it doesn't know is counted but not priced; give its " +
+    "prices here, or correct one. A 1-hour cache write is 2 x input; fast mode is priced only where it is known.",
+  read_by: "factory_usage.ts",
+  examples: ["factory settings set usage.prices '{\"claude-sonnet-4-5\": {\"input\": 3, \"output\": 15, \"cacheRead\": 0.3}}'"] },
   "commands.typecheck": { long: "Run by CI and by the Stop check after the agent's turn. Empty: skipped.",
     examples: ["factory settings set commands.typecheck 'pnpm -s typecheck'"] },
   "commands.test": { long: "The full test command, run by CI and by the Stop check when files under `codePaths` " +
@@ -384,8 +464,9 @@ const MORE: Record<string, More> = {
   "reviews.security-reviewer.paths": { long: "A diff touching these paths needs the security reviewer's pass: auth, " +
     "payments, public endpoints, uploads, storage, tenancy, secrets.",
   examples: ['factory settings set reviews.security-reviewer.paths \'["^apps/api/src/auth/"]\''] },
-  agents: { long: "The agents' names, in order. The first works in the project folder, the others in " +
-    "`<project>-agents/<name>`. Names become folder names and `agent:<name>` labels, so use " +
+  agents: { long: "The agents' names, in order. Each works in its own git worktree, `<project>-agents/<name>`, the " +
+    "first one too: the project folder stays on the main branch for you, the web UI and `factory update`. " +
+    "Names become folder names and `agent:<name>` labels, so use " +
     "lowercase letters, digits and dashes. Each name is a slot, which decides its ports.",
   examples: ['factory settings set agents \'["ada", "grace", "haile"]\''] },
   claimStaleHours: { long: "A loop's claim on a task (and a pushed task branch) lapses after this many hours, or " +
@@ -423,7 +504,10 @@ const MORE: Record<string, More> = {
   read_by: "`factory usage` (factory_budget.ts) and factory-loop.sh (the task's prompt)",
   examples: ["factory settings set budget.builder 300000"] },
   "tasks.source": { long: "`plan`: the unticked lines of the build plan are the tasks. `issues`: open GitHub issues " +
-    "labelled ready are the tasks, claimed with labels and a claim comment.",
+    "labelled ready are the tasks, claimed with labels and a claim comment. `board`: the message board's tasks for this " +
+    "repo (decision 0007; `factory board up` starts one, `factory board import github` brings the issues in), claimed " +
+    "on the board with a token kept on this machine; the factory's messages go there too. The pull request gate " +
+    "still reads GitHub. `factory doctor` says when the board can't be reached.",
   examples: ["factory settings set tasks.source issues"] },
   "tasks.labels": { long: "Rename the labels the factory puts on issues. Keys: ready, inProgress, inReview, blocked, " +
     "agentPrefix. Keys you leave out keep their defaults.",
@@ -441,6 +525,12 @@ const MORE: Record<string, More> = {
     "own count (`factory ci runners <n>`, saved outside the repo) wins over it, and `FACTORY_CI_RUNNERS` wins over both " +
     "for one shell. Run `factory ci install` again after changing it.",
   examples: ["factory settings set ci.runners 3"] },
+  "ci.projectImage": { long: "The runner loops build `<name>-runner:project` on top of the runner image: a pnpm store " +
+    "at `/opt/factory-ci/cache/pnpm-store`, fetched from the default branch's `pnpm-lock.yaml` with no package script run. " +
+    "They rebuild it only when main's lockfile changes, and keep the last good image when a build fails. A job can " +
+    "read the store and can't change the image; a workflow copies it into the job's own store before `pnpm install`. " +
+    "Run `factory ci install` again after changing it.",
+  examples: ["factory settings set ci.projectImage true"] },
   "ci.runners@machine": { long: "How many heavy CI runners this machine runs for this project (#282). `factory ci runners " +
     "<n>` saves it and reinstalls the runners; `factory ci install` and `factory update` keep it. `FACTORY_CI_RUNNERS` " +
     "wins over it for one shell. Unset: the project's `ci.runners`, else 1.",
@@ -452,15 +542,26 @@ const MORE: Record<string, More> = {
   "design.references": { long: "The folder of design reference screens the design-check skill compares a built " +
     "screen with. Empty: no design check.",
   examples: ["factory settings set design.references design/screens"] },
-  "messaging.transport": { long: "github is today's behaviour and needs no setup. nats loads the NATS plugin and sends " +
-    "the kinds in `messaging.kinds` over it; every other kind, and everything the PR gate or the owner reads, stays on " +
-    "GitHub. A kind that moves is sent both ways for its first week (decision 0004).",
-  examples: ["factory settings set messaging.transport nats"] },
-  "messaging.fallback": { long: "With github, a command whose NATS plugin is missing or fails to load, or whose NATS " +
-    "server can't be reached, goes on over GitHub and prints the error (`plugin-missing`, `plugin-load` or " +
-    "`nats-unreachable`) once, with the fix. With none, the command stops with that error instead.",
+  "messaging.transport": { long: "github is the factory's first transport and needs no setup. board sends the kinds in " +
+    "`messaging.kinds` to the message board (decision 0007, #500) as well: claims, wake-ups and the pull request feed " +
+    "(`claim`, `wake`, `pr`) and the message kinds listed; every other kind, and everything the PR gate or the owner " +
+    "reads, stays on GitHub. The board is found as `factory board` finds it: MB_URL, else this machine's url file, which " +
+    "`factory board up` (on the machine that runs it) or `factory machine join` (on another) writes. Unset, it is board " +
+    "on a machine with a board set up, else github. nats was removed (#504): a project file that still says nats is " +
+    "refused, with the fix `factory settings set messaging.transport board`.",
+  examples: ["factory settings set messaging.transport board", "factory settings unset messaging.transport"] },
+  "board.mirror": { long: "With the message board as the record (`tasks.source` board, or ask in `messaging.kinds`), `factory board mirror` " +
+    "carries the board to GitHub one way: a task whose state the board changed gets its issue's factory label (and agent:<name> " +
+    "while in progress) in one call and one short line saying the new state; a state that ends where it was sent sends nothing. " +
+    "Owner asks and answers are posted to the owner-queue issue once, so GitHub notifies the owner, and an answer the owner " +
+    "gives there is read back once. Its place is kept on the board, so it is safe to run twice and goes on after a GitHub " +
+    "failure. false: nothing is sent; owner asks then stay on the board.",
+  examples: ["factory settings set board.mirror false"] },
+  "messaging.fallback": { long: "With github, a command whose message board can't be reached goes on over GitHub and " +
+    "prints the error (`board-unreachable`, `board-missing`) once, with the fix. With none, the command stops with that " +
+    "error instead.",
   examples: ["factory settings set messaging.fallback none"] },
-  "messaging.pollMinutes": { long: "A wake-up over NATS ends an idle wait at once (a pull request opened, a question, " +
+  "messaging.pollMinutes": { long: "A wake-up on the board ends an idle wait at once (a pull request opened, a question, " +
     "an answer, a merge). Meanwhile the loop still looks at GitHub this often, for what stays there: CI results, the " +
     "owner's words, a wake-up that was missed. Used only while wake is in messaging.kinds; otherwise the loops wait as " +
     "they always did (waitMinutes, idleMinutes).",
@@ -469,12 +570,49 @@ const MORE: Record<string, More> = {
     "lists it under its folder's name, with its own agents and views, read through that project's own commands. A path " +
     "that is not there is shown with what to do.",
   examples: ["factory settings set ui.projects '[\"/home/me/shop\"]'"] },
+  "attention.taskQuietMinutes": { long: "The web UI's Needs attention list (Home, and the count beside Home in the sidebar) shows a " +
+    "task in progress whose holder is down at once. One whose holder runs shows when neither the holder's heartbeat (while " +
+    "it works on that task) nor the task itself (on the message board) has moved for this long. Its action is Release.",
+  examples: ["factory settings set attention.taskQuietMinutes 90"] },
+  "attention.prWaitHours": { long: "Counted from when the pull request was opened, as the last snapshot read it. A draft never " +
+    "shows. Its action opens the pull request's page.",
+  examples: ["factory settings set attention.prWaitHours 12"] },
+  "attention.idleWithReadyMinutes": { long: "Idle is counted from the agent's heartbeat (its since). A task it may take is ready, " +
+    "held by nobody, handed to nobody else and waiting for no open task. A Claude session idle at its prompt never looks " +
+    "for work by itself, and one whose prompt box still holds text is said to have a message typed but not sent. Its action " +
+    "is Start work: after a confirm, `/next-task` goes to the agent's session through `factory say`, as the chat sends it.",
+  examples: ["factory settings set attention.idleWithReadyMinutes 20"] },
+  "attention.spinFactor": { long: "What a task took is worked out from this machine's Claude Code logs, the board's claims and " +
+    "the snapshot (factory_task_cost.ts, `factory usage --by task`): its tokens (fresh input and output, as a budget counts " +
+    "them) and its agent's working minutes (its sessions' spans added up). A task in progress or in review is compared with " +
+    "the median of the done tasks, only once 5 tasks are done; with fewer, nothing is compared. Its action opens the agent's output.",
+  examples: ["factory settings set attention.spinFactor 4"] },
+  "attention.spinReviewRounds": { long: "A review round is a head of the task's pull request the dev manager gave must-fixes, as " +
+    "the snapshots read them. Its action opens the agent's output.",
+  examples: ["factory settings set attention.spinReviewRounds 4"] },
+  "attention.spinFailedCi": { long: "Counted from the task's newest finished CI run back, on its branch, as the snapshots read " +
+    "them; a run that passed ends the count. Its action opens the agent's output.",
+  examples: ["factory settings set attention.spinFailedCi 5"] },
+  "attention.dev-manager.maxMinutes": { long: "A dev manager's pass is short, so one that has been working much longer is " +
+    "likely stuck. Counted from when its state last changed (its heartbeat's since). The item opens its output, where Stop is.",
+  examples: ["factory settings set attention.dev-manager.maxMinutes 45"] },
   "ui.pollSeconds": { long: "Each read runs `factory agents ls --json` for every project shown, which asks GitHub at most " +
     "once per FACTORY_AGENTS_CACHE_SECONDS (45). The server reads only while a page is open.",
   examples: ["factory settings set ui.pollSeconds 10"] },
-  "messaging.kinds": { long: "The kinds of message that have moved to NATS, one at a time. A kind not listed stays on " +
-    "GitHub. Stopping a kind's GitHub copy after its first week is the owner's call.",
-  examples: ["factory settings set messaging.kinds '[\"wake\"]'"] },
+  "messaging.kinds": { long: "The kinds of message that have moved to the board, one at a time. A kind not listed stays " +
+    "on GitHub. Stopping a kind's GitHub copy is the owner's call. `pr` is not a message: one watcher (started by the " +
+    "dev manager) reads the open pull requests and their CI from GitHub and tells the others on the board, so the slot " +
+    "check, `factory wait` and the dev manager's pass don't ask GitHub; with no fresh word for `messaging.pollMinutes` " +
+    "they ask GitHub as before.",
+  examples: ["factory settings set messaging.kinds '[\"wake\", \"claim\", \"pr\"]'"] },
+  "messaging.githubCopy": { long: "A moved kind listed here is sent to the board and also written to GitHub, as in its " +
+    "first week. Take a kind out to stop its GitHub copy: only claim (with its releases) and wake can go, because nobody " +
+    "reads them later. Without claim, review, answer, item and rework claims and their releases are on the board only, " +
+    "and a task claim writes only its labels (factory:in-progress, agent:<name>), no comment. Wake-ups are never written " +
+    "to GitHub. Questions, answers, hand-offs, verdicts, must-fixes, approvals, notes and the labels the board, `factory " +
+    "next` and the PR gate read are always written to GitHub. When the board can't be reached, everything goes to GitHub " +
+    "as before. Unset: the same as messaging.kinds.",
+  examples: ["factory settings set messaging.githubCopy '[]'", "factory settings unset messaging.githubCopy"] },
   "agents@machine": { long: "The names this machine runs for the project, each one an agent in the project's `agents`. " +
     "`FACTORY_AGENTS` (comma-separated) overrides it. Empty: every name in the project's " +
     "`agents`. In issues mode a name another machine has live is refused.",
@@ -485,6 +623,27 @@ const MORE: Record<string, More> = {
     "`FACTORY_REMOTE_CONTROL=0` or `1` overrides it for one run.",
   examples: ["factory settings --local set remoteControl off"],
   needs: "nothing: it is this machine's file, not committed" },
+  "ui.signIn.allowed@machine": { long: "The web UI's sign-in page asks for an email address. An address on this list gets a " +
+    "6-digit code by mail (good for 10 minutes, once), and the code gives the browser a session. Every other address gets " +
+    "the same answer and no mail, so the page never says who is allowed. Codes go through the mail sender set with " +
+    "`factory ui mail set`. There is no default address: with the list empty, or no mail sender, the page explains how to " +
+    "sign in with the token, which always works. Kept in this machine's own file, never in the repo.",
+  examples: ["factory settings --local set ui.signIn.allowed '[\"me@example.com\"]'"] },
+  "ui.signIn.sessionDays@machine": { long: "A session is a random id in an HttpOnly, SameSite=Strict cookie (Secure over HTTPS); " +
+    "only its hash is kept, in the machine settings folder (ui/sessions.json, mode 600). `factory ui sessions ls` lists the " +
+    "sessions and `factory ui sessions revoke <id|all>` ends them at once. A change applies to sessions made after it.",
+  examples: ["factory settings --local set ui.signIn.sessionDays 7"] },
+  "ui.signIn.codesPerHour@machine": { long: "Counted over the last hour for each address asked for, allowed or not (so the limit " +
+    "says nothing about who is allowed), and for each IP at four times this. Past it the page answers that too many codes " +
+    "were asked for. Requests from this machine itself (127.0.0.1, ::1) are counted per address only.",
+  examples: ["factory settings --local set ui.signIn.codesPerHour 3"] },
+  "ui.signIn.maxWrongCodes@machine": { long: "Wrong codes are counted per address, and per IP at four times this, over " +
+    "`ui.signIn.lockoutMinutes`. At the limit, signing in is locked for that address (or IP) for `ui.signIn.lockoutMinutes`, " +
+    "even with the right code, and the address's code is thrown away. Only wrong codes while the address has a code waiting count " +
+    "towards its lock, and this machine's own address (127.0.0.1, ::1), which the agents share, is never locked per IP.",
+  examples: ["factory settings --local set ui.signIn.maxWrongCodes 3"] },
+  "ui.signIn.lockoutMinutes@machine": { long: "How long a lock lasts, and the time over which wrong codes are counted.",
+  examples: ["factory settings --local set ui.signIn.lockoutMinutes 60"] },
 };
 for (const [key, more] of Object.entries(MORE)) {
   const s = setting(key.split("@")[0] as string, key.endsWith("@machine"));
@@ -751,7 +910,7 @@ export function validateAll(data: Record<string, unknown>, root = "."): [string[
       checkValue(s, here);
     } catch (e) {
       if (!(e instanceof SettingError)) throw e;
-      errors.push(`${key}: ${e.message}`);
+      errors.push(`${key}: ${key === "messaging.transport" && here === "nats" ? TRANSPORT_REMOVED : e.message}`);
     }
   }
   for (const key of unknownKeys(data)) {
@@ -768,26 +927,25 @@ export function validateAll(data: Record<string, unknown>, root = "."): [string[
   return [errors, warnings];
 }
 
-// The kinds `messaging.kinds` may move: the envelope's, and the ones decision 0004 (point 6) adds.
-export const MESSAGING_KINDS = [...MESSAGE_KINDS,"claim", "release", "wake", "handoff"];
+// The kinds `messaging.kinds` may move: the envelope's, and claims, releases, wake-ups, hand-offs, the PR feed and owner asks.
+export const MESSAGING_KINDS = [...MESSAGE_KINDS,"claim", "release", "wake", "handoff", "pr", "ask"];
 
 function messagingErrors(data: Record<string, unknown>): string[] {
   const errors: string[] = [];
-  const url = effective(data, "messaging.url");
-  if (effective(data, "messaging.transport") === "nats" && !url) {
-    errors.push("messaging.url: transport is nats but no server is set. " +
-      "Set it with `factory settings set messaging.url nats://<address>:4222`.");
-  } else if (typeof url === "string" && url && !/^(nats|tls):\/\//.test(url)) {
-    errors.push(`messaging.url: ${url} isn't a NATS address. Use nats://<address>:4222 (or tls://).`);
-  }
-  const kinds = lookup(data, "messaging.kinds");
-  for (const kind of Array.isArray(kinds) ? kinds : []) {
-    if (typeof kind === "string" && !MESSAGING_KINDS.includes(kind)) {
-      errors.push(`messaging.kinds: ${kind} isn't a message kind. Kinds: ${MESSAGING_KINDS.join(", ")}.`);
+  for (const key of ["messaging.kinds", "messaging.githubCopy"]) {
+    const kinds = lookup(data, key);
+    for (const kind of Array.isArray(kinds) ? kinds : []) {
+      if (typeof kind === "string" && !MESSAGING_KINDS.includes(kind)) {
+        errors.push(`${key}: ${kind} isn't a message kind. Kinds: ${MESSAGING_KINDS.join(", ")}.`);
+      }
     }
   }
   return errors;
 }
+
+/** NATS was removed (#504): a project file that still names it gets this instead of the plain "takes one of". */
+const TRANSPORT_REMOVED = "nats was removed from the factory (decision 0007, #504); the message board carries wake-ups, " +
+  "claims and the pull request feed. Run `factory settings set messaging.transport board` (or github).";
 
 function portCollisions(data: Record<string, unknown>): string[] {
   const env = lookup(data, "agentEnv");

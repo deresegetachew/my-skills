@@ -14,7 +14,7 @@ if [ "${1:-}" = bootstrap ]; then
   self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
   fh "$(dirname "$self")/hooks/factory_bootstrap" "${@:2}"; exit $?
 fi
-# This script's own path, before the cd: the cockpit's panes and popups run the factory through it (#308).
+# This script's own path, before the cd: the web UI runs the factory through it.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "factory: run this inside the project's git repo" >&2; exit 1; }
 cd "$root"
@@ -29,17 +29,22 @@ console.log(v === undefined ? d : typeof v === "string" ? v : JSON.stringify(v))
 main() { setting mainBranch main; }
 # `loop -i` on a terminal starts in its own tmux window (#300), through the one step `factory resume` uses too, and
 # shows it here. Inside that window (FACTORY_WINDOW), without a terminal (scripts, tests) or with --dry-run it runs
-# in place. Without tmux it runs in place too, with a note: only the cockpit needs tmux (#295).
+# in place. Without tmux it runs in place too, with a note (#295). A coding agent's loop that runs here (not in a
+# window, which was checked when it started) is one more against this machine's maxCodingAgents (#596).
 # Usage: to_window <role> <name or ""> <loop arguments>; it returns only when the loop runs here.
 to_window() {
   local r="$1" n="$2" a i=0; shift 2
   for a in "$@"; do case "$a" in -i|--interactive) i=1 ;; --dry-run) return 0 ;; esac; done
-  [ "$i" = 1 ] && [ -z "${FACTORY_WINDOW:-}" ] && [ -t 0 ] && [ -t 1 ] || return 0
-  command -v tmux >/dev/null 2>&1 || {
+  if [ "$i" = 1 ] && [ -z "${FACTORY_WINDOW:-}" ] && [ -t 0 ] && [ -t 1 ]; then
+    if command -v tmux >/dev/null 2>&1; then
+      fh "$hooks/factory_window" loop --role "$r" ${n:+--name "$n"} -- "$@"; exit $?
+    fi
     echo "Note: tmux is not installed, so the loop runs here. With tmux it would run in its own tmux window."
-    return 0
-  }
-  fh "$hooks/factory_window" loop --role "$r" ${n:+--name "$n"} -- "$@"; exit $?
+  fi
+  if [ "$r" = coding-agent ] && [ -z "${FACTORY_WINDOW:-}" ]; then
+    fh "$hooks/factory_window" cap ${n:+--name "$n"} || exit 1
+  fi
+  return 0
 }
 
 usage() {
@@ -69,58 +74,37 @@ Build
                          Agents are named in factory.json (menelik, taytu, haile ...); 2 means the second name
   next                   the job the factory would hand out next. It does not claim it: the last line shows the
                          command that does (bun --no-env-file --config=/dev/null .claude/hooks/next_task.ts --claim <agent> --pid $$);
-                         `--claim AGENT --issue N` claims that one issue
+                         `--claim AGENT --issue N` claims that one issue. --dry-run [--claim AGENT]: what that agent would
+                         take, claiming nothing (it says so); with --issue it is refused
   autostart [status|install|uninstall]
                          bring this machine back after a reboot: the dev stack (commands.stackUp) and its agents, in
                          detached tmux sessions, with unfinished work saved and left in place. status shows what would
                          start; install --agents haile,tewodros turns it on (systemd user unit with linger, or a LaunchAgent)
   resume [--dry-run]     what autostart runs at boot: stack, then agents; safe to run by hand (running agents are left alone)
-  heartbeat [status|install|uninstall|restart|once|run]
+  heartbeat [status|install|ensure|uninstall|restart|once|run]
                          the per-machine daemon that knows what each agent here is really doing (working, waiting in a
                          wait, idle, down) and tells GitHub on a change plus a keepalive. install keeps it running
-                         (autostart install does it too); status shows what it sees
+                         (autostart install does it too); ensure installs it if missing and starts it if stopped (init
+                         and owner start do it); status shows what it sees
 
 Look
   status [--json]        the whole factory at a glance, across machines: agents, open PRs (CI, reviews, holds),
                          the CI queue and runners, and the tasks; read-only
-  cockpit                one terminal window over tmux 3.2+ (its own prefix, C-a): sessions and views on the left, the
-                         selected agent's real Claude Code session on the right (type into it; C-a C-a comes back),
-                         the counts on top. `:` is a command bar over the read-only commands and the owner's actions
-                         (owner merge, label, answer, release, start, stop, and say), each asking y/N first; 1-8 open
-                         the views as popups; in the list s says, x stops, n starts. C-a d leaves it, everything keeps running
-  cockpit --json         the factory as data, one snapshot: sessions on every machine, what needs you, PRs, CI, the
-                         version and the doctor's summary; a part that can't be read is listed under "missing"
-  cockpit --status       one line for tmux's status line (counts and "N need you"), from a cache: no GitHub call;
-                         an old or empty cache is refreshed in the background
-  cockpit --needs        what needs you (owner asks, PRs only a person merges), with links, from the same cache
-  cockpit --prs [<n>]    the cockpit's Pull requests view (C-a 2): one row per open PR, #n's detail below (head, CI
-                         by one rule, the newest marker, questions, protected paths, next action); j k move, m merges
-                         (asks first; owner merge --head, so a PR that moved is not merged), r reads again, q closes.
-                         Off a terminal, one frame sized by COLUMNS and LINES
-  cockpit --tasks        the Tasks & PRD view (C-a 3), from the task tracker (the issues, or the build plan): how many
-                         tasks are in each lane, each task with who holds it, the selected one's detail; j k move
-  cockpit --ci           the CI view, from the same cache: where jobs run, the heavy runners, leftovers, the runners and
-                         the queue, with the commands that act on them; fits COLUMNS, no colour with NO_COLOR
-  cockpit --agents       the Agents & machines view (C-a 5), from the same cache: each machine with its sessions (role,
-                         state, what it does, where)
-  cockpit --health       the Health & releases view (C-a 7), from the same cache: what the doctor found, each check to
-                         fix, and the factory version installed here; r runs the doctor again
-  cockpit --usage        the usage view, from this machine's logs (no GitHub call): each task of the last 7 days
-                         against its budget as a bar, with its agent and top subagent, and the lessons.
-                         The views read j k (scroll or move), r (read again) and q (close); off a terminal, one frame
-                         sized by COLUMNS, within 20 s
-  cockpit --settings [--color]
-                         the Settings view (view 6): every setting with its value, where it comes from (main, your
-                         staged change, this machine, default) and what it does, and the staged changes that go out as
-                         one pull request. Read-only; agents can't open it
-  cockpit --ink          the cockpit on Ink (decision 0002) on its own: the title and the sessions, from the same
-                         cache. A release carries it as one file run by Bun, with nothing to install; q leaves
-  cockpit watch <item>   watch the item's sub-manager (pr-12, issue-7) in its own tmux window, read-only: it never
-                         sends keys; one that ended points at its log
   ui [--port N] [--host] the web UI in a browser (decision 0005): each project (this one and ui.projects) with a
                          channel per agent and per view; agents and machines live, start and stop after a confirm.
                          localhost only (port ui.port, 4747); --host adds the Tailscale address. It prints the address
-                         with a token (kept in .git/factory/ui-token) that every API call needs; Ctrl-C stops it
+                         with a token (kept in .git/factory/ui-token) that every API call needs; Ctrl-C stops it.
+                         With mail set up, an allowed address can sign in with a code sent by email instead
+  ui sessions ls|revoke <id|all>
+                         the web UI's sign-in sessions on this machine: list them, end one or all at once
+  ui mail set|show|test  the mail sender for sign-in codes (an HTTP mail API, or SMTP), kept on this machine only
+                         (mode 600); the key or password is asked for, never printed. test <address> sends one
+  snapshot               the factory as data, one snapshot read now (what the web UI's views read): sessions on every
+                         machine, what needs you, PRs, CI, the tasks, the version and the doctor's summary; a part that
+                         can't be read is listed under "missing". Also written to snapshot.json in this machine's state folder
+  talk <dev-manager|product-owner> <text> [<history-json>]
+                         one turn of a talk with that role (what the web UI's chat runs): a fresh session of the role
+                         answers, as JSON, and a summary goes on the owner queue. The owner's: agents can't run it
   prs [--json] [--fresh]what a manager decides from, one list: each open PR with its head, CI judged by one rule,
                          the newest marker per commit, any review claim and the next action; then unanswered questions
                          and owner asks, and agents gone quiet. Read-only, REST only. prs, watch and messages ls answer
@@ -145,6 +129,18 @@ Look
   env [name|N]           the ports and database of this folder (or of that agent)
   worktree <name|N>      print that agent's folder (created the first time): cd "$(factory worktree taytu)"
   machine [show|setup N] this machine's id and agent names; setup haile,tewodros writes the names file
+  machine add <name> --agent <agent>[:role] ... [--ttl minutes]
+                         on the machine that runs the message board: make that machine's own board login (only the
+                         board's rights) and print one join code (short-lived, works once; it holds the board's URL
+                         for that login, at its Tailscale address)
+  machine join <code> [--no-tailscale] [--no-doctor]
+                         on the new machine: check Tailscale, redeem the code on the board (once: its login gets a
+                         fresh role and password only this machine has), write the board's URL (mode 600),
+                         run factory doctor
+  machine leave          on a machine that joined: stop using the board here (removes its URL file and the agent
+                         names the join added); the hub still drops its login with machine remove
+  machine ls [--json]    the machines added and whether they joined, their code is still waiting, or it expired
+  machine remove <name>  forget a machine and drop its board login
   follow [<agent>] [--read|--log] [--on R] [--all]
                          watch and talk to an agent by name, on another machine or in the cloud: without a name,
                          every agent and one-item sub-manager we can find, where it runs and its Remote Control link
@@ -181,12 +177,49 @@ Check
   turbo install [--no-github]
                          start the cache server on this machine (Docker) and give CI the same cache (repo variables
                          and secrets); run it again to update. turbo down [--purge] stops it
-  nats up [--leaf <hub>] | down [--purge] | status
-                         the NATS server agents send messages through (decision 0004), in Docker on this machine: the
-                         hub with JetStream, or with --leaf a leaf server that connects to the hub; on localhost and the
-                         Tailscale address. status: whether it answers. Run up again to change it
-  nats user add <agent> --role builder|manager|po|owner
-                         the agent's key: its seed in messaging.creds (mode 600) and its role's permissions on the server
+  board up [--port N]    the message board (factory-message-board, decision 0007): tasks, claims, threads and events
+                         on Postgres, in Docker on this machine (127.0.0.1 and the Tailscale address), then migrated
+  board down [--purge]   stop it; --purge also removes its data
+  board status           whether it answers, its schema and its task counts
+  board migrate|backup   apply the schema (safe to run twice) | a pg_dump, mode 600 (the time in its name is UTC)
+  board restore <file> --yes
+                         replace the board's data with a backup's, in one transaction, then migrate; machines join again
+  board sweep [--quiet-minutes N] [--max-seconds N]
+                         release the claims whose time is up and whose holder has been quiet for 30 minutes (N);
+                         --max-seconds stops one that runs longer (the dev manager's loop runs it with 60 each pass)
+  board tasks|ready [--json]
+                         the tasks not done (--all: every one) | the ready queue, in claim order (--for <actor>:
+                         with the tasks handed to that actor)
+  board show <number> [--json]
+                         one task: its fields, edges, context and thread. A task is #3 (or 3) for issue 3, b17 for one
+                         made on the board, in every board verb and board_* tool
+  board prime <actor> [--json]
+                         an actor's start: what it holds, what is ready, what is blocked, recent events
+  board mcp --as <actor> [--session <id>] [--role owner|manager|builder]
+                         the board as an MCP server over stdio for one agent: board_prime, board_claim,
+                         board_post and the other board_* tools; every write is recorded as <actor>.
+                         --role owner or manager adds board_move, board_create, board_assign, board_link,
+                         board_unlink, board_comment and board_signoff_add (default builder); --help shows the claude mcp add line
+  board import github [--closed] [--dry-run] [--repo owner/name]
+                         the repo's open issues into the board as tasks (--closed: the closed ones too, as done):
+                         labels as status, "Depends on #n" as edges, epics as parents, comments as threads with the
+                         factory's markers as their own kinds; safe to run twice; --dry-run writes nothing
+                         GitHub wins on status unless the task is held on the board (done here but open there:
+                         reopened); comments deleted on GitHub stay on the board. With tasks.source board the board
+                         is the record: a status it changed since the last import is kept
+  board mirror [--watch] [--every N] [--max-seconds N]
+                         carry the board to GitHub, one way: a task's state change sets its issue's labels with one
+                         short line; owner asks and answers go to the owner-queue issue, and the owner's answers
+                         there come back once. Safe to run twice; board.mirror false turns it off. --watch keeps
+                         going: a pass on each change, and every N seconds (300) for answers on GitHub
+                         --max-seconds stops a one-off pass that runs longer (the dev manager's loop uses 300)
+  board ask <id> <text>  ask the owner: with the owner queue on the board (tasks.source board, or ask in
+                         messaging.kinds) written there and mirrored to the owner-queue issue; else a comment there
+  board queue [--json]   the owner queue as the board has it: each ask, open or answered (--json: every message, in
+                         the shape of the issue's comments); factory prd --stage and the web UI's Inbox read it
+  board login add <name> | ls | remove <name> [--unused]
+                         logins of their own for other machines (factory machine add makes them): a Postgres role
+                         with only the board's rights; ls says when each was first used
   doctor [--sandbox]     check this machine and project (tools, logins, Node, Docker, submodules, secrets setup,
                          agent names) and say how to fix each gap; read-only. --sandbox also checks the sandbox
                          of a bootstrapped machine (no sudo, home network blocked, rootless Docker); run it as that user
@@ -240,6 +273,9 @@ Measure
   usage --task <n> --budget
                          the task's tokens against its budget (fresh input + output): used, budget, left, percent;
                          warns at 80%, never stops anything
+  usage --window [--json]
+                         Claude's limit windows: tokens of the last 5 hours and the last 7 days per agent, the soft
+                         budget (claudeLimit.softTokens5h) and the Claude limit the loops wait on
   report [--since D]     per task, from GitHub: claim to PR to merge, rework rounds and CI runs (failed), budget vs used
 
 Maintain
@@ -263,6 +299,10 @@ Maintain
   artifacts pull|status|list
                          the project's artifacts and designs as reviewed copies in the repo, with a manifest of where
                          each came from; status says which copy is older than its artifact
+  attach <task|pr|signoff|epic> <id> <files...> [--note <text>] [--head <sha>] | attach ls <task|pr|signoff|epic> <id> | attach prune
+                         files (screenshots, JUnit reports, logs, videos) on a task, a PR (for its head commit), a
+                         sign-off item or an epic, kept on the hub, never in git, and shown in the web UI; a PR gets
+                         one comment with the link. ls says which are for the PR's head
   handover snapshot [--json]
                          what a manager hands over, read from GitHub: open PRs, tasks, owner asks, what needs a manager
                          now, agents and numbers in use (the runbook is docs/manager-handover.md)
@@ -282,7 +322,7 @@ Maintain
                          then commit it in a PR (links made through kit/ are moved to the factory's own folders)
   install-shim           put a `factory` command on your PATH (~/.local/bin) that works in every factory project
 
-Owner                    what the owner does by hand, shared with the cockpit. The dev manager may run merge and label,
+Owner                    what the owner does by hand, shared with the web UI. The dev manager may run merge and label,
                          under its gate; coding agents can't run any of them
   owner merge <pr> [--head <sha>]
                          name the protected paths the PR touches, then merge it (a merge commit) when it is open, not a draft,
@@ -290,7 +330,7 @@ Owner                    what the owner does by hand, shared with the cockpit. T
   owner label <n> <label> [--remove]
                          add (or remove) a label the repository has, on an issue or a pull request
   owner answer <ask-id> <text>
-                         answer an ask in the owner queue (factory cockpit --needs lists them)
+                         answer an ask in the owner queue (factory prs lists them)
   owner release <X.Y.Z>  tag main vX.Y.Z and push the tag when software-factory/VERSION on main says X.Y.Z; the release
                          workflow publishes it
   owner start <role> [name]
@@ -301,6 +341,16 @@ EOF
 }
 
 cmd="${1:-help}"; shift || true
+# A project on releases: once after the pin changes, check offline that the install is complete by the release's own
+# list of its files (#520). A release client older than the release can leave files out; this warns with the fix
+# (`factory update` finishes it) and the command goes on. The commands that install or report it check by themselves.
+case "$cmd" in
+  update|rollback|version|releases|migrate-to-release|doctor|help|-h|--help) ;;
+  *) if [ -f .claude/factory/release.json ] && [ -f "$hooks/factory_release.ts" ]; then
+       stamp="$(git rev-parse --git-common-dir 2>/dev/null)/factory/install-checked"
+       [ "$stamp" -nt .claude/factory/release.json ] || fh "$hooks/factory_release" check-install || true
+     fi ;;
+esac
 case "$cmd" in
   loop)
     # A role word (or FACTORY_ROLE) picks the role. `factory loop -i` alone, in a terminal, asks which (#102); an
@@ -336,6 +386,8 @@ case "$cmd" in
     if [ "$detach" = 1 ]; then fh "$hooks/factory_follow" detach "$@"; exit $?; fi
     [ -n "${1:-}" ] || { echo "usage: factory agent <name|N> [claude arguments]: Claude in that agent's folder, for manual work. To run the queue, use factory loop -i (a fresh session per task)." >&2; exit 1; }
     who="$1"; shift
+    # one more coding agent on this machine: past its maxCodingAgents it is refused before anything is made (#596)
+    fh "$hooks/factory_window" cap --name "$who" || exit 1
     bare=0; [ "$#" = 0 ] && bare=1
     dir="$(fh "$hooks/factory_claims" worktree "$who")" || exit 1
     name="$(basename "$dir")"; [ "$dir" = "$root" ] && name="$who"
@@ -352,8 +404,9 @@ case "$cmd" in
       exit 1
     fi
     # Only the project's MCP servers, as main has them on origin (never this worktree's .mcp.json), and never the
-    # user's own connectors (#55), as in factory-loop.sh. --mcp-config takes several values, so a flag must follow it.
-    mcp="$(fh "$dir/.claude/hooks/factory_mcp")"; [ -n "$mcp" ] || mcp='{"mcpServers":{}}'
+    # user's own connectors (#55), as in factory-loop.sh. With the board on (#501), only the board's
+    # server, as this agent. --mcp-config takes several values, so a flag must follow it.
+    mcp="$(fh "$dir/.claude/hooks/factory_mcp" --as "$name" --role coding-agent)"; [ -n "$mcp" ] || mcp='{"mcpServers":{}}'
     # The agents' rules as main has them on origin (#258), as in factory-loop.sh. No rules, no session.
     agent_settings="$(fh "$dir/.claude/hooks/factory_agent_settings")" || exit 1
     # The `models` setting for the builder (factory_models.ts): after the MCP flags, before your own arguments.
@@ -366,8 +419,11 @@ case "$cmd" in
     # Remote Control, as in `factory loop -i`: reach this session from claude.ai/code or your phone.
     # FACTORY_REMOTE_CONTROL=0|1 wins; else this machine's `remoteControl` setting (factory settings --local); else on.
     rc="${FACTORY_REMOTE_CONTROL:-}"; [ -n "$rc" ] || rc="$(fh "$dir/.claude/hooks/factory_machine" remote 2>/dev/null || echo 1)"
-    if [ "$rc" = 1 ]; then exec claude --remote-control="$name" "$@"; fi
-    exec claude "$@" ;;
+    # The `claude` to run (#568): on the PATH, else ~/.local/bin, else ~/.claude/local. None: the error says where it looked.
+    cb=claude
+    if [ -f "$dir/.claude/hooks/factory_claude.ts" ]; then cb="$(fh "$dir/.claude/hooks/factory_claude" path)" || exit 1; fi
+    if [ "$rc" = 1 ]; then exec "$cb" --remote-control="$name" "$@"; fi
+    exec "$cb" "$@" ;;
   worktree)  fh "$hooks/factory_claims" worktree "${1:?usage: factory worktree <name|N>}" ;;
   issues)    fh "$hooks/factory_issues" "${1:-list}" "${@:2}" ;;
   machine)   fh "$hooks/factory_machine" "${1:-show}" "${@:2}" ;;
@@ -380,7 +436,11 @@ case "$cmd" in
   autostart) fh "$hooks/factory_autostart" "$@" ;;
   resume)    fh "$hooks/factory_resume" "$@" ;;
   status)    fh "$hooks/factory_status" "$@" ;;
-  cockpit)   FACTORY_SELF="$here" fh "$hooks/factory_cockpit" "$@" ;;
+  cockpit)   # retired (#425): the web UI does what it did
+             echo '{"code": "cockpit_moved", "message": "The tmux cockpit is retired: its views, the chat with the dev manager and the product owner, and the owner'"'"'s actions moved to the web UI, factory ui.", "fix": "Run `factory ui` and open the address it prints. `factory snapshot` prints the same data as JSON."}' >&2
+             exit 1 ;;
+  snapshot)  fh "$hooks/factory_snapshot" "$@" ;;
+  talk)      fh "$hooks/factory_talk" "$@" ;;
   ui)        FACTORY_SELF="$here" fh "$hooks/factory_ui" "$@" ;;
   prs)       fh "$hooks/factory_prs" "$@" ;;
   owner)     fh "$hooks/factory_owner" "$@" ;;
@@ -413,11 +473,17 @@ case "$cmd" in
   watch)     fh "$hooks/factory_watch" "$@" ;;
   prd)       fh "$hooks/factory_prd" "$@" ;;
   artifacts) fh "$hooks/factory_artifacts" "$@" ;;
+  attach)    fh "$hooks/factory_attach" "$@" ;;
   handover)  fh "$hooks/factory_handover" "$@" ;;
   signoff)   fh "$hooks/factory_signoff" "$@" ;;
   manage-tick) fh "$hooks/factory_tick" "$@" ;;
   turbo)     fh "$hooks/factory_turbo" "$@" ;;
-  nats)      fh "$hooks/factory_nats" "${1:-status}" "${@:2}" ;;
+  board)     # The message board (decision 0007) sits beside the hooks folder: .claude/message-board, linked in my-skills and
+             # a linked project, copied by a release (#500).
+             mb="$hooks/../message-board/bin"
+             [ -f "$mb.ts" ] || { printf '{"code": "board_missing", "message": "This project has no message board: %s.ts is missing.", "fix": "Run `factory update` to a release that ships it (#500), or install.sh --link again in a linked project."}\n' "$mb" >&2; exit 1; }
+             # mirror, ask and import need the project's settings (#502): the factory's own side runs them.
+             case "${1:-}" in mirror|ask|import|queue|sweep) fh "$hooks/factory_board" "$@" ;; *) fh "$mb" "${1:-help}" "${@:2}" ;; esac ;;
   version|releases|rollback|migrate-to-release) fh "$hooks/factory_release" "$cmd" "$@" ;;
   update)
     # Never inside the factory's own repo (my-skills): the releases come from there (#162).

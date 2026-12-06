@@ -15,16 +15,19 @@
 // --json prints {agents: [...], github: {...}, daemon: {...}, machine}; every row has name, kind, where, state, detail,
 // task, on, since, lastSeen, follow, session, activity, machine (the id), machineName (`machines.<id>.name` in
 // factory.json, else the hostname, which another machine posts only with tasks.showWhere, else the id; #383), source
-// (local or github) and expected: this machine's names file (or FACTORY_AGENTS) names it, so the cockpit lists it even
+// (local or github) and expected: this machine's names file (or FACTORY_AGENTS) names it, so the web UI lists it even
 // when it is down (#366); runs, how it runs (tmux, nohup, cloud, or "" when not known), and log, the file a loop
-// outside tmux writes to (#395).
+// outside tmux writes to (#395); parent, item and stoppable for a dev manager's sub-manager (#585), which shows as
+// `stuck` once it has run longer than manager.subManagerMinutes, with the command that ends it; and prompt, for an idle
+// agent here whose Claude session waits at its prompt: "empty", or "unsent" when text sits typed in it (#591); ask, the question
+// its session shows in the interactive picker, with its options (#644); and down, why its loop stopped at start (#640).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { type Config, taskSource, toFloat } from "./factory_config.ts";
 import { now as clockNow } from "./factory_clock.ts";
 import { agentIssues, current, fields, roleOf, stateOf } from "./factory_agents.ts";
-import { type HeartbeatRow, isFresh, loadLocal, observe } from "./factory_heartbeat.ts";
+import { type HeartbeatRow, isFresh, loadLocal, observe, withTalks } from "./factory_heartbeat.ts";
 import type { Issue } from "./factory_issues.ts";
 import { machineId, machineNames, stateDir } from "./factory_machine.ts";
 import { Exit, isoUtc, parseIso, pyDumps } from "./factory_lib.ts";
@@ -61,6 +64,17 @@ export interface LsRow {
   runs: string;
   /** The file a loop outside tmux writes to, on this machine; null when unknown. */
   log: string | null;
+  /** A sub-manager's dev manager and item (#585); null for every other row. */
+  parent: string | null;
+  item: string | null;
+  /** `factory owner stop` can end it from this machine (its session is known); null when it is not a sub-manager. */
+  stoppable: boolean | null;
+  /** An idle agent's Claude session at its prompt, on this machine (#591): "empty", "unsent" (text typed, not sent), or null. */
+  prompt: string | null;
+  /** A question its Claude session asks in the interactive picker (#644), on this machine; null when none. */
+  ask: HeartbeatRow["ask"] | null;
+  /** Why its loop stopped at start (#640), on this machine while it is down; null when none. */
+  down: HeartbeatRow["down"] | null;
 }
 
 /** The name to show for machine `id` (#383): `machines.<id>.name` in factory.json, else the hostname it posted (only
@@ -82,7 +96,8 @@ interface DaemonInfo {
 function localRows(cfg: Config): [LsRow[], DaemonInfo] {
   const data = loadLocal();
   const fresh = isFresh(data);
-  const agents = (fresh ? data.agents || {} : observe(cfg)) as Record<string, HeartbeatRow>;
+  // a talk that began since the daemon's last look shows at once (observe() adds the talks itself)
+  const agents = (fresh ? withTalks({ ...(data.agents || {}) }) : observe(cfg)) as Record<string, HeartbeatRow>;
   const seen = fresh ? (data.updated as number | undefined) : clockNow();
   const rows: LsRow[] = [];
   const names = machineNames();
@@ -93,7 +108,8 @@ function localRows(cfg: Config): [LsRow[], DaemonInfo] {
     rows.push({ name, kind: kindText(r.kind), where: "this machine", state: r.state, detail: r.detail || r.state,
       task: r.task ?? null, on: r.on ?? null, since: r.since ?? null, lastSeen: r.state !== "down" ? iso(seen) : null,
       follow: r.follow ?? null, session: r.session ?? null, activity: iso(r.activity), machine: mine, machineName: myName,
-      source: "local", expected: names.includes(name), runs: r.runs ?? "", log: r.log ?? null });
+      source: "local", expected: names.includes(name), runs: r.runs ?? "", log: r.log ?? null, parent: r.parent ?? null,
+      item: r.item ?? null, stoppable: typeof r.stoppable === "boolean" ? r.stoppable : null, prompt: r.prompt ?? null, ask: r.ask ?? null, down: r.down ?? null });
   }
   return [rows, { running: fresh, updated: Object.keys(data).length ? iso(data.updated as number | undefined) : null,
     errors: fresh ? ((data.errors as string[] | undefined) || []) : [] }];
@@ -177,7 +193,7 @@ function remoteRows(cfg: Config, issues: Issue[], localNames: Set<string>): LsRo
       task: f.task ?? null, on: f.on ?? null, since: f.since || iso(ping), lastSeen: iso(ping), follow: f.follow ?? null,
       session: f.session ?? null, activity: null, machine,
       machineName: cloud ? "cloud" : nameOf(cfg, machine, f.where || null), source: "github", expected: false,
-      runs: cloud ? "cloud" : f.runs || (f.session ? "tmux" : ""), log: null });
+      runs: cloud ? "cloud" : f.runs || (f.session ? "tmux" : ""), log: null, parent: null, item: null, stoppable: null, prompt: null, ask: null, down: null });
   }
   return rows;
 }
@@ -191,7 +207,7 @@ function ago(stamp: string | null, now: number): string {
 
 function table(rows: LsRow[], now: number): string[] {
   const head = ["Name", "Kind", "Where", "State", "Doing", "Since", "Last seen", "Follow"];
-  const body = rows.map((r) => [r.name, r.kind, r.where, r.state, r.detail !== r.state ? r.detail : "-",
+  const body = rows.map((r) => [r.name, r.parent ? `${r.kind} of ${r.parent}` : r.kind, r.where, r.state, r.detail !== r.state ? r.detail : "-",
     ago(r.since, now), ago(r.lastSeen, now), r.follow || "-"]);
   const all = [head, ...body];
   const widths = head.slice(0, -1).map((_, i) => Math.max(...all.map((x) => (x[i] as string).length)));
@@ -220,8 +236,9 @@ export async function run(cfg: Config, asJson = false, localOnly = false, fresh 
   if (rows.length) console.log(table(rows, now).join("\n"));
   else console.log("No agents known yet. `factory machine setup <names>` names this machine's agents; `factory loop -i` starts one.");
   if (!daemon.running) {
+    const to = taskSource(cfg) === "board" ? "the message board" : "GitHub"; // where an agent's state goes (#520)
     console.log("\nThe heartbeat daemon is not running here, so this machine's rows were worked out just now and nothing " +
-      "reports to GitHub while an agent waits. Start it: factory heartbeat install");
+      `reports to ${to} while an agent waits. Start it: factory heartbeat install`);
   }
   if (!github.ok) {
     console.log(`\nGitHub: can't read the other machines' agents (${github.error}).` +

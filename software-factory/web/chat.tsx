@@ -2,12 +2,15 @@
 // passes every WebSocket message here (dispatchLive); a chat or the queue takes what is about it.
 //
 // A chat shows what the agent said and was told (its messages) and what the owner sent; the box under it sends one
-// message: to a coding agent as `factory say`, to the dev manager or the product owner as one turn of the cockpit's talk,
+// message: to a coding agent as `factory say`, to the dev manager or the product owner as one turn of a talk (`factory talk`),
 // whose answer arrives later. The owner queue shows each ask as a card with its options as buttons; a tap asks first,
 // then runs `factory owner answer`.
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
-import { type AskView, type ChatItemView, itemLabel, mergeItems, orderAsks, type ProblemView, type QueueView } from "./chat_model.ts";
+import type { MergeCard } from "./phone_model.ts";
+import { askedBy, type AskView, type ChatItemView, emptyQueueText, itemLabel, mergeItems, orderAsks, type ProblemView, type QueueView } from "./chat_model.ts";
+import { Avatar } from "./avatar_view.tsx";
 import { ago } from "./model.ts";
+import { authHeaders } from "./signin_model.ts";
 
 interface LiveMessage {
   type: string;
@@ -42,7 +45,7 @@ const UNREACHABLE: ProblemView = { code: "ui_unreachable", message: "The server 
 async function call(token: string, path: string, body?: unknown): Promise<{ status: number; json: Json }> {
   try {
     const r = await fetch(path, { method: body === undefined ? "GET" : "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+      headers: { ...authHeaders(token), "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, json: (await r.json()) as Json };
   } catch {
     return { status: 0, json: {} };
@@ -137,6 +140,7 @@ export function ChatLog({ chat, agent }: { chat: Chat; agent: string }) {
               return (
                 <li key={x.id} className={`msg${l.mine ? " mine" : ""}${x.kind === "error" ? " bad" : ""}`}>
                   <p className="msg-head">
+                    {!l.mine && x.from && <Avatar name={x.from} size={22} />}
                     <strong>{l.who}</strong>
                     {l.what && <span>{l.what}</span>}
                     {x.state && x.kind !== "owner" && x.kind !== "reply" && <span className="tag quiet">{x.state}</span>}
@@ -190,7 +194,7 @@ export function Composer({ chat, agent, role }: { chat: Chat; agent: string; rol
         <button className="btn primary" type="submit" disabled={busy || waiting || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
       </span>
       <span className="send-hint">
-        {talk ? <>One turn of a talk with {agent}, {talk}, in a fresh session (as in the cockpit); a summary goes on the owner queue.</>
+        {talk ? <>One turn of a talk with {agent}, {talk}, in a fresh session; a summary goes on the owner queue.</>
           : <>Typed into {agent}'s session as one line, like <code>factory say {agent} …</code></>}
       </span>
     </form>
@@ -205,7 +209,8 @@ interface Confirm {
 }
 
 /** The owner queue: each ask as a card, its options as buttons; a tap asks first, then answers it. */
-export function OwnerQueueChannel({ token, project }: { token: string; project: string }) {
+export function OwnerQueueChannel({ token, project, merges = [], open: openPage }: { token: string; project: string; merges?: MergeCard[];
+  open?: (channel: string, find?: string) => void }) {
   const [queue, setQueue] = useState<QueueView | null>(null);
   const [problem, setProblem] = useState<ProblemView | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -259,28 +264,45 @@ export function OwnerQueueChannel({ token, project }: { token: string; project: 
 
   const asks = queue ? orderAsks(queue.asks) : [];
   const open = asks.filter((a) => a.state === "open");
+  // with the board as the record nothing asked is the empty state; on GitHub, no owner-queue issue yet
+  const empty = queue !== null && !queue.problem && (queue.source === "board" ? asks.length === 0 : queue.issue === null);
   return (
     <div className="body">
       {problem && <div className="notice bad" role="alert"><span className="dot bad" aria-hidden="true" /><div><strong>{problem.message}</strong><p>{problem.fix}</p></div></div>}
       {queue?.problem && <div className="notice bad" role="alert"><span className="dot bad" aria-hidden="true" /><div><strong>{queue.problem.message}</strong><p>{queue.problem.fix}</p></div></div>}
-      {done && <div className="notice good" role="status"><span className="dot good" aria-hidden="true" /><div><strong>{done}</strong><p>Posted on the owner queue; the dev manager reads it on its next pass.</p></div></div>}
+      {done && <div className="notice good" role="status"><span className="dot good" aria-hidden="true" /><div><strong>{done}</strong><p>{queue?.source === "board"
+        ? "Written on the message board; whoever asked reads it there."
+        : "Posted on the owner queue; the dev manager reads it on its next pass."}</p></div></div>}
       {!queue && !problem && <p className="empty">Reading the owner queue…</p>}
-      {queue && queue.issue === null && !queue.problem && (
-        <p className="empty">There is no owner queue yet: the dev manager opens the issue “Dev manager: needs the owner” with its first ask.</p>
-      )}
-      {queue && queue.issue !== null && (
+      {empty && queue && <p className="empty">{emptyQueueText(queue)}</p>}
+      {queue && !empty && (queue.issue !== null || asks.length > 0) && (
         <p className="queue-head">
-          {open.length ? `${open.length} ask${open.length > 1 ? "s" : ""} wait${open.length > 1 ? "" : "s"} for you` : "Nothing waits for you"} on
-          {" "}{queue.url ? <a href={queue.url} target="_blank" rel="noreferrer">#{queue.issue}</a> : `#${queue.issue}`}.
+          {open.length ? `${open.length} ask${open.length > 1 ? "s" : ""} wait${open.length > 1 ? "" : "s"} for you` : "Nothing waits for you"}
+          {queue.issue !== null && <>{" "}on{" "}{queue.url ? <a href={queue.url} target="_blank" rel="noreferrer">#{queue.issue}</a> : `#${queue.issue}`}</>}.
         </p>
+      )}
+      {merges.length > 0 && openPage && (
+        <section className="merges" aria-label="Pull requests only you can merge">
+          {merges.map((m) => (
+            <article key={m.number} className="card ask merge-card" aria-label={m.title}>
+              <h3><span className="dot" aria-hidden="true" style={{ background: "var(--red-dot)" }} />{m.title}<span className="ask-age">{m.sub}</span></h3>
+              <p className="ask-text">{m.why}</p>
+              <div className="actions">
+                <button className="btn primary" onClick={() => openPage(m.channel, m.find)}>Merge #{m.number}</button>
+                <button className="btn" onClick={() => openPage(m.channel)}>Look first</button>
+              </div>
+            </article>
+          ))}
+        </section>
       )}
       {asks.map((a) => (
         <section key={a.id} className={`card ask${a.state === "open" ? "" : " answered"}`} aria-label={`Ask ${a.id}`}>
           <h3>
-            <span className="dot" aria-hidden="true" style={a.state === "open" ? { background: "var(--warn)" } : undefined} />
+            <span className="dot" aria-hidden="true" style={a.state === "open" ? { background: "var(--waiting)" } : undefined} />
             <code>{a.id}</code>
             {a.state === "open" ? <span className="tag">waiting for you</span> : <span className="tag quiet">answered</span>}
             {a.forProduct && <span className="tag quiet">product</span>}
+            {askedBy(a) && <span className="ask-age">{askedBy(a)}</span>}
             {a.created && <span className="ask-age">{ago(a.created)}</span>}
             {a.url && <a className="ask-link" href={a.url} target="_blank" rel="noreferrer">on GitHub</a>}
           </h3>
@@ -289,7 +311,7 @@ export function OwnerQueueChannel({ token, project }: { token: string; project: 
             <>
               {a.options.length > 0 && (
                 <span className="options">
-                  {a.options.map((o) => <button key={o} className="btn" onClick={() => setConfirm({ ask: a, answer: o })}>{o}</button>)}
+                  {a.options.map((o, i) => <button key={o} className={i === 0 ? "btn primary" : "btn"} onClick={() => setConfirm({ ask: a, answer: o })}>{o}</button>)}
                 </span>
               )}
               <form className="own" onSubmit={(e) => { e.preventDefault(); const t = (own[a.id] ?? "").trim(); if (t) setConfirm({ ask: a, answer: t }); }}>
@@ -306,7 +328,9 @@ export function OwnerQueueChannel({ token, project }: { token: string; project: 
           <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="answer-title">
             <h3 id="answer-title">Answer {confirm.ask.id}?</h3>
             <p>“{confirm.answer}”</p>
-            <p>This runs <code>factory owner answer {confirm.ask.id} …</code> and posts it on the owner queue (#{confirm.ask.issue}) as you.</p>
+            <p>{confirm.ask.issue
+              ? <>It is posted on the owner queue (#{confirm.ask.issue}) as you.</>
+              : <>It is written on the message board as you, to {confirm.ask.from || "whoever asked"}.</>}</p>
             <div className="actions">
               <button className="btn" onClick={() => setConfirm(null)} disabled={busy} autoFocus>Cancel</button>
               <button className="btn primary" onClick={() => void answer()} disabled={busy}>{busy ? "Answering…" : "Answer"}</button>
@@ -322,40 +346,42 @@ export function OwnerQueueChannel({ token, project }: { token: string; project: 
 
 const CHAT_CSS = String.raw`
 .chat { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.msg { max-width: min(680px, 92%); background: var(--bg-soft); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
-.msg.mine { align-self: flex-end; background: var(--accent-soft); border-color: transparent; }
-.msg.bad { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.msg { max-width: min(680px, 92%); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px; }
+.msg.mine { align-self: flex-end; background: var(--bg-active); border-color: transparent; }
+.msg.bad { border-color: var(--red-dot); }
 .msg p { margin: 0; }
-.msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; font-size: 12px; color: var(--muted); }
+.msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; font-size: 12px; color: var(--text-2); }
 .msg-head strong { color: var(--text); font-size: 13px; }
-.msg-head time { color: var(--faint); }
-.msg-head a { color: var(--accent-text); }
+.msg-head time { color: var(--text-3); }
+.msg-head a { color: var(--blue-ink); }
 .msg-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px !important; }
-.msg-fix { color: var(--muted); font-size: 13px; margin-top: 4px !important; }
-.typing { color: var(--muted); font-style: italic; margin: 12px 0 0; }
-.chat-problem, .send-problem { color: var(--bad); margin: 0 0 10px; font-size: 13px; }
+.msg-fix { color: var(--text-2); font-size: 13px; margin-top: 4px !important; }
+.typing { color: var(--text-2); font-style: italic; margin: 12px 0 0; }
+.chat-problem, .send-problem { color: var(--red-ink); margin: 0 0 10px; font-size: 13px; }
 .chat-problem strong, .send-problem strong { font-weight: 600; }
 form.send { display: flex; flex-direction: column; gap: 6px; }
 .send-row { display: flex; gap: 8px; align-items: flex-end; }
-.send textarea { flex: 1; resize: vertical; min-height: 44px; max-height: 240px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
-  background: var(--bg); color: var(--text); font: inherit; }
-.send textarea:disabled { background: var(--bg-soft); }
-.send .btn { height: 40px; }
-.send-hint { font-size: 12px; color: var(--faint); }
-.send-hint code { background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
-.queue-head { color: var(--muted); margin: 0; }
-.queue-head a { color: var(--accent-text); }
+.send textarea { flex: 1; resize: vertical; min-height: 44px; max-height: 240px; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px;
+  background: var(--surface); color: var(--text); font: inherit; }
+.send textarea:disabled { background: var(--bg-subtle); }
+.send .btn { height: 44px; }
+.send-hint { font-size: 12px; color: var(--text-3); }
+.send-hint code { background: var(--bg-subtle); padding: 0 4px; border-radius: 4px; }
+.queue-head { color: var(--text-2); margin: 0; }
+.queue-head a { color: var(--blue-ink); }
 .ask h3 { flex-wrap: wrap; }
 .ask h3 code { color: var(--text); font-size: 13px; background: none; padding: 0; }
-.ask .ask-age { color: var(--faint); font-weight: 400; }
-.ask .ask-link { margin-left: auto; color: var(--accent-text); font-weight: 400; }
+.ask .ask-age { color: var(--text-3); font-weight: 400; }
+.ask .ask-link { margin-left: auto; color: var(--blue-ink); font-weight: 400; }
 .ask.answered { opacity: .75; }
 .ask-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 12px; }
 .options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .own { display: flex; gap: 8px; }
-.own input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--bg); color: var(--text); font: inherit; }
-.ask-answer { margin: 0; color: var(--muted); }
-.notice.good { border-color: color-mix(in srgb, var(--good) 45%, transparent); background: color-mix(in srgb, var(--good) 8%, var(--bg)); }
+.own input { flex: 1; min-width: 0; border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 12px; height: 44px; background: var(--surface); color: var(--text); font: inherit; }
+.ask-answer { margin: 0; color: var(--text-2); }
+.merges { display: flex; flex-direction: column; gap: 12px; }
+.merge-card h3 { flex-wrap: wrap; }
+.merge-card .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 `;
 
 if (typeof document !== "undefined") {

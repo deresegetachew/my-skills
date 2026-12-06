@@ -4,17 +4,19 @@
 // release wins. The calls are the ones `factory issues` always made, moved here from factory_issues.ts; the helpers other
 // commands still share (readyIssues, releaseIssue, the gh calls) stay there until their own step.
 import { claimRecord } from "../../../factory_budget.ts";
+import { citesIn } from "../../../factory_cites.ts";
 import { type Config, taskLabels } from "../../../factory_config.ts";
 import { addLabels, claimSettleSeconds, claimWinner, comment, gh, ghAll, humanComments, type Issue, names, openDependencies,
-  ownIssue, readyIssues, releaseIssue, removeLabel, sortedByOrder, taskIssues, waitingForSlot } from "../../../factory_issues.ts";
+  isEpic, ownIssue, prdWait, readyIssues, releaseIssue, removeLabel, sortedByOrder, taskIssues, waitingForSlot } from "../../../factory_issues.ts";
 import { sleepSync } from "../../../factory_lib.ts";
-import { holderIsMe, holderName, leasesOn } from "../../../factory_leases.ts";
+import { claimCopy, holderIsMe, holderName, leasesOn } from "../../../factory_leases.ts";
 import { type Claimant, isMe } from "../../domain/claim.ts";
 import { CoreError } from "../../domain/error.ts";
-import { checkClaim, dependencies, type Task, type TaskState, tickTodo, todos } from "../../domain/task.ts";
-import type { Filed, NewTask, Picked, TaskTracker } from "../../ports/task_tracker.ts";
+import { type Epic, parseEpic } from "../../domain/epic.ts";
+import { checkClaim, dependencies, prdSkipNote, type Task, type TaskState, tickTodo, todos } from "../../domain/task.ts";
+import type { Filed, NewTask, Picked, SkippedForPrd, TaskTracker } from "../../ports/task_tracker.ts";
 
-/** How long a task claim on NATS lasts when nothing releases it (#412): a week. A release, a block, giving it back and
+/** How long a task claim on the board lasts when nothing releases it (#412): a week. A release, a block, giving it back and
  * the dev manager's sweep of a silent agent end it sooner. */
 const TASK_SECONDS = 7 * 24 * 3600;
 
@@ -22,7 +24,16 @@ export class GithubTaskTracker implements TaskTracker {
   constructor(private readonly cfg: Config) {}
 
   list(): Task[] {
-    return sortedByOrder(taskIssues()).map((i) => this.task(i));
+    const prds = new Map<number, boolean>();
+    return sortedByOrder(taskIssues().filter((i) => !isEpic(i))).map((i) => this.task(i, prds));
+  }
+
+  epics(): Epic[] {
+    // the epics by their label, and what is open now of any kind (#464): never every issue ever opened
+    const open = new Set(ghAll("repos/{owner}/{repo}/issues?state=open").map((i) => String(i.number)));
+    return taskIssues("all", "epic").filter(isEpic).sort((a, b) => a.number - b.number).map((i) => ({
+      ...parseEpic({ number: i.number, title: i.title, body: i.body ?? "", labels: [...names(i)], closed: i.state !== "open", openIds: open }),
+      url: typeof i.html_url === "string" ? i.html_url : null }));
   }
 
   show(id: string): string {
@@ -36,9 +47,12 @@ export class GithubTaskTracker implements TaskTracker {
     return text;
   }
 
-  next(): Task | null {
-    const i = readyIssues(this.cfg)[0];
-    return i ? this.task(i) : null;
+  next(skipped: SkippedForPrd[] = []): Task | null {
+    const prds = new Map<number, boolean>();
+    const held: { issue: Issue; pr: string }[] = [];
+    const i = readyIssues(this.cfg, taskIssues(), held, prds)[0];
+    for (const h of held) skipped.push({ name: `#${h.issue.number}`, pr: h.pr });
+    return i ? this.task(i, prds) : null;
   }
 
   pick(who: Claimant): Picked {
@@ -52,10 +66,15 @@ export class GithubTaskTracker implements TaskTracker {
       // Its branch is pushed but the PR can't open yet: wait instead of a session that the gate stops, and don't take
       // new work meanwhile. The next pick after a merge frees a slot opens the PR.
       if (full) return { task: null, note: `#${i.number} is ready on its branch and waits for a pull-request slot (${full}).` };
-      return { task: this.task(i) }; // carry on with what this agent already holds
+      return { task: this.task(i, new Map()) }; // carry on with what this agent already holds
     }
-    for (const i of readyIssues(this.cfg)) if (this.take(i, who)) return { task: { ...this.task(i), state: "in-progress", holders: [who.agent] } };
-    return { task: null };
+    // the ready ones held back only for their PRD change (#578) are named in the note, claimed or not
+    const held: { issue: Issue; pr: string }[] = [];
+    const prds = new Map<number, boolean>();
+    const ready = readyIssues(this.cfg, taskIssues(), held, prds);
+    const note = prdSkipNote(held.map((h) => ({ name: `#${h.issue.number}`, pr: h.pr })));
+    for (const i of ready) if (this.take(i, who)) return withNote({ task: { ...this.task(i, prds), state: "in-progress", holders: [who.agent] } }, note);
+    return withNote({ task: null }, note);
   }
 
   claim(id: string, who: Claimant): Task {
@@ -63,7 +82,8 @@ export class GithubTaskTracker implements TaskTracker {
     const n = number(id);
     const i = gh<Issue | null>("GET", `repos/{owner}/{repo}/issues/${n}`, undefined, true);
     if (!i || i.state !== "open" || "pull_request" in i) throw notFound(id);
-    const t = this.task(i);
+    if (isEpic(i)) throw new CoreError("issue-epic", `#${n} is an epic, not a task.`, "Claim one of the tasks it lists instead, or run `factory next`.");
+    const t = this.task(i, new Map());
     const [check, open] = checkClaim(t, who.agent, () => ownIssue(n, who.agent, who.machine),
       () => openDependencies(i, new Set(taskIssues().map((x) => x.number)), new Map()).map(String));
     if (check === "mine") return t;
@@ -72,6 +92,10 @@ export class GithubTaskTracker implements TaskTracker {
         "Pick another issue, or ask the dev manager to release it with `factory issues release`.");
     }
     if (check === "blocked") throw new CoreError("issue-blocked", `#${n} is blocked.`, "Wait for the dev manager to unblock it, or pick another issue.");
+    if (check === "prd") {
+      throw new CoreError("issue-waits-for-prd", `#${n} waits for its PRD change, PR #${open[0]}, to merge.`,
+        `Pick another issue: #${n} is ready once the owner merges PR #${open[0]}. To build it now, the owner takes the \`PRD change:\` line out of #${n}.`);
+    }
     if (check === "waiting") {
       throw new CoreError("issue-blocked", `#${n} waits for ${open.map((d) => "#" + d).join(", ")}.`,
         "Build the issues it depends on first, or pick another issue.");
@@ -113,10 +137,15 @@ export class GithubTaskTracker implements TaskTracker {
     const i = issue(n);
     for (const x of names(i)) if (x.startsWith(L.agentPrefix) || x === L.inProgress || x === L.ready) removeLabel(n, x);
     addLabels(n, [L.blocked]);
-    leasesOn(this.cfg)?.drop(`task.${n}`); // and its claim on NATS (#412)
+    leasesOn(this.cfg)?.drop(`task.${n}`); // and its claim on the board (#412)
     // A block ends the claim too, so whoever takes it after the unblock wins it (factory-release).
     const held = [...names(i)].filter((x) => x.startsWith(L.agentPrefix)).map((x) => x.slice(L.agentPrefix.length));
     comment(n, `<!-- factory-release agent=${held[0] ?? "none"} -->\n**Blocked:** ${reason}`);
+  }
+
+  /** Its claims don't run out: nothing to keep. */
+  keep(_id: string): boolean {
+    return false;
   }
 
   file(task: NewTask): Filed {
@@ -131,18 +160,19 @@ export class GithubTaskTracker implements TaskTracker {
     return { id: String(i.number), url: String(i.html_url) };
   }
 
-  /** Labels and a claim comment for issue `i`; true when this claim won. With claims on NATS (#412) the bucket decides
+  /** Labels and a claim comment for issue `i`; true when this claim won. With claims on the board (#412) the board decides
    * first: a task another agent holds there is left untouched, and the winner writes its labels and comment once. */
   private take(i: Issue, who: Claimant): boolean {
     const L = taskLabels(this.cfg);
     const mine = L.agentPrefix + who.agent;
     const n = i.number;
-    const nats = leasesOn(this.cfg);
-    if (nats) {
-      const took = nats.claim(`task.${n}`, holderName(who.agent, who.machine), TASK_SECONDS);
+    const bus = leasesOn(this.cfg);
+    if (bus) {
+      const took = bus.claim(`task.${n}`, holderName(who.agent, who.machine), TASK_SECONDS);
       if (!took.held && !holderIsMe(took.holder, who.agent, who.machine)) return false;
       addLabels(n, [L.inProgress, mine]);
       removeLabel(n, L.ready);
+      if (!claimCopy(this.cfg)) return true; // the board only (messaging.githubCopy): the labels, no comment
       const where = who.machine ? ` machine=${who.machine}` : "";
       comment(n, `<!-- factory-claim agent=${who.agent}${where} -->\n**${who.agent}** is working on this.\n${claimRecord(i.body)}`);
       return true;
@@ -161,7 +191,8 @@ export class GithubTaskTracker implements TaskTracker {
     return false;
   }
 
-  private task(i: Issue): Task {
+  /** Issue `i` as a task. `prds` caches the PRD changes looked up, so a list asks GitHub once per pull request. */
+  private task(i: Issue, prds: Map<number, boolean>): Task {
     const L = taskLabels(this.cfg);
     const have = names(i);
     const state: TaskState = i.state !== "open" ? "done" : have.has(L.inProgress) ? "in-progress" : have.has(L.inReview) ? "in-review" :
@@ -169,8 +200,19 @@ export class GithubTaskTracker implements TaskTracker {
     const body = i.body ?? "";
     return { id: String(i.number), title: i.title, state, holders: [...have].filter((x) => x.startsWith(L.agentPrefix))
       .map((x) => x.slice(L.agentPrefix.length)), dependsOn: dependencies(body, "issue"), todos: todos(body),
-    group: i.milestone?.title ?? "", tags: [...have] };
+    group: i.milestone?.title ?? "", tags: [...have], cites: citesIn(body), ...this.prd(i, state, prds) };
   }
+
+  /** `waitsForPrd` for a ready or new task whose PRD change hasn't merged (#578). One held, blocked, in review or done waits
+   * for nothing, and costs no look. */
+  private prd(i: Issue, state: TaskState, prds: Map<number, boolean>): { waitsForPrd?: string } {
+    const pr = state === "ready" || state === "new" ? prdWait(i.body ?? "", prds) : null;
+    return pr === null ? {} : { waitsForPrd: pr };
+  }
+}
+
+function withNote(p: Picked, note: string | undefined): Picked {
+  return note ? { ...p, note } : p;
 }
 
 function notFound(id: string): CoreError {

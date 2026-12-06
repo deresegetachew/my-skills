@@ -15,6 +15,8 @@
 // runs yet; `unknown` when they could not be read. The next action is one of: review, merge, wait CI, rerun flake,
 // waiting for agent, owner merges (protected), owner merges (own PR), held by <manager>, none.
 import { agentIssues, current, stateOf } from "./factory_agents.ts";
+import { citesIn } from "./factory_cites.ts";
+import { closedIn } from "./core/domain/task.ts";
 import { type Config, branchTask, load, loadFromMain, taskLabels, taskSource, toFloat } from "./factory_config.ts";
 import * as fi from "./factory_issues.ts";
 import { Exit, isoUtc, parseArgs, parseIso, pyDumps, pyInt, runMain } from "./factory_lib.ts";
@@ -34,7 +36,10 @@ const ANSWER = /<!--\s*factory-answer\b/;
 export const OWNER_ASK = /<!--\s*factory-owner-ask\s+id=([\w.-]+)(?:\s+[^>]*?)?\s*-->/; // for=product may follow
 const OWNER_ANSWER = /<!--\s*factory-owner-answer\s+id=([\w.-]+)\s*-->/;
 const PO_REPLY = /<!--\s*factory-po-reply\s+ask=([\w.-]+)([^>]*?)-->/; // "done" may follow
-/** The summary of a talk with a role in the cockpit (#395): context for the next pass, never the owner's answer. */
+const PO_OWN = /<!--\s*factory-po-/;
+const NAMES_PO = /\bPO\b|product[ -]owner/i;
+/** The summary of a talk with a role (`factory talk`, #395; the marker keeps the cockpit's name, so earlier summaries
+ *  still read the same): context for the next pass, never the owner's answer. */
 export const CHAT_SUMMARY = /<!--\s*factory-cockpit-chat\b/;
 const ASK_TEXT_MAX = 4000;
 
@@ -289,7 +294,8 @@ export function ownerAskStates(comments: Obj[], trusted: Set<string> = new Set()
       under = [po[1] as string];
       continue;
     }
-    if (CHAT_SUMMARY.test(body)) continue; // a cockpit talk's summary answers nothing (#395)
+    if (CHAT_SUMMARY.test(body)) continue; // a talk's summary (`factory talk`) answers nothing (#395)
+    if (PO_OWN.test(body)) continue; // the product owner's own record (a review), never the owner's answer (#397)
     if (trusted.size && !trusted.has(loginOf(c))) continue;
     const answered = markerIds(OWNER_ANSWER, body);
     for (const slug of answered.length ? answered : under) {
@@ -311,6 +317,31 @@ export function openOwnerAsks(comments: Obj[], trusted: Set<string> = new Set())
   return ownerAskStates(comments, trusted).filter(([, , s]) => s !== "product").map(([slug, c]) => [slug, c]);
 }
 
+/** Plain notes the owner (or the owner's session) wrote on the owner queue to the product owner (#397): a comment with
+ * no factory marker, from a trusted login, that no ask owns (it does not come after an ask or a product owner reply to
+ * an ask, which it would answer) or that names the product owner ("PO: ..."). It is an instruction, marked or not. It
+ * stays until a product owner reply `<!-- factory-po-reply ask=notes done -->` comes after it. Oldest first. */
+export function ownerNotes(comments: Obj[], trusted: Set<string> = new Set()): Obj[] {
+  let open: Obj[] = [];
+  let threaded = false; // the last ask or reply was for a real ask: a plain comment answers that thread
+  for (const c of comments) {
+    const body = str(c.body);
+    if (ownerAskIds(body).length) { threaded = true; continue; }
+    const po = PO_REPLY.exec(body);
+    if (po) {
+      if (po[1] === "notes") {
+        threaded = false;
+        if (/\bdone\b/.test(po[2] ?? "")) open = [];
+      } else threaded = true;
+      continue;
+    }
+    if (body.includes("<!--") || !body.trim() || (threaded && !NAMES_PO.test(body))) continue;
+    if (trusted.size && !trusted.has(loginOf(c))) continue;
+    open.push(c);
+  }
+  return open;
+}
+
 /** Whether an ask is tagged `for=product`: the product owner's to answer first. */
 export function forProduct(c: Obj): boolean {
   return /<!--\s*factory-owner-ask\b[^>]*\bfor=product\b/.test(str(c.body));
@@ -330,6 +361,10 @@ export interface PullRow {
   url: unknown;
   branch: string;
   draft: boolean;
+  /** When it was opened (GitHub's created_at), for the web UI's Activity (#455); null when GitHub didn't say. */
+  createdAt: string | null;
+  cites: string[]; // the decisions and PRD stories its body cites (#438)
+  closes: string[]; // the tasks its body closes ("Closes b3", "Fixes #7"): ["b3", "7"] (#545)
   head?: { sha: string; ageMinutes: number | null };
   labels?: string[];
   agent?: string | null;
@@ -385,9 +420,20 @@ export function nextAction(p: PullRow, held: boolean, runsByJob: Map<string, num
 // --- assembling the list -----------------------------------------------------------------------------------------
 
 function isProtected(number: number, body: unknown, cfg: Config): boolean {
-  if (str(body).toLowerCase().includes(PERSON_MERGES)) return true;
-  const files = fi.ghAll<Obj>(`repos/{owner}/{repo}/pulls/${number}/files`).map((f) => str(f.filename));
-  return files.some((f) => !cfg.alwaysAllowed.includes(f) && cfg.protected.some((rx) => new RegExp(rx).test(f)));
+  return personMerges(cfg, body, prFiles(number)) !== null;
+}
+
+/** The files a pull request changes, as GitHub lists them. */
+export function prFiles(number: number): string[] {
+  return fi.ghAll<Obj>(`repos/{owner}/{repo}/pulls/${number}/files`).map((f) => str(f.filename));
+}
+
+/** Why only a person may merge a pull request, the test the PR gate uses: its body says "a person merges this one"
+ * (an empty list), or the protected files it changes. null when an agent may merge it. */
+export function personMerges(cfg: Config, body: unknown, files: string[]): string[] | null {
+  if (str(body).toLowerCase().includes(PERSON_MERGES)) return [];
+  const hit = files.filter((f) => !cfg.alwaysAllowed.includes(f) && cfg.protected.some((rx) => new RegExp(rx).test(f)));
+  return hit.length ? hit : null;
 }
 
 export function trustedOf(cfg: Config): Set<string> {
@@ -408,7 +454,8 @@ function pulls(_cfg: Config, gateCfg: Config, now: number): Pulls {
     const n = Number(p.number);
     const sha = str(obj(p.head).sha);
     const branch = str(obj(p.head).ref);
-    const out: PullRow = { number: n, title: str(p.title), url: p.html_url ?? null, branch, draft: Boolean(p.draft) };
+    const out: PullRow = { number: n, title: str(p.title), url: p.html_url ?? null, branch, draft: Boolean(p.draft),
+      createdAt: str(p.created_at) || null, cites: citesIn(str(p.body)), closes: closedIn(str(p.body)) };
     try {
       const labels = (Array.isArray(p.labels) ? p.labels : []).map((x) => str(obj(x).name));
       const comments = fi.ghAll<Obj>(`repos/{owner}/{repo}/issues/${n}/comments`);

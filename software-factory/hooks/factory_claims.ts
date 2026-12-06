@@ -4,8 +4,9 @@
 // Two things are claimed, both in a lock-protected JSON file inside the repo's shared git directory
 // (`<git-common-dir>/factory/claims.json`, so every worktree of a clone sees the same file and nothing is committed):
 //
-//   - checkouts: each loop works in its own checkout. The first loop takes the project folder; later loops get a
-//     git worktree next to it (`<project>-agents/<name>`, named from `agents` in factory.json), created on first use and reused afterwards.
+//   - checkouts: each loop works in its own checkout, a git worktree next to the project folder
+//     (`<project>-agents/<name>`, named from `agents` in factory.json), created on first use and reused afterwards. The
+//     first agent too (#572): the project folder stays on the main branch, for the owner, the web UI and `factory update`.
 //   - tasks: a loop claims a task before building it, and other loops skip it.
 //
 // A claim belongs to a live process: when the pid that made it has exited (or the claim is older than
@@ -20,6 +21,10 @@
 //                                                                    `roles.<role>.names`, its folder
 //                                                                    `<project>-agents/<name>`. A name belongs to one
 //                                                                    loop on a clone, whatever its role.
+//   bun --no-env-file --config=/dev/null .claude/hooks/factory_claims.ts relocate --agent taytu --pid $$
+//                                                                 -> a coding agent's loop that restarted itself in the
+//                                                                    project folder (an older loop's layout) takes its
+//                                                                    worktree instead: prints the folder (#572)
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_claims.ts release [--agent taytu] [--tasks-only]
 //                                                                 -> one line: what was released, or "Nothing to release: ..."
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_claims.ts list
@@ -36,7 +41,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { agentName, agentSlot, branchTask, type Config, load, roleNames, safeAgent, taskSource, tasks as planTasks,
   toFloat } from "./factory_config.ts";
 import * as fi from "./factory_issues.ts";
-import { claimKey, holderIsMe, holderName, leasesOn } from "./factory_leases.ts";
+import { taskTracker } from "./core/compose.ts";
+import { claimCopy, claimKey, holderIsMe, holderName, leasesOn } from "./factory_leases.ts";
 import { machineId, machineNames } from "./factory_machine.ts";
 import { isClaude } from "./factory_session.ts";
 import { type ArgSpec, die, Exit, flock, isoUtc, now, parseArgs, parseIso, pyDumps, run, runMain, sleepSync,
@@ -121,13 +127,18 @@ export function pidAlive(pid: unknown): boolean {
 export function isLoop(pid: unknown): boolean {
   const p = run(["ps", "-p", String(pid), "-o", "command="]);
   if (p.code === 127 && !p.stdout) return true; // no ps to ask: the pid alone decides
-  const words = p.stdout.split(/\s+/).filter((w) => w);
+  return isLoopCommand(p.stdout);
+}
+
+/** Whether a command line, as `ps` prints it, is a factory loop or an agent's Claude session. */
+export function isLoopCommand(command: string): boolean {
+  const words = command.split(/\s+/).filter((w) => w);
   if (!words.length) return false;
   const prog = basename(words[0] as string);
   if (prog === "factory-loop.sh") return true; // a script run directly (or a name set with exec -a)
   const shells = ["bash", "sh", "zsh", "dash"];
-  const full = p.stdout.trim();
-  return isClaude(p.stdout) || (shells.includes(prog) && runsLoopScript(full.slice((words[0] as string).length).trim()));
+  const full = command.trim();
+  return isClaude(command) || (shells.includes(prog) && runsLoopScript(full.slice((words[0] as string).length).trim()));
 }
 
 /** Whether a shell's arguments (as ps prints them, joined with spaces) start with the factory-loop.sh script.
@@ -180,14 +191,14 @@ function machineAgents(names: string[]): string[] {
 }
 
 /** [[name, folder]] a loop of `role` may take, in order, and whether FACTORY_AGENTS (or the machine's names file)
- * cut the list. The first coding agent works in the project folder, every other name in <project>-agents/<name>.
- * `name` picks one. */
+ * cut the list. Every coding agent works in <project>-agents/<name>, the first one too: the project folder stays on
+ * the main branch (#572). `name` picks one. */
 function candidatesFor(cfg: Config, mainTop: string, role: string, name: string | null): [[string, string][], boolean] {
   const agents = (cfg.agents || []) as string[];
   if (role === "coding-agent") {
     const names: string[] = [];
     for (let n = 1; n <= Math.max(agents.length, 1); n++) names.push(agentName(cfg, n));
-    let found: [string, string][] = [[names[0] as string, mainTop], ...names.slice(1).map((n): [string, string] => [n, join(mainTop + "-agents", n)])];
+    let found = names.map((n): [string, string] => [n, join(mainTop + "-agents", n)]);
     const only = machineAgents(names);
     if (only.length) found = found.filter((c) => only.includes(c[0])); // each keeps its own slot, folder, ports and database
     if (name) {
@@ -220,7 +231,7 @@ function staleOf(cfg: Config): number {
   return toFloat(cfg.claimStaleHours ?? 6) ?? 6;
 }
 
-/** The project folder if no live loop holds it, else this loop's own worktree. Prints and returns it. */
+/** The first name no live loop holds, with its worktree (made if needed). Prints and returns them. */
 export function checkout(pid: string, staleHours: number, role = "coding-agent", name: string | null = null): [string, string] {
   const mainTop = mainTopDir();
   const [agent, path] = locked((data) => {
@@ -330,7 +341,7 @@ export function ensureWorktree(path: string, mainTop: string): void {
   }
 }
 
-/** The folder of agent `who` (a name, or a slot number; 1 is the project folder), created if needed. Prints it. */
+/** The folder of agent `who` (a name, or a slot number), created if needed. Prints it. */
 export function worktree(who: string): void {
   const cfg = load();
   const n = /^\d+$/.test(who) ? Number(who) : agentSlot(cfg, who);
@@ -340,9 +351,40 @@ export function worktree(who: string): void {
     path = join(mainTop + "-agents", who); // a dev manager's or product owner's folder
   } else if (n === null) {
     die(`no agent called ${who}: the agents are ${((cfg.agents || []) as string[]).join(", ")}`);
-  } else path = n === 1 ? mainTop : join(mainTop + "-agents", agentName(cfg, n));
+  } else path = join(mainTop + "-agents", agentName(cfg, n));
   ensureWorktree(path, mainTop);
   console.log(path);
+}
+
+/** A coding agent's loop that restarted itself in the project folder (where older releases put the first agent) moves
+ * to its own worktree (#572): its checkout claim now names that folder, which is made if needed. The project folder
+ * itself is not touched: whatever is left there (a branch, changes) stays. Refused, changing nothing, when another
+ * live loop holds the name. Prints the folder. */
+export function relocate(agent: string, pid: string, staleHours: number): string {
+  const cfg = load();
+  if (!((cfg.agents || []) as string[]).includes(agent)) {
+    refuse("not-a-coding-agent", `${agent} isn't a coding agent in \`agents\` in .claude/factory.json, so it has no ` +
+      "worktree to move to.", "Start the loop again with `factory loop`: it takes a name from `agents`.");
+  }
+  const mainTop = mainTopDir();
+  const path = join(mainTop + "-agents", agent);
+  const held = locked((data) => data.checkouts[agent]);
+  if (held && alive(held, staleHours, true) && !(held.host === HOST && toPid(held.pid ?? 0) === toPid(pid))) {
+    refuse("name-held", `${agent} already has a live loop on this clone (pid ${held.pid ?? "None"}), so this loop ` +
+      "can't move to its folder.", `Stop one of the two loops (factory owner stop ${agent}), then start it again.`);
+  }
+  ensureWorktree(path, mainTop);
+  locked((data) => {
+    data.checkouts[agent] = stamp(agent, pid, { path, role: "coding-agent" });
+  });
+  console.log(path);
+  return path;
+}
+
+/** Stop with {code, message, fix} on stderr. */
+function refuse(code: string, message: string, fix: string): never {
+  process.stderr.write(pyDumps({ code, message, fix }) + "\n");
+  throw new Exit(1);
 }
 
 /** Record that an interactive session (pid) works in this checkout. Returns the other live holder, if any. */
@@ -367,6 +409,49 @@ export function release(agent: string, tasksOnly = false): [boolean, string[]] {
     for (const t of tids) delete data.tasks[t];
     return [had, tids];
   });
+}
+
+/** Whether `pid` is this process or one of its parents: the loop that runs this command (its exit trap releasing
+ * itself, factory-loop.sh), not someone else releasing it. Unknown (no `ps`): false. */
+function ancestor(pid: number): boolean {
+  let at = process.pid;
+  for (let step = 0; step < 64 && at > 1; step++) {
+    if (at === pid) return true;
+    const p = run(["ps", "-o", "ppid=", "-p", String(at)]);
+    const up = Number(p.stdout.trim());
+    if (p.code !== 0 || !Number.isInteger(up) || up <= 0 || up === at) return false;
+    at = up;
+  }
+  return false;
+}
+
+/** The checkout claim of `agent` when its loop runs on this machine, and whether that loop is the one asking (#554). */
+function runningHere(agent: string, staleHours: number): { held: boolean; self: boolean } {
+  const c = locked((data) => data.checkouts[agent] ?? null);
+  if (!c || c.host !== HOST || !alive(c, staleHours, true)) return { held: false, self: false };
+  return { held: true, self: ancestor(toPid(c.pid ?? 0) ?? 0) };
+}
+
+/** With the tasks on the message board, gives `agent`'s board claims back (to ready) with the token this machine keeps
+ * (#554), so a stopped agent's task doesn't stay held. Returns the lines to print. */
+function releaseBoardClaims(cfg: Config, agent: string): string[] {
+  if (taskSource(cfg) !== "board") return [];
+  const tracker = taskTracker(cfg, "board");
+  const held = tracker.list().filter((t) => t.holders.includes(agent) && t.state === "in-progress");
+  const given: string[] = [];
+  const lines: string[] = [];
+  for (const t of held) {
+    const name = /^\d+$/.test(t.id) ? `#${t.id}` : t.id;
+    try {
+      tracker.release(t.id, `released with factory release ${agent}`);
+      given.push(name);
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      lines.push(`Could not give ${name} back on the message board: ${m}`);
+    }
+  }
+  if (given.length) lines.unshift(`Gave back on the message board: ${given.join(", ")}.`);
+  return lines;
 }
 
 /** The one line `release` prints: what it let go, or that there was nothing to release. */
@@ -421,6 +506,63 @@ export function doneFile(agent: string): string {
 /** An interactive session finished its task: the Stop hook closes it and the loop moves on. */
 export function markDone(agent: string, task: string): void {
   writeFileSync(doneFile(agent), task);
+}
+
+/** Why a loop could not start (#640): {code, message, fix}, the folder it could not prepare, the lines that show why
+ * (`git status --short`), and when. Written by the loop when it stops at start, removed once a loop starts; the heartbeat
+ * shows it as `down: <message>` and the web UI's Needs attention offers the fix. */
+export interface DownReason {
+  code: string;
+  message: string;
+  fix: string;
+  dir: string | null;
+  lines: string[];
+  at: number;
+}
+
+/** Where `agent`'s down reason is kept: this clone's state folder, or `folder` (another project's, for the web UI). */
+export function downFile(agent: string, folder: string | null = null): string {
+  return join(folder ?? stateDir(), `down-${safeAgent(agent)}.json`);
+}
+
+/** The folder of `agent`'s own worktree: `<project>-agents/<name>`, whatever its role (it may not exist yet). */
+export function agentFolder(agent: string): string {
+  return join(mainTopDir() + "-agents", safeAgent(agent));
+}
+
+export function writeDown(agent: string, reason: DownReason): void {
+  const path = downFile(agent);
+  writeFileSync(`${path}.tmp`, JSON.stringify(reason, null, 1) + "\n");
+  renameSync(`${path}.tmp`, path);
+}
+
+/** The reason `agent`'s loop last stopped at start, or null (none, or not readable). */
+export function readDown(agent: string, folder: string | null = null): DownReason | null {
+  try {
+    const d = JSON.parse(readFileSync(downFile(agent, folder), "utf8")) as Partial<DownReason>;
+    if (typeof d.code !== "string" || typeof d.message !== "string" || typeof d.fix !== "string") return null;
+    return { code: d.code, message: d.message, fix: d.fix, dir: typeof d.dir === "string" ? d.dir : null,
+      lines: Array.isArray(d.lines) ? d.lines.filter((l): l is string => typeof l === "string") : [], at: Number(d.at) || 0 };
+  } catch {
+    return null;
+  }
+}
+
+export function clearDown(agent: string): void {
+  try {
+    unlinkSync(downFile(agent));
+  } catch {
+    // none
+  }
+}
+
+/** The agents with a reason on file, for the heartbeat: a loop that stopped at start has no claim left to find it by. */
+export function downAgents(): string[] {
+  try {
+    return readdirSync(stateDir()).map((f) => /^down-([a-z0-9][a-z0-9-]*)\.json$/.exec(f)?.[1]).filter((n): n is string => Boolean(n));
+  } catch {
+    return [];
+  }
 }
 
 /** The task an agent marked done, removing the mark; '' when there is none. */
@@ -493,7 +635,7 @@ export function clean(cfg: Config, staleHours: number): void {
 // that agent's (on that machine) earlier claims. A claim ends when its `until` passes, and never counts for longer than
 // `claimStaleHours` after its comment was posted, so a crashed run doesn't hold a PR forever. A new head (the fix was
 // pushed) makes an old claim mean nothing. next_task.ts claims, `release` and `list` below release and list, and
-// factory_prs.ts shows the holder in the cockpit.
+// factory_prs.ts shows the holder (and the web UI with it).
 
 const REWORK_CLAIM = /<!--\s*factory-rework-claim\s+([^>]*?)-->/;
 const REWORK_RELEASE = /<!--\s*factory-rework-release\s+([^>]*?)-->/;
@@ -575,13 +717,14 @@ function postReworkRelease(n: number, agent: string, machine: string): void {
 export function claimRework(cfg: Config, n: number, head: string, agent: string): boolean {
   const hours = staleOf(cfg);
   const machine = machineId();
-  const nats = leasesOn(cfg);
-  if (nats) { // claims on NATS (#411): the bucket decides; the marker is its GitHub copy, and a loser writes nothing
+  const bus = leasesOn(cfg);
+  if (bus) { // claims on the board (#411): the board decides; the marker is its GitHub copy, and a loser writes nothing
     const key = claimKey("rework", n);
-    const was = nats.holder(key);
+    const was = bus.holder(key);
     if (was) return holderIsMe(was, agent, machine);
-    const took = nats.claim(key, holderName(agent, machine), hours * 3600);
+    const took = bus.claim(key, holderName(agent, machine), hours * 3600);
     if (!took.held) return holderIsMe(took.holder, agent, machine);
+    if (!claimCopy(cfg)) return true; // the board only (messaging.githubCopy)
     const until = now() + hours * 3600;
     const host = hostLabel();
     const where = machine ? ` machine=${machine}` : "";
@@ -608,10 +751,10 @@ export function claimRework(cfg: Config, n: number, head: string, agent: string)
 /** Release this agent's live rework claim on PR `n`, if it has one; true when a release was posted. */
 export function releaseRework(cfg: Config, n: number, agent: string): boolean {
   const machine = machineId();
-  const nats = leasesOn(cfg);
-  if (nats) { // claims on NATS (#411): give it back there, and post the GitHub copy of the release
-    const released = nats.release(claimKey("rework", n), holderName(agent, machine));
-    if (released) postReworkRelease(n, agent, machine);
+  const bus = leasesOn(cfg);
+  if (bus) { // claims on the board (#411): give it back there, and post the GitHub copy of the release
+    const released = bus.release(claimKey("rework", n), holderName(agent, machine));
+    if (released && claimCopy(cfg)) postReworkRelease(n, agent, machine);
     return released;
   }
   const mine = liveReworkClaims(commentsOf(n), null, now(), staleOf(cfg)).some((c) => isMine(c, agent, machine));
@@ -661,7 +804,7 @@ function reworkClaims(cfg: Config): HeldRework[] {
 
 // ---------------------------------------------------------------------------------------------------- command line
 
-const USAGE = "usage: factory_claims.ts [-h] {checkout,free,release,worktree,list,done,take-done,tidy-branches,clean} ...";
+const USAGE = "usage: factory_claims.ts [-h] {checkout,free,relocate,release,worktree,list,done,take-done,tidy-branches,clean} ...";
 const PROG = "factory_claims.ts";
 
 function usageError(text: string): never {
@@ -679,7 +822,7 @@ function withEnvAgent(cmd: string, rest: string[]): string[] {
 }
 
 function main(argv: string[]): void {
-  const cmds = ["checkout", "free", "release", "worktree", "list", "done", "take-done", "tidy-branches", "clean"];
+  const cmds = ["checkout", "free", "relocate", "release", "worktree", "list", "done", "take-done", "tidy-branches", "clean"];
   const cmd = argv[0];
   if (!cmd) usageError("the following arguments are required: cmd");
   if (!cmds.includes(cmd)) usageError(`argument cmd: invalid choice: '${cmd}' (choose from ${cmds.map((c) => `'${c}'`).join(", ")})`);
@@ -687,6 +830,7 @@ function main(argv: string[]): void {
   const specs: Record<string, ArgSpec> = {
     checkout: { valued: ["--pid", "--role", "--name"], required: ["--pid"] },
     free: { valued: ["--role"] },
+    relocate: { valued: ["--agent", "--pid"], required: ["--agent", "--pid"] },
     release: { valued: ["--agent"], flags: ["--tasks-only"], required: ["--agent"] },
     worktree: { positionals: ["n"] },
     done: { valued: ["--agent", "--task"], required: ["--agent", "--task"] },
@@ -702,12 +846,22 @@ function main(argv: string[]): void {
   else if (cmd === "tidy-branches") console.log(tidyBranches(cfg).join("\n"));
   else if (cmd === "clean") clean(cfg, stale);
   else if (cmd === "checkout") checkout(s("pid"), stale, (a.role as string | undefined) ?? "coding-agent", (a.name as string | undefined) ?? null);
+  else if (cmd === "relocate") relocate(s("agent"), s("pid"), stale);
   else if (cmd === "free") console.log(freeNames((a.role as string | undefined) ?? "coding-agent", stale).join("\n"));
   else if (cmd === "release") {
     const tasksOnly = Boolean(a["tasks-only"]);
-    const [had, tids] = release(s("agent"), tasksOnly);
-    console.log(releaseMessage(s("agent"), tasksOnly, had, tids));
-    releaseReworks(cfg, s("agent"), tids);
+    const agent = s("agent");
+    // #554: freeing the checkout of a loop that runs here would make it look down, with its task still held. Its own
+    // loop (the exit trap) may; anyone else stops it first. --tasks-only keeps the checkout, so it is never refused.
+    const here = tasksOnly ? { held: false, self: false } : runningHere(agent, stale);
+    if (here.held && !here.self) {
+      refuse("release_running", `${agent} is running here; releasing its checkout would make it look down.`,
+        `Stop it first (factory owner stop ${agent}), then release.`);
+    }
+    const [had, tids] = release(agent, tasksOnly);
+    console.log(releaseMessage(agent, tasksOnly, had, tids));
+    releaseReworks(cfg, agent, tids);
+    if (!tasksOnly && !here.self) for (const line of releaseBoardClaims(cfg, agent)) console.log(line);
   } else {
     locked((data) => {
       for (const kind of ["checkouts", "tasks"] as const) {

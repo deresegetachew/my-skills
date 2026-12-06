@@ -2,7 +2,7 @@
 
 Status: merged (#151). Written 25 Oct 2026 against `main` at commit `b956dbf`; the status wording (what is built, what is
 in a pull request, what is published) was brought up to date on 27 Oct 2026 against `main` at commit `973ccda` and the
-releases page. It replaces the draft in PR #39 (see [What happened to PR #39](#what-happened-to-pr-39)). Task
+releases page. The web UI section (4.13) and "no tmux" (D16) were added on 7 Nov 2026 from the owner's answers on #293. It replaces the draft in PR #39 (see [What happened to PR #39](#what-happened-to-pr-39)). Task
 issues: #150, #187.
 
 This is the scope of the factory: what it is for, who uses it, what is decided, what is in and out, and what is later
@@ -44,7 +44,7 @@ call" or "do what u think is best" and an agent wrote down its choice; the owner
 
 | # | Decision | Source |
 |---|---|---|
-| D1 | **One terminal window, the cockpit** (`factory cockpit`), built on tmux. The left side lists the sessions and the views. The right side is the selected agent's real Claude Code session, or a view. tmux hosts the live sessions and provides popups, the status line and keys; the sidebar and views are Ink (React for terminals) components, bundled into one file at release, so a project still installs no npm package (decision 0002, 31 Oct 2026). The cockpit needs tmux 3.2 or newer. Every screen is built on one core of factory commands, and the plain text commands (`factory status`, `factory agents ls`, `factory follow`, `factory prs`) stay. It replaces the earlier D1, "No custom UI" (the Claude app plus a Remote Control `-i` session as the UI). A web console, Claude Code's agent view and VS Code's Agents window were set aside. | #295 (owner, 28 Oct 2026), [decisions/0001-cockpit.md](decisions/0001-cockpit.md), [0002](decisions/0002-cockpit-ink.md) (owner, 31 Oct 2026); earlier: #114, #97, #101, #106 |
+| D1 | **The web UI, `factory ui`, is the one window** (decision 0005, 5 Nov 2026): a Bun server on the owner's machine serves one page, laid out like Slack, with the projects, each project's pages and one channel per agent; it is bound to localhost (and the Tailscale address with `--host`) and needs a token. Its stories are section 4.13. The plain text commands stay. *The cockpit it replaced was retired in #425 (PR #459, 6 Nov 2026), and `factory cockpit` now only says it moved. As decided before:* **One terminal window, the cockpit** (`factory cockpit`), built on tmux. The left side lists the sessions and the views. The right side is the selected agent's real Claude Code session, or a view. tmux hosts the live sessions and provides popups, the status line and keys; the sidebar and views are Ink (React for terminals) components, bundled into one file at release, so a project still installs no npm package (decision 0002, 31 Oct 2026). The cockpit needs tmux 3.2 or newer. Every screen is built on one core of factory commands, and the plain text commands (`factory status`, `factory agents ls`, `factory follow`, `factory prs`) stay. It replaces the earlier D1, "No custom UI" (the Claude app plus a Remote Control `-i` session as the UI). A web console, Claude Code's agent view and VS Code's Agents window were set aside. | [0005](decisions/0005-web-ui.md) (owner, 5 Nov 2026), #420, #425, PR #459; earlier: #295 (owner, 28 Oct 2026), [decisions/0001-cockpit.md](decisions/0001-cockpit.md), [0002](decisions/0002-cockpit-ink.md) (owner, 31 Oct 2026), #114, #97, #101, #106 |
 | D2 | **The factory installs from numbered releases** of my-skills: an archive plus a SHA-256 checksum file, on GitHub. The submodule goes away (the old submodule step keeps working until a project migrates). | #113 (owner, option D) |
 | D3 | **The installed factory is committed in the project's repo** as real files with a pin file saying which release, so a fresh clone works and an update is a reviewable diff. *Recorded.* | #113 |
 | D4 | **Versions are semantic**, such as `v1.4.0`. *Recorded.* | #113, `software-factory/VERSION` |
@@ -53,12 +53,13 @@ call" or "do what u think is best" and an agent wrote down its choice; the owner
 | D7 | **The dev manager is an orchestrator**: a loop script with no model that starts one-item sub-managers. The long cloud session stops managing and goes back to building my-skills and its factory. Scheduled tasks are paused by the owner and are not part of the design. | #97, #109, #95, #100 |
 | D8 | **Roles are factory commands run in a terminal**, on any machine, several of each, one fresh pass each: `factory coding-agent\|dev-manager\|product-owner [name] loop [-i]`. The role folder is committed in the project at `.claude/factory/roles/`; the PRD, designs and research stay in `docs/` and `design/`. The product owner role is generic, not Remanual-specific. | #95, #102 |
 | D9 | **All roles share one GitHub account.** A marker or claim names the role and name inside its body. `trustedReviewers` cannot tell roles apart. | #95, wiki/roles.md "Roles" |
-| D10 | **GitHub is the record and what the PR gate trusts; agents' messages go through a setting, GitHub by default, NATS as a plugin.** Reviewer passes, `factory-approved`, `factory-mustfix`, holds, owner asks and answers, the issues, PRs and the board's labels stay on GitHub. With `messaging.transport: "nats"`, the kinds listed in `messaging.kinds` (claims, wake-ups, hand-offs, questions between agents) go over NATS, one kind at a time, and a send NATS doesn't confirm falls back to GitHub. Nothing that arrives over NATS changes what may merge. *Being built (decision 0004's tasks, #403 onwards); until then every message goes over GitHub.* It replaces the earlier D10, "GitHub is the state and the transport; nothing opens a port or adds a service". | #97, [decisions/0004](decisions/0004-agent-messaging-nats.md) (owner, #293, 5 Nov 2026), [messages.md](messages.md), wiki/agent-loops.md "Messages between agents" |
+| D10 | **The factory's own database, the message board, is the record for tasks, the agents' messages and the owner queue; GitHub holds the code, the pull requests, CI, what the PR gate trusts (its labels and markers), and a mirror of the board.** Reviewer passes, `factory-approved`, `factory-mustfix`, holds, the review labels, the issues and PRs stay on GitHub, and nothing written on the board changes what may merge. Messages go through a setting: `messaging.transport` is `board` on a machine with a board (`factory board up`, or `factory machine join` on another machine), else `github`; the kinds in `messaging.kinds` (claims, wake-ups, the pull request feed, questions between agents) go to the board, one kind at a time, and a send the board doesn't take falls back to GitHub. With `tasks.source: board` the tasks and every message are on the board. **NATS was removed** (owner, 6 Nov 2026; #504): it was the second transport (decision 0004) until the board carried wake-ups, claims and the pull request feed (#500). Earlier forms of this row: "GitHub is the record; agents' messages go through a setting, GitHub by default, NATS as a plugin" (decision 0004), and before that "GitHub is the state and the transport; nothing opens a port or adds a service". *Built (decision 0007's build: #489, #494, #495, #498, #500, #501, #502, #503, #504). With `tasks.source: board` the board is the record for tasks, their threads and the owner queue: the task tracker, the web UI's Release, Block and Reassign and the agents' board tools write to it, a re-import keeps the board's status, and `factory board mirror` (run before each dev manager pass) carries each state change to the issue and each owner ask to the owner-queue issue (#502). The board is on for a project when `tasks.source` or `messaging.transport` is `board`, or no transport is set on a machine with a board; its agents' sessions then get only the board's MCP server, in place of the project's `.mcp.json` servers (#501, [wiki/agent-loops.md](wiki/agent-loops.md#when-the-board-is-on)). The gaps found before go-live are closed (#513): agents' liveness on the board, `factory board sweep` in the dev manager's pass, a heartbeat on a builder's claim while its session runs, and the owner queue read from the board by `factory prd --stage` and the web UI's Inbox. A project moves when the owner sets `tasks.source: board` ([wiki/board.md](wiki/board.md#going-live), which also says how to go back).* | #97, [decisions/0007](decisions/0007-own-record.md) (owner, 6 Nov 2026), [decisions/0004](decisions/0004-agent-messaging-nats.md) (superseded), [messages.md](messages.md), wiki/agent-loops.md "Messages between agents", [wiki/board.md](wiki/board.md) |
 | D11 | **Agents run the agreed process and do not change it** (owner's rule, 21 Oct 2026). Agents cannot edit what governs them: the PR gate, the guard, the agents' rules (`.claude/factory/settings.json`), agent definitions, `.claude/factory.json`, `factory` and `factory-loop.sh` are protected. | DEV-MANAGER.md, my-skills `CLAUDE.md`, `.claude/factory.json`, #263 |
 | D12 | **Owner-only actions** (the list below). | #150, #114, `manage-pass` skill, `CLAUDE.md` |
-| D13 | **The factory's runtime is Bun.** Every script is TypeScript run by Bun (Bun and Node built-ins only, no npm package at runtime), plus bash; an npm package is used only inside a **plugin** (decision 0004): a folder `software-factory/plugins/<name>/` with its own pinned `package.json`, bundled into one JavaScript file at release (as decision 0002 first did for the cockpit's Ink and React), so a project installs nothing and gets no `node_modules`. Nothing outside a plugin's folder imports its packages, a plugin is turned on by the setting that needs it, and no package is added this way without the owner. *The plugin mechanism is being built (0004's tasks 3 and 4); until it lands the cockpit UI is the one exception, its Ink and React bundled into the release (decision 0002)*; there is no Python in the factory. It replaces the earlier rule "Python 3 standard library only" (3.11 syntax at most). A project's own code may still be Python. | #252 (owner, 26 Oct 2026), [decisions/0004](decisions/0004-agent-messaging-nats.md) point 5 (plugins), `CLAUDE.md` |
+| D13 | **The factory's runtime is Bun.** Every script is TypeScript run by Bun (Bun and Node built-ins only, no npm package at runtime), plus bash. The one exception is build time: the web UI's React and react-dom are bundled into one JavaScript file at release (decision 0005, as decision 0002 first did for the cockpit's Ink and React), so a project installs nothing and gets no `node_modules`; no package is added this way without the owner. The plugin mechanism of decision 0004 (an npm package inside `software-factory/plugins/<name>/`, bundled at release) existed only for the NATS client and went with it (#504). There is no Python in the factory. It replaces the earlier rule "Python 3 standard library only" (3.11 syntax at most). A project's own code may still be Python. | #252 (owner, 26 Oct 2026), decisions 0002 and 0005, `CLAUDE.md` |
 | D14 | **The agents' rules are passed only to the sessions the factory starts.** `factory loop` and `factory agent` start Claude with `--settings`: `.claude/factory/settings.json` and the `permissions.allow` from `.claude/factory.json`, both read from `main` on origin, never from the agent's own folder. A project's own `.claude/settings.json` stays the project's and still applies. The Stop check runs only in a factory run. So the owner's own sessions in a project are not governed by the agents' rules. | #258, #256 (owner, 27 Oct 2026) |
 | D15 | **Token budgets are per task and advisory.** The unit is one task (issue); it counts fresh input (input + cache writes) + output as `factory usage` reports them, never money or cache reads. It is set by a `Budget:` line in the task issue, else `budget.builder` in factory.json. The budget is taken from the issue when the task is claimed, and a coding agent may not change it. Over 80% the checkpoint warns; there is no hard stop, because stopping mid-change leaves broken branches. An overrun is the dev manager's call at review; CI never fails on it. | #183 (owner, 28 Oct 2026) |
+| D16 | **No tmux.** Unattended loops (`factory dev-manager loop`, `product-owner loop`, `coding-agent <name> loop`) run as background services (LaunchAgents on macOS, systemd user services on Linux, as the CI runners do), each with a log file; `factory owner start` and `stop` and the web UI's Start and Stop start and stop the service; `factory follow <name>` reads the log, live. Interactive sessions (`loop -i`, `factory agent`) run in the current terminal. tmux comes out of the bootstrap, `factory doctor` and the docs. It replaces the tmux windows of US-3 and US-4. *Decided, not built yet (#526).* | #526 (owner, 7 Nov 2026, answering `tmux-optional-setup-2026-10-29` on #293) |
 
 **Owner-only actions.** An agent or manager writes these as a proposal ("this needs your yes: ...") and waits. A yes for
 one is not a yes for the next (DEV-MANAGER.md; `manage-pass` skill).
@@ -173,7 +174,9 @@ one is not a yes for the next (DEV-MANAGER.md; `manage-pass` skill).
   the sources, and escalate only what is the owner's (scope, legal or customer-facing, money, names, files or keys) as
   `needs-owner:` plus an owner-queue ask with a recommendation. *Built.* (DEV-MANAGER.md; `manage-pass`)
 - **M14.** As a manager, I mark dead agents down and put their in-progress issues back to ready (`factory agents sweep`),
-  and release quiet issues after checking the agent is gone. *Built.* (wiki/agent-loops.md "Live agents")
+  and release quiet issues after checking the agent is gone. *Built. With `tasks.source: board` the agents' liveness is
+  on the board, `factory agents sweep` reads it there, and the board's sweep (which my loop runs each pass) frees a quiet
+  agent's claims (#513).* (wiki/agent-loops.md "Live agents")
 - **M15.** As the owner, I reach any item the manager is working on with `factory dev-manager loop -i` from any machine
   with the factory installed, or from the Claude app through Remote Control. `factory follow` lists the one-item
   sub-managers next to the agents. *Built (`-i`; `factory follow` lists sessions named `<manager>-<item>`); the orchestrator that starts them is built (#137).* (#97, #106)
@@ -216,6 +219,10 @@ until he agrees them."
   wait for my approval. *Built (#148); this is the acceptance test of the roles epic.* (#103, #95)
 - **P10.** As the PO, I also test the running app: someone sets it up, I write test plans, the owner confirms what is
   tested, and results are recorded. *To be seen; needs a spike.* (#101)
+- **P11.** As the owner, the order is PRD, then tasks, then builders: a task made for a PRD change (a `PRD change: #<pr>`
+  line; on the board, a link to that change's card) is not claimable until the pull request merges. `factory next` says
+  which it skipped and why, and the web UI shows it as waiting, with the link. Taking the line out, or moving the card to
+  done, builds it now. *Built (#578).* (#578)
 
 ### 4.4 Reviewer
 
@@ -241,7 +248,8 @@ until he agrees them."
 
 - **O1.** As the owner, I can run the factory with plain text commands, and from my phone with the Claude app plus a
   Remote Control `-i` session. Remote Control needs a claude.ai login on a Pro, Max, Team or Enterprise plan. From a
-  terminal, the cockpit (section 4.10) is the main way. *Built (the commands); changed by the new D1 (#295).* (#114;
+  browser, the web UI (`factory ui`, decision 0005) is the main way; it replaced the terminal cockpit of section 4.10
+  (#425). *Built (the commands); changed by the new D1 (#295).* (#114;
   wiki/agent-loops.md "From your phone")
 - **O2.** As the owner, I am told only what needs me, each as one item on the owner-queue issue ("Dev manager: needs the
   owner") with the question, a recommendation and the exact command or step, posted once however many managers want to
@@ -325,7 +333,10 @@ until he agrees them."
   kept. `factory doctor` checks that the workflow matches `factory.json` (#205, #224). *Built,
   including `factory init` for an empty folder (#148).* (#102, #103, #199, #205)
 - **U13.** As the owner, the machines come back after a reboot: `factory autostart` starts the dev stack and this machine's
-  agents in detached tmux sessions. *Built.* (#88)
+  agents in detached tmux sessions. *Built.* (#88) *No tmux (D16, #526) moves this to background services.*
+
+Planned, after #526: one compiled `factory` binary (`bun build --compile`) with the kit files embedded and the hooks
+run as `factory hook <name>`. *Decided (owner, 7 Nov 2026); decision 0008, not written yet.*
 
 ### 4.7 CI runners
 
@@ -390,6 +401,11 @@ until he agrees them."
   (a warning from 80%), the PR's usage comment shows used against budget and the top subagent, and `factory report` shows
   budget against used per merged task and the median ratio. Advisory: nothing stops and CI never fails on it; the dev
   manager decides about an overrun. *Built.* (D15; #183, wiki/agent-loops.md "Token budgets")
+- **T4.** As the owner, when Claude's usage limit (5-hour or weekly) ends a session, the loops wait once for its reset
+  instead of starting a session every 10 s: the reset time is read from the transcript and shared by every loop of the
+  project on the machine, the agents show "waiting on the Claude limit until HH:MM", Needs attention has one item for the
+  team, Usage and `factory usage --window` show the tokens of the last 5 hours and 7 days per agent, and an optional soft
+  budget (`claudeLimit.softTokens5h`) stops new tasks before the limit. *Built.* (#614, wiki/agent-loops.md "Claude's limit")
 
 ### 4.10 The cockpit and the core it needs
 
@@ -397,22 +413,28 @@ From #295 (owner, 28 Oct 2026; D1). The design is the Claude Design canvas "Fact
 to 11, linked from #295. The repo keeps this text, not the pictures. These stories have `US-<n>` ids, so tasks can say
 `PRD: US-<n>` and `factory prd` shows their progress. The stories above keep their letter ids.
 
+*The cockpit was replaced by the web UI (`factory ui`, decision 0005) and retired in #425. The core stories stand; where
+a story names the cockpit, the web UI now does that part.*
+
 The core first: every screen needs it.
 
-- **US-1.** As the owner, one command gives the whole factory as data: `factory cockpit --json` prints one snapshot
+- **US-1.** As the owner, one command gives the whole factory as data: `factory snapshot` prints one snapshot
   (sessions and their states across machines, the items that need me, pull request rows, CI, the version and the summary
-  from `factory doctor`). `factory cockpit --status` prints one line for tmux's status line, from a cache, fast enough
-  to run on every status refresh. *Decided.* (#295)
+  from `factory doctor`), and keeps it as a cache the web UI reads. *Decided.* (#295; it was `factory cockpit --json`
+  until #425. The tmux status line, `factory cockpit --status`, went with the cockpit.)
 - **US-2.** As the owner, the heartbeat covers every role, not only coding agents: dev managers, product owners and
   sub-managers each have a row with their role, and `factory agents ls` shows them. *Decided.* (#295; L1)
 - **US-3.** As the owner, every session the factory starts runs in its own tmux window, through one shared step used by
-  the cockpit, `factory autostart`, resume and `loop -i` (today `loop -i` runs in the current terminal). *Decided.* (#295)
+  `factory owner start`, `factory autostart`, resume and `loop -i` (today `loop -i` runs in the current terminal). *Decided.* (#295) *Replaced by no tmux (D16, #526): an
+  unattended session runs as a background service with a log file, and an interactive one in the current terminal.*
 - **US-4.** As the owner, I can see what a sub-manager is doing: it runs in its own tmux window, started through the
-  shared step of US-3, and the cockpit shows that window read-only. Today a sub-manager runs as `claude -p` with no
-  screen. *Decided.* (#295; owner's answer in #293, 28 Oct 2026)
+  shared step of US-3, and `tmux attach -r -t =<session>` (the orchestrator prints it) shows that window read-only
+  (`factory cockpit watch` until #425). Today a sub-manager runs as `claude -p` with no
+  screen. *Decided.* (#295; owner's answer in #293, 28 Oct 2026) *Replaced by no tmux (D16, #526): what a session
+  does is read from its log, with `factory follow`.*
 - **US-5.** As the owner, `factory follow <name>` finds a session on this machine directly, not only through an ssh
   remote. *Decided.* (#295; O5)
-- **US-6.** As the owner, what I do by hand is a factory command, so the cockpit and the command line share it:
+- **US-6.** As the owner, what I do by hand is a factory command, so the web UI and the command line share it:
   `factory owner merge`, `label`, `answer` and `release`. `merge` keeps the protected-file check: it says when a pull
   request touches protected paths. The dev manager may run them too, still under the PR gate; a coding agent may not,
   so inside a coding agent's session they refuse with `{code, message, fix}`. *Decided.* (#295; D12; owner's answer in
@@ -422,11 +444,12 @@ The core first: every screen needs it.
 - **US-8.** As the owner, the GitHub views (`factory prs`, `watch`, `messages`, CI) read from one background cache, like
   `factory agents ls` does, so a view opens without waiting on GitHub, and `factory ci status --json` gives CI as data.
   *Decided.* (#295; C6)
-- **US-9.** As the owner, settings I change in the cockpit collect into one `factory settings pr`; machine settings save
+- **US-9.** As the owner, settings I stage collect into one `factory settings pr`; machine settings save
   at once, as they do in `factory settings` today. *Built* (`set --stage`, `diff --staged`, `unstage`, #306; the
-  cockpit's settings view is US-13). (#295; S2, S3, S4)
+  cockpit's settings view, US-13, was retired with the cockpit, #425). (#295; S2, S3, S4)
 
-Then the cockpit, in steps.
+Then the cockpit, in steps. *Replaced by the web UI (decision 0005): its channels (agents, tasks, pull requests, CI,
+owner queue, machines) took over US-10 to US-13, and the cockpit was retired in #425.*
 
 - **US-10.** As the owner, `factory cockpit` opens one terminal window that works over plain ssh. On the left, SESSIONS
   (dev managers, product owners, coding agents, other machines), each with its state and a "needs you" badge, and under
@@ -435,24 +458,254 @@ Then the cockpit, in steps.
   need you"; at the bottom, the keys that work now. `:` opens a fuzzy command bar over the factory commands; `/` inside
   a session stays Claude's. The cockpit has its own prefix, `C-a`, so tmux nested over ssh keeps `C-b`. Views open as
   popups that run the existing commands. Read-only in this step. Without tmux 3.2 or newer it stops with
-  `{code, message, fix}`. *Built* (#308; `C-a C-a` comes back to the list). (#295)
+  `{code, message, fix}`. *Built* (#308; `C-a C-a` comes back to the list). *Replaced by the web UI (#425).* (#295)
 - **US-11.** As the owner, I act from the cockpit: merge, label, release, answer, start and stop an agent, say. Each
   asks me first when it changes GitHub or the machine. *Built* (#309; the `:` bar runs `factory owner merge`, `label`,
   `answer`, `release`, `start`, `stop` and `factory say` after a y/N question; `m` in the Pull requests view merges
-  pinned to the head it shows, `s`, `x` and `n` in the list say, stop and start). (#295; US-6)
+  pinned to the head it shows, `s`, `x` and `n` in the list say, stop and start). *Replaced by the web UI (#425).* (#295; US-6)
 - **US-12.** As the owner, the cockpit shows the alerts of US-7 in its own window: the badge, the count and the bell.
-  *Built* (#310; the bell rings from the list once per new owner ask, no second desktop notice). (#295)
+  *Built* (#310; the bell rings from the list once per new owner ask, no second desktop notice). *Replaced by the web
+  UI (#425); `factory alerts` still rings and notifies.* (#295)
 - **US-13.** As the owner, the views move towards the canvas boards: pull request detail, CI cards, the settings table,
-  usage bars. *Decided.* (#295)
+  usage bars. *Decided.* *Replaced by the web UI's channels (#424, #425).* (#295)
 
-Not in the cockpit, on purpose: the commands that agents and the gate use (`review-pass`, `wait`, `run-check`, the
+Not in the cockpit, nor in the web UI, on purpose: the commands that agents and the gate use (`review-pass`, `wait`, `run-check`, the
 guard, rereview record and reply, the `manager-claims` actions). (#295)
+
+### 4.11 The factory's own record (decision 0007)
+
+From #472 (owner, 6 Nov 2026) and [decisions/0007](decisions/0007-own-record.md). The numbers start at US-40, so the
+web UI section (4.13, US-14 onward) keeps its range. The owner accepted 0007 on 6 Nov 2026.
+
+- **US-40.** As the owner, the factory's tasks, epics, dependencies, claims and every conversation about them (questions,
+  answers, hand-offs, the PO's proposals, the owner queue, the dev manager's notes, a pull request's back-and-forth) are
+  kept in the factory's own database, so agents stop reading GitHub as a database and the shared account's hourly limit
+  stops running out. GitHub keeps the code, the pull requests, CI, the dev manager's final verdict and the labels the PR
+  gate and the Factory guard read. *Built: the framework (#489), its adapters (#500) and the board as the record (#502):
+  with `tasks.source: board` the tasks, their dependencies, claims, threads and the owner queue are on the board, and
+  with `messaging.transport: board` the kinds listed in `messaging.kinds` (claims, wake-ups, the pull request feed);
+  NATS was removed (#504). A pull request's back-and-forth that the PR gate reads (must-fixes, approvals) stays on GitHub.
+  A project moves when the owner sets `tasks.source: board` (wiki/board.md "Going live").* (#472; 0007 point 2)
+- **US-41.** As the owner, setting up a new factory and connecting GitHub, I can import the repo's issues and their
+  comments as tasks, from the first-launch screens and from the command line. A dry run says first what it will bring
+  and what it skips. Running it twice updates and never duplicates. *Built from the command line (`factory board import
+  github`, #494, with `--dry-run`); the first-launch screens are #457, still open.* (#472; #457; 0007 point 4)
+- **US-42.** As the owner, I can still follow the work on GitHub: a task's issue is updated when its state changes, one
+  way, on by default and off with a setting. Each new owner ask also appears on the owner-queue issue, so GitHub's
+  notifications still reach my phone, and my answer there is read back. *Built (#502): `factory board mirror` reads the
+  issue, sets its labels in one call and posts one short line per change (one pass at a time, a first pass that sends only
+  what differs) and nothing for a state that didn't change, keeps its place on
+  the board (safe to run twice, goes on after a GitHub failure), and `board.mirror` turns it off. With the owner queue on
+  the board (`tasks.source: board`, or ask in `messaging.kinds`), asks (`factory board ask`, the dev manager's pass,
+  `factory prd --stage --ask`) are written to the board and posted once to the owner-queue issue, an answer given there is
+  read back once, and `factory owner answer` and the web UI write to the board first. With `tasks.source: board`,
+  `factory board import github` keeps a status the board changed since the last import. The dev manager's loop runs
+  the mirror before each pass, stopped after 300 seconds (#502, #511), then `factory board sweep` (#513);
+  `factory board mirror --watch` runs it all the time. A task's line, like an ask, is recorded as pending before it is
+  posted, so a killed pass never posts it twice (#513). Threads between agents are not mirrored.* (#472; M6; 0007 point 5)
+- **US-43.** As the owner, the web UI shows tasks, threads and the owner queue from the database, updated live, with no
+  GitHub calls for them; `factory status`, `prd`, `next` and `messages` give the same answers. *Built in part: the web UI
+  reads tasks and a task's thread from the board, live (#498), and writes the owner's answers there first (#502);
+  `factory next`, `factory status` (its next task and its agents) and `factory messages` read it with
+  `tasks.source: board` (#500, #513). The web UI's Inbox and `factory prd --stage` read the owner queue from the board
+  (`factory board queue`), and from GitHub when the board can't be reached (#513). Not yet: `factory prd`'s progress
+  against the stories still reads the task issues on GitHub (the mirror keeps their labels current).* (#472; 0007 point 6)
+- **US-44.** As the owner, the database runs on the hub machine in Docker, reached over Tailscale only, with `up`,
+  `down`, `status` and `backup` commands, a nightly backup, and `factory doctor` saying when it can't be reached and the
+  fix. Another machine joins with a login of its own (`factory machine add` and `join`), which `machine remove` drops.
+  Moving to a hosted Postgres later is a change of address. *Built: `factory board up|down|status|backup` (#489), the
+  doctor's check (#500), and machines joining with board logins (#504). The nightly backup is a job the owner sets up on
+  the hub that runs `factory board backup`; the factory doesn't install it.* The hub's address lives only on each
+  machine: `MB_URL`, else `<machine settings folder>/message-board/url` (written by `factory board up` or `factory
+  machine join`), never in the repo; docs and designs write `100.x.y.z` (owner, 7 Nov 2026, #293). (#472; 0007 points 3 and 8)
+- **US-45.** As the owner, the move happens one kind at a time with both copies kept: for a period each moved kind is
+  written to the database and to GitHub, misses are counted, and I stop the GitHub copy when nothing was missed.
+  *Built differently (#500, #502):* `messaging.kinds` moves the kinds one at a time, and a moved kind is written to the
+  board and to GitHub while it is in `messaging.githubCopy`; a read gives what either holds. Only claims and wake-ups
+  may drop their GitHub copy; every other kind is always written to GitHub. Misses are not counted. Tasks and the owner
+  queue move together with `tasks.source: board`, with the mirror as GitHub's copy, not kind by kind. (#472; 0007 point 9)
+- **US-46.** As the author of another agent system, I can use the task and messaging layer without the factory: it has
+  a generic model (agents and people, tasks, claims, threads, verdicts), its own docs, tests, settings and run
+  commands, and imports nothing from the factory. The factory is one user of it, through its ports. Where it lives and
+  its name are the owner's. *Built: factory-message-board, `software-factory/message-board/` (#489; the owner chose the
+  folder and the name on #481).* (#472, owner's direction 6 Nov; 0007 point 1)
+- **US-47.** As a builder or a manager, a task can hold subtasks to any depth and typed dependencies to tasks at any
+  level (blocks, waits-for, discovered-from, supersedes, duplicates); a cycle is refused, and "blocked" and the ready
+  list that `factory next` reads are computed from them, never from prose. *Built on the board (#489, #500): typed edges
+  and parents, a cycle refused with `cycle`, blocked and ready computed when read, and `factory next` hands out the
+  board's ready list with `tasks.source: board`; the import turns `Depends on #n` lines into edges (#494). In issues
+  mode dependencies are still the `Depends on` lines. #485 is still open.* (#472, #469; 0007 point 7)
+- **US-48.** As a builder, when I take a task I see the discoveries, blockers and decisions other agents recorded on the
+  tasks linked to it, without searching for them. *Built on the board (#489, #495, #501): a task's context entries and
+  those of every task linked to it come with `board_prime` (for the tasks I hold) and `board_show`, which next-task's
+  board steps start with. Only with the board on; #486 is still open.* (#469, plandb's context entries; 0007 point 7)
+
+### 4.12 Agents' prompts, skills and workflows
+
+From #477 (owner, 6 Nov 2026, on the web UI design canvas): "An agent has two important parts. The first is its
+prompt ... The second is its skills and context ... The other aspect of an agent is its workflow." The numbers start
+at US-60, so the web UI section (4.13, US-14 onward) and decision 0007's section (US-40 onward, PR #481) keep
+their ranges. One rule shapes every story here: agents cannot change what governs them (D11), and a change under
+`.claude/` is merged by the owner (#247). So nothing is written live: an edit in the web UI opens a pull request, which
+also gives versions and diffs.
+
+- **US-60.** As the owner, I see each agent's profile in the web UI: its prompt in five parts (role, context, examples,
+  constraints, return values), the skills it loads, its workflows, and its history. It is read from the files on
+  `main`, and each part says which file it comes from. *Decided (owner, 6 Nov).* (#477)
+- **US-61.** As the owner, an agent's rule files are written in those five parts, so the profile shows what the files
+  say rather than a guess at it. Today `DEV-MANAGER.md`, the product owner's rules and `kit/.claude/agents/*.md` are not
+  split that way. *Decided (owner, 6 Nov).* The files are rewritten in five headed parts (not guessed from today's prose). (#477)
+- **US-62.** As the owner, I edit a prompt part, a skill or a workflow in the web UI and it becomes a pull request: I see
+  the diff before it is opened, and it is merged like any change under `.claude/`, by me. An agent may propose such a
+  change as a pull request but never merges it. *Decided (owner, 6 Nov).* (#477; D11, #247)
+- **US-63.** As the owner, I add a skill to an agent, from the skills in my-skills or the project's own, as a pull request.
+  *Decided (owner, 6 Nov).* (#477)
+- **US-64.** As the owner, a project tunes an agent without forking it: the project's additions (today
+  `.claude/factory/notes/<agent>.md`) are shown as a layer over the shared rules, each line marked shared or project. A
+  project layer only adds rules; it never removes one. *Decided (owner, 6 Nov).* (#477; U6)
+- **US-65.** As the owner, I save an agent's prompt, skills and workflows as a template and apply it to another agent or
+  project, which opens a pull request there. *Decided (owner, 6 Nov).* Shared templates live in my-skills and ship with a release; a project's own live in its role folder. (#477)
+- **US-66.** As the owner, a workflow (for example the dev manager's "review a pull request", "review a PRD and give the
+  PO feedback", "break work items into tasks") is data: its steps, the choices between them, and what each step runs. The
+  web UI draws it, I edit it as a pull request, and the pass skill runs from it. Today's pass skills (`manage-pass`,
+  `product-pass`, `next-task`) keep working until each is converted, one at a time. *Decided (owner, 6 Nov).* The editor starts as a list of steps in a form; a drag-and-drop canvas comes later. The owner isn't sure a list will be enough ("try it"), so the first version is checked with him before more is built on it. (#477)
+- **US-67.** As the owner, every run records which version (the commit) of the prompt, skills and workflow it ran with,
+  and the agent's history shows it. So I can compare runs before and after a change, with numbers read from `factory
+  usage` and `factory report`. *Decided (owner, 6 Nov).* (#477; T1)
+
+### 4.13 The web UI (decision 0005)
+
+From decision 0005 (owner, 5 Nov 2026), the epic #420 and the owner's answers on #293 (7 Nov 2026): the web UI is the
+one window, and the PRD covers it. The design is the owner's reference in `docs/design/web-ui/` (#449); the commands it
+covers are listed in its `PARITY.md`. Every page follows the same rules: no command shown on screen, light and dark,
+and every remove, stop or merge shows its preconditions, what will happen and what won't. These stories use the range
+kept for the web UI (US-14 to US-39).
+
+What is built:
+
+- **US-14.** As the owner, `factory ui` opens the factory in a browser: a Bun server on my machine, bound to localhost
+  (and its Tailscale address with `--host`), with a token, one page laid out like Slack (projects on the far left, the
+  project's pages and one channel per agent), live over a WebSocket while a page is open. Starting it is mine; an
+  agent session is refused. *Built (#428; #421, #422).* (D1, decision 0005)
+- **US-15.** As the owner, the page uses my palette in light and dark, a sidebar (Home, Inbox, Board, Epics, Pull
+  requests, PRD and decisions, Sign-off and testing, Activity, Your team, Run the factory, Factory settings) and shared
+  parts: tabs, chips, list rows, a talk box and a confirm that shows its preconditions. A page not built yet says what
+  it will hold. *Built (#487; #450).* (#449)
+- **US-16.** As the owner, every agent has an avatar drawn from its name and role, or my own picture from
+  `.claude/factory/avatars/`. *Built (#442; #437).*
+- **US-17.** As the owner, an agent's channel is a chat: what it asked, answered and handed on, and what I sent. I send
+  a coding agent one line, and the dev manager or the product owner one turn of a talk. The Inbox shows each owner ask
+  with its options as buttons, and my answer runs `factory owner answer`. *Built (#429; #423). The Inbox reads the owner
+  queue from the message board when it is there (#516; #513).*
+- **US-18.** As the owner, the tasks, pull requests and CI are channels: each pull request with its checks, reviews and
+  protected files, and CI with its verdict first, its runs and its runner actions behind a confirm. The search box finds
+  a channel or a row in any project. *Built (#430; #424).*
+- **US-19.** As the owner, the PRD, the decisions and the wiki are one click away, as readable pages, and a task or
+  pull request that cites a decision or a story links to it. *Built (#448; #438).*
+- **US-20.** As the owner, epics sit above tasks: each with its stage, a bar of tasks done and links to its tasks.
+  *Built (#460; #440); follow-ups are #464.*
+- **US-21.** As the owner, Board shows the tasks with a column per state and swim lanes by epic or by agent, a card per
+  task with who holds it, its status, its pull request and its checks; lanes are plain and cards carry their epic's
+  colour. Release, Block and Reassign ask first, then answer at once, and the board is read again. *Built (#478, #505,
+  #522; #439, #519).*
+- **US-22.** As the owner, with a message board on my machine, Board and Epics come from it, live, with no GitHub calls
+  for the tasks; a board that can't be reached shows a notice and the project falls back to GitHub. *Built (#499, #524;
+  #498, #523).* (US-43)
+- **US-23.** As the owner, Sign-off and testing lists what waits for me, what is ready to test and the results, and
+  Designs and artifacts shows each artifact's copy and whether it is current. *Built (#488; #454).*
+- **US-24.** As the owner, the + in the rail adds a project: clone one of my repos, make a new one or pick a checkout,
+  answer the setup questions, and Create installs the factory and opens the setup pull request, step by step with Retry.
+  It starts no agent. *Built (#480; #447).*
+- **US-25.** As the owner, the machines channel adds a machine: a name and its agents give a join code and the one
+  command to run on the new machine; removing one drops its board login. *Built (#490; #445).*
+- **US-26.** As the owner, every command in `factory help` has a row saying how the web UI covers it (built, planned,
+  agents only or terminal only), and a test fails when a command has no row. *Built (#479; #446).*
+- **US-27.** As the owner, the tmux cockpit is gone: `factory cockpit` only says it moved to `factory ui`, its snapshot
+  is `factory snapshot` and its chat is `factory talk`. *Built (#459; #425).* (D1)
+
+What is planned:
+
+- **US-28.** As the owner, a first launch walks me through: welcome, a check of this machine, joining the hub, a new
+  project and its kickoff, with the issue import of US-41. *Decided (#457).* (US-41)
+- **US-29.** As the owner, I choose the team on first launch: a team size, the 12 legends or my own agents, and each
+  one's name and picture, kept as project settings. *Decided (#457).*
+- **US-30.** As the owner, the CI page gives its verdict first, the runs, the runners with their count and a remove
+  with its preconditions. *Decided (#455).*
+- **US-31.** As the owner, the Machines, Health and Usage and cost pages show each machine and its agents and the hub,
+  what works and the fix for what doesn't, and what each agent and task used. *Partly built (#455): Machines; Health
+  (`factory doctor --json`, its checks grouped by this machine, the project, the board, GitHub and CI runners, each ok,
+  warning or failed with its fix, run on the first look and on "Check again", and kept); Usage and cost (tokens per task
+  against `budget.builder` and per agent from this machine's logs, and the GitHub calls of the last hour). Left: a
+  task's own `Budget:` line, money, flow times from claim to merge, lessons from rework, other machines' logs and
+  checks.*
+- **US-32.** As the owner, Home shows what the team is doing and what needs me on one page, with the How it runs
+  diagram. *Partly built (#451): needs you (unanswered owner asks, PRs only a person merges, blocked tasks with their
+  reason, failed CI on main, Health's failures), the team with its state and task, progress by epic and the last 10
+  events, each linking to its page, live over the WebSocket. Left: the How it runs diagram and the new-version line.*
+  As the owner, anything stuck is flagged without my looking for it: a task held but not moving or whose PR is gone, an
+  agent or a role down while work waits, a session working past its role's limit, a PR waiting too long, an epic whose
+  tasks are all done, a PRD change still open while its tasks are built, the board or the CI runners down. Each says why
+  and offers one action (Release, Close, Start, or open the PR or the output), at the top of Home, as a count beside Home
+  in the sidebar, and as a "stuck" mark on the card or agent. *Built (#579): worked out from what the server already
+  reads, no GitHub call; the thresholds are the `attention.*` settings.*
+  As the owner, I see what each task took to build (build time from claim to merge, the agent's working minutes, its
+  sessions, tokens and cost, its CI runs and review rounds) on its page, as a total on its epic's page, and sortable on
+  Usage and cost, and a task whose agent is going in circles is flagged in Needs attention. *Built (#580): from the
+  usage logs, the board's claims and done times and the snapshot, no GitHub call (`factory usage --by task`); spinning is
+  `attention.spinFactor` times the done tasks' median (with 5 done), `attention.spinReviewRounds` or
+  `attention.spinFailedCi`. Left: totals per release, CI minutes, and other machines' logs.*
+- **US-33.** As the owner, the Inbox holds everything that needs me, and I answer and merge in place. *Decided (#451);
+  the owner queue part is built (US-17).*
+- **US-34.** As the owner, Activity shows the team's feed and the open questions. *Built (#451, #583): one stream across
+  agents, newest first, each entry one line with who, what, when and a link to its task, pull request or agent. With
+  the board as the record, its events for the project (claims, releases, blocks and moves, comments, questions and
+  answers, notes, closes, hand-offs, an agent starting or going down, and from the pull request feed a PR opened, pushed
+  to, CI passed or failed, merged or closed), beside what the snapshot already read (PRs opened and gone, their CI
+  passing or failing and their reviews between two reads, failed CI runs); a new entry is pushed over the WebSocket as
+  itself. Filters by agent, task, epic and kind. No GitHub call of its own. With tasks on GitHub issues, what the
+  snapshot knows, and it says the rest comes with the board. Left: answering a question in place, and "merged" told
+  apart from "closed" without the board's pull request feed.*
+- **US-35.** As the owner, an epic has a page of its own, as in the design's `Epic.dc.html`. *Proposal; no issue yet.*
+- **US-36.** As the owner, Factory settings has tabs: the settings (project changes staged into a pull request, this
+  machine's saved at once), Releases and updates (no publish there) and Maintenance. *Built (#456): Your team (add a
+  coding agent from the free legend names or a typed one; remove one after it is stopped and holds no task), every
+  project setting from the settings schema with its plain name, help and where its value comes from, staged and
+  proposed as one pull request the owner merges, this machine's settings saved at once (which agents run here, and only
+  whether a message board is set), the version and Update, and the clean-ups (`clean`, `ci clean`, `reset-run`), each
+  saying what it will and won't touch. Integrations is #441; Roll back and the release notes are not on the page yet.*
+  As the owner, I change the team in one place: a Team page lists every role with where it runs, its state and task,
+  and Start or Stop; I add an agent (a free name and a machine), remove or rename one (refused while it runs or holds a
+  task, with "Release its work first"), and set how many coding agents run at once on this machine, each asked first
+  and staged into the settings pull request. *Built (#581): adding, removing and renaming moved here from Factory
+  settings; a rename keeps the old name in `formerNames` and on its history; `maxCodingAgents` is this machine's.*
+- **US-37.** As the owner, an Integrations tab lists what the factory connects to and what each agent may use, and a
+  change to what governs an agent is proposed as a pull request I merge. *Proposal (#441).*
+- **US-38.** As the owner, a task, a pull request and an agent each have a page of their own, and search covers
+  everything. *Decided (#452, #453). A pull request's page is built (#453): its description, who opened it, its tasks,
+  checks, reviews, protected files and diff (a Markdown file read as a page), and Merge, Mark ready, Ask for changes,
+  Comment and Close, each asked first; the task and agent pages and search across everything are still to come.*
+- **US-39.** As the owner, the web UI works on a phone: a bottom tab bar and big buttons for approvals, and every page
+  fits at phone width. *Decided (#458).*
+- **US-68.** As the owner, I sign in to the web UI with a 6-digit code sent to my email (allowed addresses in this
+  machine's settings, mail through an HTTP mail API or SMTP set with `factory ui mail set`), not by copying the token;
+  the page never says which addresses are allowed, the session is a cookie I can list and revoke (`factory ui sessions`),
+  and the token keeps working for scripts and as the fallback. *Built (#542).* (Numbered after 4.12's range: US-14 to
+  US-39 are taken.)
+- **US-69.** As the owner, an agent's screenshots, test results, logs and short videos are attached to its task, pull
+  request (for its head commit), sign-off item or epic, kept on the hub and never in git, and I see them in the web UI:
+  a gallery with zoom, a test-results summary, logs with search, video, and any other file as a download; the dev
+  manager's screenshot rule is met by images for the head. *Built (#637): `factory attach` and the board tool
+  `board_attach`, size caps and retention in `attachments.*`; files are served as untrusted (nosniff, images and video
+  inline, everything else a download, HTML too until a separate preview address exists, #599).*
+
+No tmux (D16, #526) changes how an agent's channel shows its output: from its log file, not a tmux pane.
 
 ## 5. Out of scope
 
-- **A custom UI other than the terminal cockpit**: no web dashboard, no web console, no phone queue. (D1; #114, #295)
+- **A second UI.** The web UI (`factory ui`) is the one window (decision 0005); it replaced the terminal cockpit (#425)
+  and is planned to work on a phone (US-39). No other dashboard, console or phone app is built. (D1; #114, #295)
 - **New dependencies.** The factory is TypeScript on Bun, with Bun and Node built-ins only, and bash. An npm package
-  lives only inside a plugin, bundled at release, and only with the owner's yes. (D13, decision 0004, `CLAUDE.md`)
+  is used only at build time, bundled at release, and only with the owner's yes. (D13, `CLAUDE.md`)
 - **An agent changing the process.** Agents do not edit the gate, the guard, the agents' rules, agent definitions or
   `.claude/factory.json`, do not publish a release, and do not push to `main`. (D11)
 - **A model in the dev manager's idle loop.** (#97, #109)
@@ -465,8 +718,8 @@ guard, rereview record and reply, the `manager-claims` actions). (#295)
 
 ## 6. Later / open
 
-Nothing in this section is decided or scheduled. It is the owner's brainstorm of 25 Oct 2026, recorded as he gave it in
-the second comment on #150.
+Nothing in this section is decided or scheduled. Sections A, B and D are the owner's brainstorm of 25 Oct 2026, recorded
+as he gave it in the second comment on #150; section C also lists follow-ups named since, each with its source.
 
 ### A. Agents and the owner work together in a chat tool (Slack or Mattermost)
 
@@ -479,7 +732,8 @@ What was discussed:
   an issue is claimed it creates the channel once (named from the issue number and title), adds the owner, the dev manager
   and the PO, posts the fact sheet, then mirrors progress, questions, reviews and CI results and tags the right person.
   Chat to GitHub: only explicit things: a reply under a question becomes the `factory-answer` marker, a few commands
-  ("merge", "hold") become labels or comments. GitHub stays the record and the source the loop reads.
+  ("merge", "hold") become labels or comments. GitHub stays the record and the source the loop reads. (Written before
+  D10 made the message board the record for tasks and messages; a bridge would now read the board.)
 - **Agents never touch the chat tool.** Only the bridge holds the token. One app can post under per-role names and icons
   (believed to need Slack's `chat:write.customize`; not verified).
 - **A mention does not wake an agent.** The bridge turns a mention or handoff into the existing GitHub signal (label or
@@ -506,13 +760,22 @@ processes per test) still apply.
 
 ### C. Other things that are later or not agreed
 
-- **A VS Code extension on stable APIs**, as a second screen on the same core as the cockpit. (#295)
-- **An A2A adapter** for the message envelope, in the heartbeat daemon. GitHub stays the transport; the adapter is a later
+- **Agent runtime** (owner, 7 Nov 2026): Claude Code is the only supported agent; its hooks are the Claude adapter. The
+  real locks stay server-side (branch protection, the CI guard, the board), so another agent (Codex, Gemini) can be
+  added later without hooks. (The compiled `factory` binary is planned: section 4.6, decision 0008.)
+- **A VS Code extension on stable APIs**, as a second screen on the same core as the web UI. (#295)
+- **An A2A adapter** for the message envelope, in the heartbeat daemon, beside the GitHub and board transports; a later
   step that needs no format change. (wiki/agent-loops.md "Messages between agents"; `docs/messages.md`)
 - **The PO testing the running app**, scripted or Claude-driven browser: needs a spike. (#101)
 - **Ideas in the PR #39 draft that no issue or decision picked up.** They were proposals in that draft and are not
   scope: a `priority:high` label the picker honours (its story 9), a task board kept in step with the labels (55), the dev manager building a small task when no agent runs (51), a duplicate-task check
   before a claim (54), a notice when a reviewer is unavailable (53).
+- **Follow-ups of the message board (decision 0007, #472), not scheduled:**
+  - the first-launch screens' import (#457), and the open board ideas #483, #485 and #486;
+  - from the review of #510 (#511): run the board's MCP server from main's copy, not the worktree's, and check by hand,
+    in the fresh-install test, that `MB_URL`, `FACTORY_CONFIG_DIR` and `XDG_CONFIG_HOME` reach it under a real `claude`;
+  - counting what one copy has and the other misses, for a kind written both ways (US-45);
+  - the factory's ports made async, and a hosted Postgres, which is a change of address (0007 points 3 and 10).
 
 ### D. Open questions
 
@@ -543,8 +806,8 @@ PR #39 was a draft PRD, written 22 to 24 Oct, that nobody had reviewed (#114, #1
 |---|---|
 | Roles, what exists today | Section 3 and section 4, checked against `main` and updated. |
 | The numbered stories, marked Must/Should/Could | Rewritten as the stories above, marked by status, each naming its issue. Stories for work that is now built say *Built*. |
-| UI options (CLI, TUI, dashboard, mobile inbox) and a recommendation to start with a mobile inbox | **Dropped.** Superseded by D1 (then "no custom UI"; since #295, the terminal cockpit). |
-| Architecture options (a state store, a local daemon) | **Dropped as options.** D10: GitHub is the record (agents' messages may go over NATS, decision 0004). The per-machine heartbeat daemon exists for liveness (#108). |
+| UI options (CLI, TUI, dashboard, mobile inbox) and a recommendation to start with a mobile inbox | **Dropped.** Superseded by D1 (then "no custom UI"; since #295, the terminal cockpit; since decision 0005 and #425, the web UI). |
+| Architecture options (a state store, a local daemon) | **Dropped, then taken up again.** The message board (decision 0007) is the factory's own state store, on Postgres (D10). The per-machine heartbeat daemon exists for liveness (#108). |
 | 31 numbered pains with evidence from 21 to 24 Oct | Not carried over as a list. The ones that led to built features appear as the issues those features name. |
 | Roadmap of five phases | Dropped. The order is issue #114. |
 | Stories nobody picked up | Listed under "Later / open", section C, as proposals. |

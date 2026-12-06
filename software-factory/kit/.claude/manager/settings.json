@@ -37,6 +37,7 @@
       "Bash(factory status*)",
       "Bash(factory prd*)",
       "Bash(factory signoff*)",
+      "Bash(factory attach ls*)",
       "Bash(./factory precheck*)",
       "Bash(./factory watch*)",
       "Bash(./factory prs*)",
@@ -48,7 +49,33 @@
       "Bash(./factory prd*)",
       "Bash(./factory signoff*)",
       "Bash(factory manager-claims*)",
-      "Bash(./factory manager-claims*)"
+      "Bash(./factory manager-claims*)",
+      "Bash(factory board ask*)",
+      "Bash(./factory board ask*)",
+      "Bash(factory board mirror*)",
+      "Bash(./factory board mirror*)",
+      "Bash(factory board sweep*)",
+      "Bash(./factory board sweep*)",
+      "mcp__board__board_prime",
+      "mcp__board__board_ready",
+      "mcp__board__board_claim",
+      "mcp__board__board_heartbeat",
+      "mcp__board__board_release",
+      "mcp__board__board_close",
+      "mcp__board__board_show",
+      "mcp__board__board_post",
+      "mcp__board__board_thread",
+      "mcp__board__board_note",
+      "mcp__board__board_on_me",
+      "mcp__board__board_delegated",
+      "mcp__board__board_attach",
+      "mcp__board__board_move",
+      "mcp__board__board_create",
+      "mcp__board__board_assign",
+      "mcp__board__board_link",
+      "mcp__board__board_unlink",
+      "mcp__board__board_comment",
+      "mcp__board__board_signoff_add"
     ],
     "deny": [
       "Bash(git checkout *.claude*)",
@@ -151,10 +178,22 @@
       "Bash(./factory heartbeat run*)",
       "Bash(*factory_heartbeat*)",
       "Artifact",
-      "DesignSync"
+      "DesignSync",
+      "AskUserQuestion"
     ]
   },
   "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env -u BUN_OPTIONS bun --no-env-file --config=/dev/null \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/factory_stop.ts",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",

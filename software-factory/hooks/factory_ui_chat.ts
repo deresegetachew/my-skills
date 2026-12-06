@@ -5,12 +5,18 @@
 //                                                    ls --kind all --all --json`, through the Messaging port, cached by
 //                                                    the views' cache) and what the owner sent from this page
 //   POST /api/projects/:p/agents/:name/chat {text}   to a coding agent: `factory say <name> <text>` (200). To the dev
-//                                                    manager or the product owner: one turn of the cockpit's talk,
-//                                                    `factory cockpit --chat-send <role> <text> [<history>]` (202); its
+//                                                    manager or the product owner: one turn of a talk,
+//                                                    `factory talk <role> <text> [<history>]` (202); its
 //                                                    answer arrives over the WebSocket
+//   POST /api/projects/:p/agents/:name/chat {choose}  to a coding agent waiting at a question in its picker (#644): types
+//                                                    the option's number there, `factory say <name> --choose <n>` (200)
 //   GET  /api/projects/:p/owner-queue                each ask on the owner queue ("Dev manager: needs the owner"): its
-//                                                    text, its options (its list lines, as the cockpit has them), open or
-//                                                    answered, and the answer
+//                                                    text, its options (its list lines), open or
+//                                                    answered, and the answer. With the owner queue on the
+//                                                    message board (#513) it is read there (`factory board queue
+//                                                    --json`), else, or when the board can't be had, from GitHub.
+//                                                    On the board it also has every question an agent asked
+//                                                    the owner, as `m<id>`, with who asked and the task (#549)
 //   POST /api/projects/:p/owner-queue/:id/answer     {answer, confirm: true}: `factory owner answer <id> <answer>`
 //
 // The WebSocket gets {type: "chat", project, agent, items, pending} for each new item in a chat and {type: "owner-queue",
@@ -18,20 +24,21 @@
 // project's state folder, `ui-chat.jsonl` (mode 600): `factory say` logs that it was used, never the text.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ownerQueueOnBoard } from "./core/compose.ts";
 import { type Config, roleNames } from "./factory_config.ts";
 import { askText, forProduct, OWNER_QUEUE_TITLE, ownerAskIds, openOwnerAsks, trustedOf } from "./factory_prs.ts";
-import { type Agent, envFor, factoryScript, type Obj, type Problem, type Ran, roleOf, spawn, stateDirOf, type UiProject } from "./factory_ui_data.ts";
+import { type Agent, envFor, factoryScript, hooksOf, type Obj, type Problem, type Ran, roleOf, spawn, stateDirOf, type UiProject } from "./factory_ui_data.ts";
 
 const TEXT_MAX = 2000; // what `factory say` takes in one message
 const ITEMS_MAX = 200; // what a chat shows
 const LOG_MAX = 2000; // the lines of ui-chat.jsonl read back
-const TURNS = 10; // the talk's turns that go with the next one (the cockpit's own cut)
+const TURNS = 10; // the talk's turns that go with the next one (`factory talk` keeps as many)
 const SAY_MS = 60_000;
-const TALK_MS = 20 * 60_000; // the cockpit's pane waits 20 minutes; the session itself stops before
+const TALK_MS = 20 * 60_000; // a talk's answer is waited for 20 minutes; the session itself stops before
 const READ_MS = 30_000;
 const QUEUE_SECONDS = 45; // views.cacheSeconds' default: how long a read of the owner queue is used again
 const TALKS = ["dev-manager", "product-owner"];
-// an ask's options are its list lines: `- `, `* `, `1. `, `1) `, `A) `, `a. ` (as cockpit/views/ask.tsx reads them)
+// an ask's options are its list lines: `- `, `* `, `1. `, `1) `, `A) `, `a. `
 const OPTION = /^\s*(?:[-*]|\d{1,2}[.)]|[A-Za-z][.)])\s+(.+?)\s*$/;
 const OWNER_ANSWER = /<!--\s*factory-owner-answer\s+id=([\w.-]+)\s*-->/g;
 
@@ -59,6 +66,10 @@ export interface Ask {
   url: string | null;
   created: string | null;
   answer: string | null;
+  /** Who asked (a GitHub login, or the agent on the board). */
+  from: string | null;
+  /** The task an agent's question is about (#101, b17), when it has one (#549). */
+  task: string | null;
 }
 
 export interface Queue {
@@ -66,6 +77,8 @@ export interface Queue {
   url: string | null;
   asks: Ask[];
   problem: Problem | null;
+  /** Where it was read: the message board (the record), or the owner-queue issue on GitHub. */
+  source: "board" | "github";
 }
 
 export interface Reply {
@@ -227,7 +240,7 @@ async function ghAll(p: UiProject, path: string): Promise<Obj[] | Problem> {
     if (r.code !== 0 || !Array.isArray(chunk)) {
       const why = (r.stderr.trim().split("\n").at(-1) || `exit ${r.code}`).slice(0, 200);
       return { code: "ui_owner_queue_unreadable", message: `The owner queue of ${p.name} can't be read from GitHub (${why}).`,
-        fix: "Run `gh auth status` (and `gh auth login` if it says so); `factory cockpit --needs` reads the same queue." };
+        fix: "Run `gh auth status` (and `gh auth login` if it says so); `factory prs` reads the same queue." };
     }
     out.push(...chunk.map(obj));
     if (chunk.length < 100) break;
@@ -235,18 +248,56 @@ async function ghAll(p: UiProject, path: string): Promise<Obj[] | Problem> {
   return out;
 }
 
-/** The owner queue of project `p`: every ask on its open "Dev manager: needs the owner" issue, open or answered. */
+/** The owner queue of project `p` on the message board (`factory board queue --json` in its folder), or null when it
+ * isn't there or the board can't be had: GitHub is read then. */
+async function boardQueue(p: UiProject): Promise<{ issue: number | null; url: string | null; comments: Obj[] } | null> {
+  if (!p.config || !ownerQueueOnBoard(p.config)) return null;
+  const r = await spawn([process.execPath, "--no-env-file", "--config=/dev/null", join(hooksOf(p), "factory_board.ts"), "queue", "--json"],
+    p.path, ownerEnv(p), READ_MS);
+  if (r.code !== 0) return null;
+  try {
+    const q = obj(JSON.parse(r.stdout) as unknown);
+    return Array.isArray(q.comments) ? { issue: typeof q.issue === "number" ? q.issue : null, url: str(q.url) || null, comments: q.comments.map(obj) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The owner queue of project `p`: every ask on its open "Dev manager: needs the owner" issue, open or answered; on the
+ * message board when the owner queue is there (#513; its `owner` actor is the owner). */
 export async function readQueue(p: UiProject): Promise<Queue> {
+  const trusted = trustedOf((p.config ?? {}) as Config);
+  const board = await boardQueue(p);
+  if (board) return { ...asksOf(board.issue, board.url, board.comments, new Set([...trusted, "owner"])), source: "board" };
+  const gh = (q: Omit<Queue, "source">): Queue => ({ ...q, source: "github" });
   const issues = await ghAll(p, "repos/{owner}/{repo}/issues?state=open");
-  if (!Array.isArray(issues)) return { issue: null, url: null, asks: [], problem: issues };
+  if (!Array.isArray(issues)) return gh({ issue: null, url: null, asks: [], problem: issues });
   const queue = issues.find((i) => str(i.title).startsWith(OWNER_QUEUE_TITLE) && !i.pull_request);
-  if (!queue) return { issue: null, url: null, asks: [], problem: null };
+  if (!queue) return gh({ issue: null, url: null, asks: [], problem: null });
   const n = Number(queue.number);
   const comments = await ghAll(p, `repos/{owner}/{repo}/issues/${n}/comments`);
-  if (!Array.isArray(comments)) return { issue: n, url: str(queue.html_url) || null, asks: [], problem: comments };
-  const open = new Set(openOwnerAsks(comments, trustedOf((p.config ?? {}) as Config)).map(([id]) => id));
+  if (!Array.isArray(comments)) return gh({ issue: n, url: str(queue.html_url) || null, asks: [], problem: comments });
+  return gh(asksOf(n, str(queue.html_url) || null, comments, trusted));
+}
+
+/** The asks in an owner queue's comments, each with its state, who asked, the task it is about (an agent's question on
+ * the board, #549) and the owner's answer. A question is answered only by an answer from the board's `owner`: another
+ * actor's reply, marked or not, leaves it open. */
+function asksOf(n: number | null, url: string | null, comments: Obj[], trusted: Set<string>): Omit<Queue, "source"> {
+  const open = new Set(openOwnerAsks(comments, trusted).map(([id]) => id));
+  const questions = new Set(comments.filter((c) => c.kind === "question").flatMap((c) => ownerAskIds(str(c.body))));
   const answers = new Map<string, string>();
-  for (const c of comments) for (const m of str(c.body).matchAll(OWNER_ANSWER)) answers.set(m[1] as string, askText(str(c.body)));
+  for (const c of comments) {
+    for (const m of str(c.body).matchAll(OWNER_ANSWER)) {
+      const id = m[1] as string;
+      if (questions.has(id) && str(obj(c.user).login) !== "owner") continue;
+      answers.set(id, askText(str(c.body)));
+    }
+  }
+  for (const id of questions) {
+    if (answers.has(id)) open.delete(id);
+    else open.add(id);
+  }
   const asks: Ask[] = [];
   const seen = new Set<string>();
   for (const c of comments) {
@@ -254,11 +305,12 @@ export async function readQueue(p: UiProject): Promise<Queue> {
       if (seen.has(id)) continue;
       seen.add(id);
       const text = askText(str(c.body));
-      asks.push({ id, issue: n, text, options: optionsOf(text), state: open.has(id) ? "open" : "answered", forProduct: forProduct(c),
-        url: str(c.html_url) || null, created: str(c.created_at) || null, answer: answers.get(id) ?? null });
+      asks.push({ id, issue: n ?? 0, text, options: optionsOf(text), state: open.has(id) ? "open" : "answered", forProduct: forProduct(c),
+        url: str(c.html_url) || null, created: str(c.created_at) || null, answer: answers.get(id) ?? null,
+        from: str(obj(c.user).login) || null, task: str(c.task) || null });
     }
   }
-  return { issue: n, url: str(queue.html_url) || null, asks, problem: null };
+  return { issue: n, url, asks, problem: null };
 }
 
 // --- the hub -----------------------------------------------------------------------------------------------------------
@@ -323,6 +375,16 @@ export class ChatHub {
     return queue;
   }
 
+  /** The project's owner queue as the Inbox reads it (kept for its cache time), for Home's "Needs you" (#451). */
+  ownerQueue(p: UiProject): Promise<Queue> {
+    return this.queue(p);
+  }
+
+  /** The owner queue as last read, without reading it (#579: Needs attention costs no read of its own); null when not read. */
+  keptQueue(p: UiProject): Queue | null {
+    return this.queues.get(p.id)?.queue ?? null;
+  }
+
   /** One turn of the poll loop for project `p` (only while a page is open). */
   async tick(p: UiProject): Promise<void> {
     if (p.problem) return;
@@ -360,6 +422,7 @@ export class ChatHub {
   }
 
   private async send(p: UiProject, agent: string, role: string, given: Obj): Promise<Reply> {
+    if (given.choose !== undefined) return this.choose(p, agent, role, given.choose);
     const raw = typeof given.text === "string" ? given.text.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, " ").trim() : "";
     if (!raw || raw.length > TEXT_MAX) {
       return problem(400, "chat_text_needed", `A message is some text, up to ${TEXT_MAX} characters.`, 'Send {"text": "..."}: type it in the box and press Enter.');
@@ -375,7 +438,24 @@ export class ChatHub {
     return { status: 200, body: { ...r.body, item: said } };
   }
 
-  /** One turn of the cockpit's talk with the dev manager or the product owner: the owner's line now, the answer when the
+  /** An answer to a question an agent asks in its picker (#644): the option's number typed into its session. */
+  private async choose(p: UiProject, agent: string, role: string, key: unknown): Promise<Reply> {
+    if (typeof key !== "string" || !/^\d{1,2}$/.test(key)) {
+      return problem(400, "chat_choice_needed", "An answer to a question is the number of one of its options.", 'Send {"choose": "1"}: pick one of the buttons.');
+    }
+    if (TALKS.includes(role)) {
+      return problem(400, "chat_no_picker", `${agent} answers in a talk, not in a session you can type into.`, "Write your answer as a message instead.");
+    }
+    const command = `factory say ${agent} --choose ${key}`;
+    const r = outcome(p, command, await factory(p, ["say", agent, "--choose", key], SAY_MS));
+    if (r.status !== 200) return r;
+    const said = item("owner", agent, "owner", `(chose ${key})`);
+    keep(p, agent, said);
+    this.push(p, agent, [said]);
+    return { status: 200, body: { ...r.body, item: said } };
+  }
+
+  /** One turn of a talk (`factory talk`) with the dev manager or the product owner: the owner's line now, the answer when the
    * session ends (over the WebSocket). One turn at a time per role. */
   private talk(p: UiProject, agent: string, role: string, text: string): Reply {
     const key = `${p.id}/${agent}`;
@@ -388,7 +468,7 @@ export class ChatHub {
     keep(p, agent, asked);
     this.pending.add(key);
     this.push(p, agent, [asked]);
-    const args = ["cockpit", "--chat-send", role, text, ...(history.length ? [JSON.stringify(history)] : [])];
+    const args = ["talk", role, text, ...(history.length ? [JSON.stringify(history)] : [])];
     void factory(p, args, TALK_MS).then((r) => {
       let answer = "";
       try {
@@ -400,12 +480,12 @@ export class ChatHub {
       const got = r.code === 0 && answer ? item(agent, "owner", "reply", answer)
         : item(agent, "owner", "error", own?.message ?? `The talk with ${agent} failed (exit ${r.code}); nothing was posted.`, {
           error: own ?? { code: "chat_failed", message: `The talk with ${agent} failed (exit ${r.code}).`,
-            fix: `Run \`factory cockpit --chat ${role}\` in ${p.path} to see the whole error.` } });
+            fix: `Run \`factory talk ${role} <text>\` in ${p.path} to see the whole error.` } });
       keep(p, agent, got);
       this.pending.delete(key);
       this.push(p, agent, [got]);
     });
-    return { status: 202, body: { ok: true, pending: true, command: `factory cockpit --chat-send ${role} …`, item: asked } };
+    return { status: 202, body: { ok: true, pending: true, command: `factory talk ${role} …`, item: asked } };
   }
 
   private async answer(p: UiProject, id: string, given: Obj): Promise<Reply> {

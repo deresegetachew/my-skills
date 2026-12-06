@@ -1,7 +1,10 @@
 # 0004: Plugins for the factory, with messaging over NATS as the first one
 
-Date: 5 Nov 2026. Status: **accepted** (the owner approved it on #293; proposed in #373, merged in #399). Its build tasks are filed
-as issues, starting with #403.
+Date: 5 Nov 2026. Status: **Superseded by 0007 (6 Nov 2026): NATS was removed** (#504). The message board carries
+wake-ups, claims and the pull request feed (#500), `messaging.transport` takes `github` or `board`, and the NATS plugin,
+`factory nats`, the plugin mechanism (point 5) and machine join's NATS keys and leaf users are gone (machines join with
+board logins). This record is kept as history. It was accepted by the owner on #293 (proposed in #373, merged in #399);
+its build tasks were filed as issues, starting with #403.
 **Builds on decision 0003** (#374, approved and merged in PR #375): NATS is the second adapter of 0003's `Messaging`
 port, shipped as a plugin. Where the two differ, 0003 wins. The owner started this on 4 Nov and made it the top
 priority on 5 Nov.
@@ -131,7 +134,7 @@ Decision 0003 says that an adapter with npm dependencies is a plugin. This point
 - **The Ink cockpit becomes a plugin under the same mechanism.** That means one build step, one import rule and one
   "missing" error, instead of a special case. It is on by default because the cockpit is D1, and without it
   `factory cockpit` says what is missing and the plain text commands still work. Decision 0002's rule 4 (only the cockpit
-  may import Ink and React) becomes this rule.
+  may import Ink and React) becomes this rule. *(Dropped: the cockpit was retired in #425; decision 0005.)*
 
 ### 6. Subjects and message shape
 
@@ -189,6 +192,24 @@ A message is JSON with the fields of the `factory-msg` envelope v1 (`docs/messag
 - One more service on a machine (the NATS container), and a Tailscale port opened to it.
 - An agent that can't reach NATS still works, more slowly and with more calls.
 
+## Amended 6 Nov 2026: NATS is not the record
+
+The owner's decision. GitHub's 5,000 calls an hour still ran out after wake-ups and claims moved, because every moved
+kind was also written to GitHub: overnight the dev manager posted "released" review-claim comments about 50 times on
+each of two PRs that were waiting for the owner. The rule now:
+
+- **Coordination with no history worth keeping may be on NATS only:** wake-ups, and claims with their releases. A task
+  claim keeps its labels (`factory:in-progress`, `agent:<name>`) and writes no comment.
+- **Anything a person reads later or the PR gate checks stays written on GitHub;** NATS only announces it, so nobody
+  polls: questions, answers, hand-offs, verdicts, must-fixes, approvals, the dev manager's notes, and the labels the
+  board, `factory next` and the PR gate read. This replaces point 2's "moves to NATS" for questions, answers and
+  hand-offs, and the summary comment is no longer needed.
+- **The setting:** `messaging.githubCopy` lists the moved kinds still also written to GitHub. Unset, it is the same as
+  `messaging.kinds` (point 8's double send, unchanged); the owner trims it. Only `claim` and `wake` can leave it.
+- **#413 now signals instead of moving:** a question, an answer or a hand-off is posted on GitHub as before, and a
+  wake-up over NATS tells its addressee (the dev manager, the product owner or the agent) at once.
+- **The stream has limits:** 30 days and at most 1 GiB, the oldest dropped first, applied to a running hub's stream too.
+
 ## Build tasks (a draft; filed once this decision is accepted)
 
 The order is set by the numbers `factory usage --github` gives after #371's cuts. The list below assumes wake-ups and
@@ -204,7 +225,7 @@ messaging port with its GitHub and in-memory adapters is step 3 of 0003's migrat
    `check_skills.ts` rule, the loader with its errors and the GitHub fallback, and the doctor's check. Tested with a tiny
    test plugin.
 4. **The cockpit as a plugin:** its Ink UI moves under the mechanism (with decision 0002's build task, if that isn't
-   done yet).
+   done yet). *(Dropped: the cockpit was retired in #425; decision 0005.)*
 5. **`factory nats up|down|status`:** the compose file, hub and leaf config, JetStream, the Tailscale address, the
    network guard's allow rule, and the doctor's "server answers" check.
 6. **Credentials:** `factory nats user add`, the role permissions, the seed files and their modes, and the doctor's

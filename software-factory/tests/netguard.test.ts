@@ -175,6 +175,36 @@ test("the machine steps plan as shell text with the uid variable, the user and t
   }
 });
 
+test("the machine's packages still include tmux: autostart starts the agents in tmux sessions, though the cockpit is retired (#425)", () => {
+  const base = tmp();
+  const bin = `${base}/bin`;
+  const root = `${base}/root`;
+  write(`${root}/etc/os-release`, 'ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu 24.04"\n');
+  write(`${root}/etc/resolv.conf`, "nameserver 127.0.0.53\n");
+  writeExe(`${bin}/id`, '#!/bin/bash\nexit 1\n');
+  writeExe(`${bin}/dpkg-query`, "#!/bin/bash\nexit 1\n");
+  writeExe(`${bin}/ss`, "#!/bin/bash\n");
+  writeExe(`${bin}/resolvectl`, "#!/bin/bash\n");
+  const saved = { ...process.env };
+  const savedRoot = M.ROOT;
+  process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+  delete process.env.SUDO_USER;
+  M.setRoot(root);
+  try {
+    const steps = M.steps({ user: "sbxuser", egress: "internet", allow_hosts: [], block_loopback_ports: [],
+      block_inbound_ports: [], harden_ssh: false, keep_awake: false });
+    const ctx = new Context("sbxuser", false);
+    const install = (steps.find((s) => s.id === "packages")?.actions ?? []).map((a) => shellOf(a, ctx)).join("\n");
+    expect(install).toContain("apt-get install -y -q uidmap slirp4netns");
+    expect(install).toContain(" git ");
+    expect(install).toMatch(/\btmux\b/);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    M.setRoot(savedRoot);
+  }
+});
+
 test("a Bun only in someone's home folder does not count as installed for the factory user (#252)", () => {
   const savedRoot = M.ROOT;
   const savedPath = process.env.PATH;
@@ -196,4 +226,18 @@ test("a Bun only in someone's home folder does not count as installed for the fa
     process.env.PATH = savedPath;
     M.setRoot(savedRoot);
   }
+});
+
+test("replies to connections that came in go out first, and agents still cannot start one to the home network", () => {
+  for (const egress of ["internet", "none"]) {
+    const text = G.renderRules(1001, ["192.168.2.1"], ["192.168.2.10:5432"], [], [], egress);
+    const lines = text.split("\n").map((l) => l.trim());
+    const chain = lines.indexOf("chain output {");
+    expect(lines[chain + 1]).toContain("policy accept;");
+    expect(lines[chain + 2]).toBe("ct state established,related accept");
+    expect(text.indexOf("ct state established,related accept")).toBeLessThan(text.indexOf('log prefix "FACTORY-BLOCK " drop'));
+    expect(text).toContain("meta skuid 1001"); // the drops are still there
+  }
+  expect(G.renderRules(1001)).toContain("100.64.0.0/10");
+  expect(G.renderRules(1001).split("ct state established,related accept").length).toBe(2); // the output chain only
 });

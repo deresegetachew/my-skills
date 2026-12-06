@@ -9,7 +9,8 @@
 //
 // The stages: 1 vision (the PRD has stories with unique numbers), 2 design (the design folder has references), 3 plan (task
 // issues that name the stories, each with its "Done when"), 4 hand over (the three are approved and a task is ready for a
-// coding agent). Nothing is stored apart from the owner-queue comments: an approval is the owner's reply under the ask
+// coding agent). Nothing is stored apart from the owner-queue comments (on the message board when the owner queue is there,
+// #513, else the issue's): an approval is the owner's reply under the ask
 // `stage-<name>`, either `<!-- factory-owner-answer id=stage-<name> -->` or a first word of yes, approved, ok or go ahead.
 // Any other reply is a question or a no: the stage stays open and the product owner reads it. Read-only except `--ask`.
 // Errors are `{code, message, fix}` on stderr.
@@ -18,7 +19,8 @@ import { join } from "node:path";
 import { type Config, load, taskLabels } from "./factory_config.ts";
 import { comment, type Comment, ghAll, type Issue, names } from "./factory_issues.ts";
 import { refuse } from "./factory_machine.ts";
-import { ownerQueue } from "./factory_orchestrator.ts";
+import { ownerQueueOnBoard } from "./core/compose.ts";
+import { askOnBoard, ownerQueue, queueOnBoard } from "./factory_orchestrator.ts";
 import { parseStories, storyRefs } from "./factory_prd.ts";
 import { CHAT_SUMMARY, trustedOf } from "./factory_prs.ts";
 import { pyDumps, runMain } from "./factory_lib.ts";
@@ -77,7 +79,7 @@ export function approvals(comments: Comment[], trusted: Set<string> = new Set())
       state[last] = "asked";
       continue;
     }
-    if (CHAT_SUMMARY.test(body)) continue; // a cockpit talk's summary answers nothing (#395)
+    if (CHAT_SUMMARY.test(body)) continue; // a talk's summary (`factory talk`) answers nothing (#395)
     if (trusted.size && !trusted.has(c.user?.login ?? "")) continue;
     const m = ANSWER.exec(body);
     if (m && (m[1] as string) in state) state[m[1] as string] = "approved";
@@ -129,11 +131,14 @@ export interface Row {
 }
 
 export function status(cfg: Config, comments: Comment[] | null = null, issues: Issue[] | null = null): Row[] {
-  const queue = ownerQueue(cfg, false);
-  const cs = comments ?? (queue ? ghAll<Comment>(`repos/{owner}/{repo}/issues/${queue}/comments`) : []);
+  // With the owner queue on the message board (#513) the asks and the owner's answers are read there (its `owner` actor is
+  // the owner); a board that can't be had falls back to the issue's comments, as before.
+  const board = comments === null && ownerQueueOnBoard(cfg) ? queueOnBoard() : null;
+  const queue = board?.issue ?? ownerQueue(cfg, false);
+  const cs = comments ?? board?.comments ?? (queue ? ghAll<Comment>(`repos/{owner}/{repo}/issues/${queue}/comments`) : []);
   const all = issues ?? ghAll<Issue>("repos/{owner}/{repo}/issues?state=all");
   const ev = evidence(cfg, all);
-  const approved = approvals(cs, trustedOf(cfg));
+  const approved = approvals(cs, board ? new Set([...trustedOf(cfg), "owner"]) : trustedOf(cfg));
   const rows: Row[] = [];
   for (const name of GATES) {
     const [done, line] = ev[name] as [boolean, string];
@@ -182,8 +187,15 @@ export function ask(cfg: Config, stage: string, rows: Row[]): void {
     return;
   }
   const queue = ownerQueue(cfg, true) as number;
-  comment(queue, `<!-- factory-owner-ask id=stage-${stage} -->\nPlease approve the ${stage}: ${row.line}.\n\n` +
-    "Reply `yes` to approve it, or say what to change; the product owner reads the reply.");
+  const body = `<!-- factory-owner-ask id=stage-${stage} -->\nPlease approve the ${stage}: ${row.line}.\n\n` +
+    "Reply `yes` to approve it, or say what to change; the product owner reads the reply.";
+  const onBoard = ownerQueueOnBoard(cfg) ? askOnBoard(`stage-${stage}`, body) : "unavailable";
+  if (onBoard === "board") {
+    console.log(`stage-${stage}: asked on the message board, mirrored to the owner queue (#${queue}).`);
+    return;
+  }
+  if (onBoard === "failed") refuse("ask-failed", `stage-${stage} couldn't be asked on the message board.`, `Run \`factory board ask stage-${stage} ...\` to see why, then ask again.`);
+  comment(queue, body);
   console.log(`stage-${stage}: asked in the owner queue (#${queue}).`);
 }
 

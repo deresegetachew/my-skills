@@ -26,10 +26,11 @@ factory update          # newest release: download, check, install, refresh this
 | See where I am | `factory version`: installed release, the one `origin/main` pins, the newest, and what changed since |
 | See what exists | `factory releases` (`--all` for the old ones): tag, date, one-line note, and where you are |
 | Update to the newest | `factory update`: the newest full release. A pre-release is used only when you name it |
-| Install from a file (no network) | `factory update --archive software-factory-1.4.0.tar.gz --sums SHA256SUMS` (`--sums` defaults to the SHA256SUMS beside the archive; the version is read from the file name). The same checksum, manifest and path checks run. It only writes the archive's files: nothing from the archive is run, so runner services are not refreshed (run `factory ci install` yourself) and the runner files are not checked |
+| Install from a file (no network) | `factory update --archive software-factory-1.4.0.tar.gz --sums SHA256SUMS` (`--sums` defaults to the SHA256SUMS beside the archive; the version is read from the file name). The same checksum, manifest and path checks run. It writes the archive's files; runner services are not refreshed (run `factory ci install` yourself) and the runner files are not checked. With `--sums` named, the message board's pending migrations are applied on the hub, as online (#570). The archive is kept in the download cache, as a download is (never over another archive cached for that release), so another project here, a rollback or the web UI's Add project can install it again offline (#537) |
+| A first install from a release you downloaded and checked | Run the unpacked release's client with that archive: `bun --no-env-file --config=/dev/null <unpacked folder>/hooks/factory_release.ts update --archive <folder>/software-factory-<version>.tar.gz --sums <folder>/SHA256SUMS`. Run with `update <version>` instead, it downloads the published release; when that download's `MANIFEST.json` differs from the unpacked one (another version, commit or files), the output says `warning: ... not the release you unpacked`, names both commits and gives the `--archive` command (#541) |
 | Use a specific release | `factory update v1.4.0` (the `v` is optional; it can be older, too; a pre-release such as `v0.1.0-alpha.1` is taken this way) |
 | Go back | `factory rollback`: the release installed before, from this machine's download cache, no network needed |
-| Catch up after a pull | `factory update` again: the files came with the pull, so it only refreshes this machine's runner services and verifies |
+| Catch up after a pull | `factory update` again: the files came with the pull, so it only refreshes this machine's runner services (and, on the hub, applies the board's pending migrations) and verifies |
 
 **`factory update` and `factory rollback` refuse inside the factory's own repository** (my-skills, found by
 `software-factory/VERSION` and `tools/build_release.ts` at the root) with `[factory_repo]`, before anything else and
@@ -53,7 +54,15 @@ other project is unaffected.
 5. Refreshes this machine: if CI runner services are installed here and older than the files (`factory ci stale`), it
    runs `factory ci install`, which also rebuilds the runner image. If the heartbeat daemon is installed here it is
    restarted too (`factory heartbeat restart`), because it is one long process that would otherwise keep running the
-   old code.
+   old code. Then the message board's schema (#570), with the release's own `factory board migrate --if-hub`: on the
+   machine that runs the board (the hub: `factory board up` ran here) the migrations the release brings are applied,
+   each in one transaction under the board's migrate lock, so two machines never apply one twice. A release's
+   migration can change what the board's rules mean (`004_waits_for.sql` turned `waits_for` the right way round), so
+   until it is applied the board keeps the old meaning. On a machine that joined it changes nothing and prints a
+   warning with the fix (`factory board migrate` on the hub); `factory board status`, `factory doctor` and the web
+   UI's Board page say the same until it is done. A hub whose board is stopped is told that `factory board up` applies
+   them when it starts it. From a local archive the same step runs when `--sums` names the checksum file the archive
+   was checked against; without `--sums` nothing of the archive is run: run `factory board migrate` yourself on the hub.
 6. Verifies: every file matches the pin; every hook named in the agents' settings exists; the TypeScript and shell scripts parse;
    and the installed runner files are readable by the runner container's user, not writable by others, and match the
    checkout (`factory ci check`, which, when Docker and the runner image are on the machine, also starts the installed
@@ -70,6 +79,20 @@ manifest has no such rules, does the client use its own. A rollback follows the 
 An update on the release the project is already on also checks that every factory file the release ships is there and
 in the pin, and repairs one that is not (it needs the archive: from the download cache, or downloaded; with no network
 it says what it could not check and changes nothing).
+
+**A release finishes its own install (#520).** A client from before #278 (the Python factory, `v0.1.0-alpha.3`)
+installs a newer release by its own rules, leaves out what it does not know (the message board, the agents' rules) and
+still says "verified". Each release therefore carries the list of every factory file it installs, with its hash
+(`.claude/hooks/factory_release_files.json`, built by the release builder; every client installs `hooks/`). With it the
+new factory tells offline that its install is incomplete: `factory` warns on its first start after the pin changes
+(`[incomplete_install]`, with the files and the fix) and goes on with the command, and `factory doctor` and
+`factory version` name it. The fix is one more `factory update` (or `factory update --archive <file> --sums <file>`
+without the network): it adds what is missing, replaces a copy an older client wrote, rewrites the CI steps that call
+removed hooks, records it all in the pin and verifies against the release's list. It may run on the uncommitted change
+the old client left, because it writes only what is missing or an older copy; a factory file with your own uncommitted
+change still refuses it (`dirty_tree`). Run twice, the second says "already on". When the release cannot be fetched it
+refuses with `incomplete_install` and changes nothing. An old client's own `factory update` cannot be made to run the
+new client afterwards (its code is what runs), which is why the check is in the new `factory`.
 
 A project whose update from `v0.2.0-alpha.1` to `v0.2.0` left out `.claude/factory/settings.json` (the older client did
 not know the file, so the factory refuses to start an agent with `no_agent_settings`): `v0.2.0`'s client does not notice
@@ -128,17 +151,9 @@ request fails until it changes: run `factory update` once more with the new clie
 the workflow in the same pull request. `factory doctor` names any workflow step that calls a hook that is not there; a hook named only in a YAML comment is
 not a step, and neither doctor nor the rewrite looks at comments.
 
-**Plugins (decision 0004, #405).** An adapter that needs npm packages is a plugin: a folder
-`software-factory/plugins/<name>/` with its own `package.json` (pinned), an `index.ts` and its own `tests/` (run by
-`bun tools/run_tests.ts`). `tools/build_release.ts` bundles each one with `bun build` into one file,
-`.claude/hooks/plugins/<name>.js` in a project, so a project installs nothing; the sources are not in the archive. A
-plugin has no version of its own: the bundle's first line records the factory version it was built for, and a bundle
-from another version is refused with `plugin-version` (fix: `factory update`). The setting that needs a plugin turns it
-on (`messaging.transport: "nats"` needs `nats`). A plugin that isn't there stops with `plugin-missing`, one that fails
-with `plugin-load`; a port that may fall back (messaging, to GitHub) says so once on stderr and goes on. `factory doctor`
-checks each installed bundle and each plugin a setting needs, and fails until it loads. In my-skills, with no bundle,
-the source is loaded (run `bun install --frozen-lockfile` in the plugin's folder). `bun tools/check_skills.ts` refuses
-an import of a plugin's packages from outside its folder.
+**No plugins.** A release has no `hooks/plugins/` folder: the plugin mechanism (decision 0004, #405) existed only to ship
+the NATS client, and went with NATS (#504). The only npm packages are build-time ones, bundled into one file (decision
+0002, 0005).
 
 **Cutting a release** (the owner): bump `software-factory/VERSION` in a merged PR, tag that commit `vX.Y.Z` on main and
 push the tag. `.github/workflows/release.yml` checks the tag, runs the tests, builds the archive with

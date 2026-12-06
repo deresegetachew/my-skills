@@ -5,7 +5,11 @@
 // `ok`, `fix` (the factory won't work until it's fixed, with the fix) or `note` (worth a look). Exit 1 when any `fix`.
 // Checks that don't apply to the project (Node without a package.json, sops without a .sops.yaml) are left out.
 //
-//   bun --no-env-file --config=/dev/null .claude/hooks/factory_doctor.ts [--sandbox]
+//   bun --no-env-file --config=/dev/null .claude/hooks/factory_doctor.ts [--sandbox] [--json]
+//
+// `--json` (#455, the web UI's Health page) prints the same checks as one JSON object instead of the lines:
+// {ok, fixes, checks: [{group, level, what, how}]}, `level` ok, fix or note, `group` the part checked: machine (this
+// machine's tools and services), project, board (the message board), github, ci (CI and its runners). Same exit code.
 //
 // `--sandbox` adds the checks of a sandboxed factory machine (factory_sandbox.ts): run it as the dedicated user that
 // `factory bootstrap` made. It runs a few network probes and one container, so it takes longer.
@@ -14,22 +18,24 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as fa from "./factory_artifacts.ts";
 import * as autostart from "./factory_autostart.ts";
+import { boardInfo, messagingSettings } from "./core/compose.ts";
+import { CoreError } from "./core/domain/error.ts";
 import { missingOriginMain } from "./factory_claims.ts";
-import { uiPackagesProblem } from "./factory_cockpit.ts";
+import { claudeMissing, findClaude } from "./factory_claude.ts";
 import { type Config, load, roleNames, rolesDir, taskSource } from "./factory_config.ts";
 import * as doctorCi from "./factory_doctor_ci.ts";
 import * as heartbeat from "./factory_heartbeat_service.ts";
 import { Exit, FactoryError, fnmatch, run as runProc, runMain, splitLines, which } from "./factory_lib.ts";
 import { machineNames } from "./factory_machine.ts";
 import { ModelsError, resolvedDefault, table, validate } from "./factory_models.ts";
-import { doctor as nats } from "./factory_nats.ts";
-import { factoryVersion, loadPlugin, neededPlugins, pluginPath } from "./factory_plugins.ts";
 import * as fr from "./factory_release.ts";
 import * as roleDefs from "./factory_roles.ts";
 import { run as sandbox } from "./factory_sandbox.ts";
 import { allowRules } from "./factory_stack.ts";
 import * as factoryTrust from "./factory_trust.ts";
 import { explain, probe, settings as turboSettings, TurboSettingError, turboJsonSigns } from "./factory_turbo.ts";
+import { settings as signInSettings } from "./factory_ui_auth.ts";
+import { doctorLine as mailLine } from "./factory_ui_mail.ts";
 import * as wf from "./factory_workflow.ts";
 
 const LINUX = process.platform === "linux";
@@ -39,23 +45,48 @@ export interface Reporter {
   ok(what: string): void;
   fix(what: string, how: string): void;
   note(what: string, how: string): void;
+  /** The part the next checks are about (--json's `group`); the text doesn't show it. */
+  section?(group: Group): void;
 }
 
-/** The doctor's report: one line per check. */
+/** The parts the checks are grouped in (--json, #455). */
+export type Group = "machine" | "project" | "board" | "github" | "ci";
+
+export interface CheckLine {
+  group: Group;
+  level: "ok" | "fix" | "note";
+  what: string;
+  how: string;
+}
+
+/** The doctor's report: one line per check, or with `json` kept to print as one object at the end. */
 export class Report implements Reporter {
   fixes = 0;
+  readonly checks: CheckLine[] = [];
+  private group: Group = "machine";
+
+  constructor(private readonly json = false) {}
+
+  section(group: Group): void {
+    this.group = group;
+  }
+
+  private line(level: CheckLine["level"], what: string, how: string, text: string): void {
+    if (this.json) this.checks.push({ group: this.group, level, what, how });
+    else console.log(text);
+  }
 
   ok(what: string): void {
-    console.log(`ok    ${what}`);
+    this.line("ok", what, "", `ok    ${what}`);
   }
 
   fix(what: string, how: string): void {
     this.fixes += 1;
-    console.log(`fix   ${what}: ${how}`);
+    this.line("fix", what, how, `fix   ${what}: ${how}`);
   }
 
   note(what: string, how: string): void {
-    console.log(`note  ${what}: ${how}`);
+    this.line("note", what, how, `note  ${what}: ${how}`);
   }
 }
 
@@ -112,14 +143,19 @@ export function tools(r: Reporter): void {
     if (rc !== 0) r.fix("bun_missing", `\`bun --version\` fails, and every factory command and hook runs with Bun. Fix: ${BUN_FIX}`);
     else r.ok(`bun ${firstLine(out) || "(version unknown)"}`);
   }
-  if (!which("claude")) {
-    r.fix("Claude Code", "install it (`npm install -g @anthropic-ai/claude-code`), then run `claude` once to log in");
+  // the `claude` the factory runs (#568): on the PATH, else ~/.local/bin, else ~/.claude/local
+  const claude = findClaude();
+  if (!claude) {
+    const missing = claudeMissing();
+    r.fix("Claude Code", `${missing.message} Fix: ${missing.fix} Then run \`claude\` once to log in.`);
   } else {
-    const words = run(["claude", "--version"])[1].split(/\s+/).filter(Boolean);
-    r.ok("Claude Code " + (words[0] ?? "(version unknown)"));
+    const words = run([claude, "--version"])[1].split(/\s+/).filter(Boolean);
+    r.ok(`Claude Code ${words[0] ?? "(version unknown)"} (${claude})`);
   }
+  r.section?.("github");
   if (!which("gh")) r.fix("GitHub CLI", "install gh (https://cli.github.com), then `gh auth login`");
   else ghAccess(r);
+  r.section?.("machine");
 }
 
 /** Why a `gh api` call failed, in a few words, from what gh printed. */
@@ -172,6 +208,26 @@ export function originMain(r: Reporter, cfg: Pick<Config, "mainBranch">): void {
   const err = missingOriginMain(main);
   if (err) r.fix(err.code, `${err.message} ${err.fix}`);
   else if (run(["git", "remote", "get-url", "origin"])[0] === 0) r.ok(`origin/${main} exists`);
+}
+
+/** The project folder (the clone's main working tree, also when doctor runs in an agent's worktree) is on the main
+ * branch (#572). Every coding agent works in its own worktree, so the owner, the web UI and `factory update` there run
+ * main's copy of the factory; a task branch there (an older loop's layout) would make them run that branch's copy. */
+export function projectOnMain(r: Reporter, cfg: Pick<Config, "mainBranch">): void {
+  const main = cfg.mainBranch || "main";
+  const [rc, common] = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (rc !== 0 || !common) return;
+  const top = dirname(common);
+  const [, branch] = run(["git", "-C", top, "symbolic-ref", "--short", "-q", "HEAD"]);
+  if (branch === main) {
+    r.ok(`the project folder is on ${main}`);
+    return;
+  }
+  const on = branch ? `on ${branch}` : "on a detached HEAD";
+  r.note(`the project folder is ${on}, not ${main}`, "the web UI, `factory update` and your own commands there run " +
+    `that checkout's copy of the factory. Every coding agent works in ${top}-agents/<name>, so if an agent was building ` +
+    "here (an older release put the first agent here), let it finish its task: its loop moves to its own folder when it " +
+    `starts again. Then run \`git -C ${top} switch ${main} && git -C ${top} pull --ff-only\``);
 }
 
 function readText(path: string): string {
@@ -535,7 +591,7 @@ export function factory(r: Reporter, cfg: Config): void {
   const only = machineNames();
   const unknown = only.filter((n) => !names.includes(n));
   if (unknown.length) {
-    r.fix("FACTORY_AGENTS / machine names file", `${unknown.join(", ")} aren't in \`agents\` in .claude/factory.json (${names.join(", ")})`);
+    r.fix("FACTORY_AGENTS / machine names file", `${unknown.join(", ")} ${unknown.length === 1 ? "isn't" : "aren't"} in \`agents\` in .claude/factory.json (${names.join(", ")})`);
   } else if (only.length) r.ok(`this machine runs ${only.join(", ")} (FACTORY_AGENTS or the machine names file)`);
   else {
     r.note("FACTORY_AGENTS", "not set; fine on one machine. With several, give each its own names, for example " +
@@ -589,64 +645,21 @@ export function release(r: Reporter): void {
     return;
   }
   if (pin === null) return;
-  const problems = fr.verifyMachine(process.cwd(), pin);
+  // #520: a release client older than the release may have left out files the release ships; one line says so, and how
+  // to finish it, before the file-by-file checks.
+  const incomplete = fr.installProblems(process.cwd(), pin);
+  if (incomplete.length) {
+    r.fix(`factory ${pin.tag}`, `the install is incomplete, ${incomplete.length} file(s) the release ships are missing or older ` +
+      `copies (${incomplete.slice(0, 3).join("; ")}${incomplete.length > 3 ? "; ..." : ""}). An older release client installed it by ` +
+      `its own rules. Fix: ${fr.FINISH_FIX}`);
+  }
+  const problems = fr.verifyMachine(process.cwd(), pin).filter((p) => !incomplete.includes(p));
+  if (incomplete.length && !problems.length) return;
   if (problems.length) {
     for (const p of problems) {
       r.fix(`factory ${pin.tag}`, `${p}: run \`factory update\` (it repairs the files and the services, and checks again)`);
     }
   } else r.ok(`factory ${pin.tag}: the files match the pin and this machine is ready`);
-}
-
-/** The cockpit's Ink UI (decision 0002, #365): the release's bundle is present and loads under Bun alone. A my-skills
- * checkout runs the source, which needs Ink and React installed there (a fix when they aren't, #391). A release without the bundle is a note: only
- * `factory cockpit --ink` needs it. */
-export function cockpit(r: Reporter): void {
-  const hooks = import.meta.dir;
-  const bundle = join(hooks, "factory_cockpit_ink.js");
-  const source = join(hooks, "..", "cockpit", "ui.tsx");
-  const ui = isFile(bundle) ? bundle : isFile(source) ? source : null;
-  if (!ui) {
-    r.note("cockpit bundle", "there is no .claude/hooks/factory_cockpit_ink.js, so `factory cockpit --ink` can't open: " +
-      "run `factory update` to a release that carries it");
-    return;
-  }
-  const bad = uiPackagesProblem(ui, process.cwd()); // a my-skills checkout without Ink and React installed (#391)
-  if (bad) {
-    r.fix("cockpit UI", `${bad.message} ${bad.fix}`);
-    return;
-  }
-  const [rc, out, err] = run([process.execPath, "--no-env-file", "--config=/dev/null", "--no-install", ui, "--check"]);
-  if (ui === bundle) {
-    if (rc === 0 && out === "ok") r.ok("cockpit bundle: present and loads");
-    else r.fix("cockpit bundle", `${bundle} doesn't load (${firstLine(err || out).slice(0, 160) || `exit ${rc}`}): run \`factory update\``);
-  } else if (rc === 0 && out === "ok") r.ok("cockpit UI: runs from the source (a checkout of my-skills)");
-  else {
-    r.note("cockpit UI", `${source} doesn't load (${firstLine(err || out).slice(0, 160) || `exit ${rc}`}): run ` +
-      `\`bun install --frozen-lockfile\` in ${resolve(hooks, "..")}`);
-  }
-}
-
-/** The plugins (decision 0004, #405): each bundle a release installed, and each plugin a setting turns on, loads with
- * this factory's version. A setting's plugin that is missing or fails is a fix even when its port falls back to GitHub:
- * the fallback is never silent. */
-export function plugins(r: Reporter, cfg: Config | null): void {
-  const hooks = import.meta.dir;
-  let bundles: string[] = [];
-  try {
-    bundles = readdirSync(join(hooks, "plugins")).filter((f) => f.endsWith(".js")).map((f) => f.slice(0, -3));
-  } catch {
-    // no plugins folder: a release without plugins
-  }
-  for (const name of [...new Set([...bundles, ...neededPlugins(cfg)])].sort()) {
-    const at = pluginPath(name, hooks);
-    try {
-      loadPlugin(name, { hooks });
-      r.ok(`plugin ${name}: ${at?.bundle ? `the bundle for factory ${factoryVersion(hooks)}` : "the source (a checkout of my-skills)"} loads`);
-    } catch (e) {
-      if (!(e instanceof FactoryError)) throw e;
-      r.fix(`plugin ${name}`, `${e.message} ${e.fix}`);
-    }
-  }
 }
 
 export function models(r: Reporter, cfg: Config): void {
@@ -713,6 +726,51 @@ export function trustedReviewers(r: Reporter, cfg: Config): void {
   r.fix("trustedReviewers in .claude/factory.json", "it is empty, so any GitHub login's approval counts at the merge and " +
     "any login's must-fix sends the loops to rework. Set the dev manager's and your logins: " +
     "`factory settings set trustedReviewers '[\"<your-login>\"]'`");
+}
+
+/** The message board (#500), when the tasks or the moved message kinds are on it (`tasks.source` "board", or
+ * `messaging.transport` "board", set or by default on a machine with a board): it answers, and has its tables. An old
+ * transport "nats" is a fix (#504). */
+export function board(r: Reporter, cfg: Config): void {
+  const transport = messagingSettings(cfg).transport;
+  if (transport === "nats") {
+    r.fix("messaging.transport", "it is nats, but NATS was removed (#504): run `factory settings set messaging.transport board`");
+    return;
+  }
+  if (taskSource(cfg) !== "board" && transport !== "board") return;
+  let info: ReturnType<typeof boardInfo>;
+  try {
+    info = boardInfo();
+  } catch (e) {
+    if (!(e instanceof CoreError)) throw e;
+    r.fix("message board answers", `${e.message.trim().replace(/[.!?]?$/, ".")} Fix: ${e.fix}`); // two sentences (#520)
+    return;
+  }
+  if (!info.counts) r.fix("message board tables", "the board answers but has none yet: run `factory board migrate`");
+  else r.ok(`message board answers (${info.server}, ${info.migrations.length} migrations)`);
+  // #570: a release's migrations that the board hasn't had: its newer rules (004: waits_for's direction) don't hold yet
+  const pending = info.pending ?? [];
+  if (info.counts && pending.length) {
+    r.fix("message board schema", `${pending.length} migration${pending.length === 1 ? "" : "s"} pending (${pending.join(", ")}), so the ` +
+      "board's newer rules don't apply yet. Fix: run `factory board migrate` on the hub, the machine that runs the board " +
+      "(`factory update` there does it too)");
+  }
+}
+
+/** The web UI's mail sender for sign-in codes (#542), when one is set on this machine: its file is mode 600 and its
+ * settings can be used (nothing is sent: `factory ui mail test` does that). Allowed addresses with no sender, or a
+ * sender with nobody allowed, is a note. The key or password is never read out. */
+export function uiMail(r: Reporter): void {
+  const line = mailLine();
+  const allowed = signInSettings().allowed.length;
+  if (line === null) {
+    if (allowed) r.note("web UI mail", "ui.signIn.allowed has addresses but no mail sender is set up, so no code can be sent: run `factory ui mail set`");
+    return;
+  }
+  const [level, what, how] = line;
+  if (level === "fix") r.fix(what, how);
+  else r.ok(what);
+  if (level === "ok" && !allowed) r.note("web UI sign-in", "a mail sender is set up but nobody is allowed: `factory settings --local set ui.signIn.allowed '[\"you@example.com\"]'`");
 }
 
 /** The artifact copies in the repo (#104): each one exists, is not edited by hand, and is not older than its artifact
@@ -839,43 +897,65 @@ export async function main(argv: string[]): Promise<number> {
     return 1;
   }
   process.chdir(run(["git", "rev-parse", "--show-toplevel"])[1]);
-  const r = new Report();
+  const json = argv.includes("--json");
+  const r = new Report(json);
+  r.section("machine");
   tools(r);
   let cfg: Config | null;
   try {
     cfg = load();
   } catch (e) {
+    r.section("project");
     r.fix(".claude/factory.json", `can't read it (${errText(e)})`);
+    r.section("machine");
     cfg = null;
   }
   node(r);
   docker(r);
   if (cfg) {
+    r.section("project");
     project(r, cfg);
+    projectOnMain(r, cfg);
+    r.section("github");
     originMain(r, cfg);
     mainBranch(r, cfg);
+    r.section("machine");
     factory(r, cfg);
+    r.section("project");
     models(r, cfg);
     permissions(r, cfg);
     testAllowed(r, cfg);
     trust(r, cfg);
+    r.section("ci");
     ci(r, cfg);
     workflows(r);
+    r.section("project");
     testCommand(r, cfg);
     roles(r, cfg);
     manager(r, cfg);
+    r.section("github");
     trustedReviewers(r, cfg);
+    r.section("project");
     await turbo(r, cfg);
-    await nats(r, cfg);
+    r.section("board");
+    board(r, cfg);
+    r.section("project");
     artifacts(r, cfg);
     release(r);
+    r.section("machine");
+    uiMail(r);
   }
-  cockpit(r);
-  plugins(r, cfg);
   if (argv.includes("--sandbox")) {
-    console.log();
-    console.log("Sandbox (#105)");
+    if (!json) {
+      console.log();
+      console.log("Sandbox (#105)");
+    }
+    r.section("machine");
     sandbox(r, cfg);
+  }
+  if (json) {
+    console.log(JSON.stringify({ ok: r.fixes === 0, fixes: r.fixes, checks: r.checks }, null, 1));
+    return r.fixes ? 1 : 0;
   }
   console.log();
   console.log(r.fixes ? `${r.fixes} to fix.` : "All the checks pass.");

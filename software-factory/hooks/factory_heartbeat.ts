@@ -9,7 +9,8 @@
 //   the claim          factory_claims.ts: the checkout claim names the agent's loop or Claude process; is that pid
 //                      alive and a loop or Claude process, and does the agent hold a task?
 //   what it waits on   a `factory wait ci|answer <pr>`, `wait slot|ready` or `wait_for_merge.sh <pr>` below that pid, or
-//                      the loop's wait for GitHub's limit (`factory_views_cache.ts limit-wait`, with the time it is back)
+//                      the loop's wait for GitHub's limit (`factory_views_cache.ts limit-wait`, with the time it is back),
+//                      or for Claude's usage limit (`factory_claude_limit.ts wait`: "waiting on the Claude limit until HH:MM", #614)
 //   the tmux session   `<repo>-<agent>` (factory resume starts it): its Remote Control link, read from the pane, and
 //                      when it last showed output. A live agent with no session runs outside tmux (`runs`: tmux or
 //                      nohup, #395), and its log is the file its output goes to, when /proc tells
@@ -22,10 +23,21 @@
 // agent), and a one-item sub-manager by the orchestrator's pid file (`<git-common-dir>/factory-manager/<manager>.d/
 // <item>.pid`), named `<manager>-<item>`. A sub-manager's row stays on this machine: it has no agent issue, and one
 // that exits in seconds is simply gone at the next look.
-//   down      no live loop or Claude process holds the agent's checkout
-//   waiting   alive, and a `factory wait` runs below it: deliberately blocked (a PR slot, CI, an answer, a merge)
-//   working   alive and holds a task, or its tmux session or transcript changed in the last 2 minutes (#366)
-//   idle      alive, no task, and quiet
+//   down      no live loop or Claude process holds the agent's checkout, and none runs in its tmux session
+//   waiting   alive, and a `factory wait` runs below it: deliberately blocked (a PR slot, CI, an answer, a merge); or its
+//             Claude session shows a question in its interactive picker (#644): "asks the owner: <question>", on
+//             `owner`, with the question and its options in `ask`
+//   (down)    a loop that stopped at start wrote why (#640, factory_claims.ts writeDown): "down: <message>", with the
+//             reason in `down`
+//   working   alive and holds a task, or its tmux session or transcript changed in the last 2 minutes (#366); also a
+//             dev manager or product owner the owner is talking to (`factory talk`, factory_talks.ts): "talking with
+//             the owner"
+//   idle      alive, no task, and quiet. When its Claude session waits at its prompt (a claude process in its tmux
+//             session, the prompt line on screen), `prompt` says "empty", or "unsent" when the box holds text nobody
+//             sent (#591): such a session never looks for work by itself
+//
+// A loop counts as alive by its checkout claim, or, with no live claim, by a factory loop (or Claude session) running in
+// the panes of its tmux session `<repo>-<name>`. So `factory agents ls` (and the web UI) is right without the daemon too.
 //
 // What it saw goes to this machine's state file every cycle (`heartbeat.json` in the state folder, see `factory
 // machine show`), which `factory agents ls` reads: instant, no network. GitHub is written (one PATCH of the agent's own
@@ -50,6 +62,7 @@
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_heartbeat.ts once        one cycle, then print what it saw
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_heartbeat.ts status      is it installed and running, and what it last saw
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_heartbeat.ts install     keep it running: a systemd user service or a LaunchAgent
+//   bun --no-env-file --config=/dev/null .claude/hooks/factory_heartbeat.ts ensure      install it if missing, start it if stopped (the setup paths do this)
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_heartbeat.ts uninstall
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_heartbeat.ts restart     run the files now on disk (`factory update` does it)
 //
@@ -61,14 +74,18 @@ import { ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readlink
   writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { type Config, load, roleNames, taskSource, toFloat } from "./factory_config.ts";
+import { type Config, load, managerSetting, roleNames, taskSource, toFloat } from "./factory_config.ts";
+import { liveSubs } from "./factory_subs.ts";
 import { now as clockNow } from "./factory_clock.ts";
-import { alive as claimAlive, type Claim, pidAlive, stateDir as claimsStateDir } from "./factory_claims.ts";
+import { alive as claimAlive, type Claim, downAgents, isLoopCommand, pidAlive, readDown, stateDir as claimsStateDir } from "./factory_claims.ts";
+import { TALKING, talksNow } from "./factory_talks.ts";
 import { agentIssues, current, fields, nameOf, recall, remember, update } from "./factory_agents.ts";
-import { installCli, restartCli, serviceText, uninstallCli } from "./factory_heartbeat_service.ts";
+import { ensureCli, ensureLines, installCli, restartCli, serviceText, uninstallCli } from "./factory_heartbeat_service.ts";
 import { machineId, machineNames, refuse, repoKey, stateDir } from "./factory_machine.ts";
 import { sessionName } from "./factory_resume.ts";
+import { isClaude } from "./factory_session.ts";
 import { limitStatus } from "./factory_views_cache.ts";
+import { activeLimit, clock } from "./factory_claude_limit.ts";
 import { Exit, flock, isoUtc, pyDumps, pyRepr, run as runCmd, runMain, splitLines } from "./factory_lib.ts";
 
 const KIND = "coding-agent";
@@ -89,8 +106,10 @@ const BARE = new RegExp(WAIT + String.raw`\s+(slot|ready)\b`);
 const MERGE = new RegExp(String.raw`(?:wait_for_merge\.sh|` + WAIT + String.raw`)\s+#?(\d+)\b`);
 // The loop's wait for GitHub's hourly limit (#395, factory-loop.sh's github_wait); not limit-idle, its pause between passes.
 const LIMIT = /factory_views_cache\.ts\s+limit-wait\b/;
+// The loop's wait for Claude's usage limit (#614, factory-loop.sh's claude_limit_wait), with the time it resets.
+const CLAUDE_LIMIT = /factory_claude_limit\.ts\s+wait\b/;
 const TEXT: Record<string, string> = { ci: "CI on PR #{n}", answer: "an answer on PR #{n}", merge: "the merge of PR #{n}",
-  slot: "a free PR slot", ready: "a ready task", limit: "the GitHub limit" };
+  slot: "a free PR slot", ready: "a ready task", limit: "the GitHub limit", "claude-limit": "the Claude limit" };
 
 export interface Wait {
   kind: string;
@@ -115,6 +134,9 @@ export function parseWait(args: string): Wait | null {
     pr = m[1] as string;
   } else if (LIMIT.test(args)) {
     kind = "limit";
+    pr = null;
+  } else if (CLAUDE_LIMIT.test(args)) {
+    kind = "claude-limit";
     pr = null;
   } else return null;
   return { kind, pr, on: pr ? `${kind}:${pr}` : kind, text: (TEXT[kind] as string).replace("{n}", String(pr)) };
@@ -193,6 +215,89 @@ export function followUrl(text: string | null | undefined): string | null {
   return found.length ? (found[found.length - 1] as string).replace(/[.,)]+$/, "") : null;
 }
 
+const SGR = /\x1b\[([0-9;]*)m/g;
+
+/** A screen captured with its escapes (`capture-pane -e`) as plain text: no colours, cursor moves or hyperlink marks. */
+function plain(screen: string): string {
+  return screen.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
+
+/** The text after the prompt mark that was typed: what Claude Code draws dim (a placeholder) is left out, as are the
+ *  other escapes and the box's right edge. */
+function typedAfter(s: string): string {
+  let dim = false;
+  let out = "";
+  let at = 0;
+  for (const m of s.matchAll(SGR)) {
+    if (!dim) out += s.slice(at, m.index);
+    for (const p of (m[1] || "0").split(";")) {
+      if (p === "2" || p === "90") dim = true;
+      else if (p === "0" || p === "22" || p === "39") dim = false;
+    }
+    at = (m.index ?? 0) + m[0].length;
+  }
+  if (!dim) out += s.slice(at);
+  return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/│\s*$/, "").trim();
+}
+
+/** A Claude session's prompt box from its screen (`capture-pane -e`, #591): "unsent" when the last prompt line (`❯`)
+ *  holds typed text, "empty" when it holds none, null when the screen shows no prompt or the session is busy. */
+export function promptOf(screen: string | null | undefined): "empty" | "unsent" | null {
+  const lines = splitLines(screen || "").filter((l) => l.replace(SGR, "").trim()).slice(-15);
+  if (lines.some((l) => l.includes("esc to interrupt"))) return null;
+  const line = [...lines].reverse().find((l) => l.includes("❯"));
+  if (line === undefined) return null;
+  return typedAfter(line.slice(line.indexOf("❯") + 1)) ? "unsent" : "empty";
+}
+
+/** A question a Claude session asks in its interactive picker (#644): the question's first line and the options. */
+export interface Picker {
+  question: string;
+  /** Each option: the key that picks it (its number) and its words. "Type something" and "Chat about this" are left out:
+   *  they open a text box instead of answering. */
+  options: { key: string; label: string }[];
+}
+
+const OPTION = /^(❯\s*)?(\d{1,2})\.\s+(\S.*)$/;
+const FREE_TEXT = /^(type something|chat about this|other)\b/i;
+
+/** The text of a screen line without the box Claude Code draws around a dialog (`│ ... │`). */
+function unboxed(line: string): string {
+  return line.replace(/^\s*[│┃|]\s?/, "").replace(/\s*[│┃|]\s*$/, "").trim();
+}
+
+/** A picker on a Claude session's screen (#644): a run of numbered options (1., 2., ...) near the bottom of the screen with
+ *  the cursor (`❯`) on one of them, as AskUserQuestion and the permission prompts draw it, and the question is the line
+ *  above the first option. Null when the screen shows none. A prompt box with typed text is one line, never a run. */
+export function pickerOf(screen: string | null | undefined): Picker | null {
+  const lines = splitLines(plain(screen || "")).map(unboxed).filter((l) => l && !/^[─━╌┄╭╮╰╯\s]+$/.test(l));
+  const tail = lines.slice(-40);
+  let first = -1;
+  let last = -1;
+  let cursor = false;
+  const options: { key: string; label: string }[] = [];
+  for (let i = tail.length - 1; i >= 0; i--) { // from the bottom up: the last run of options 1..n on the screen
+    const m = OPTION.exec(tail[i] as string);
+    if (!m) {
+      if (last >= 0 && i < first - 3) break; // more than a description or two between options: not the same run
+      continue;
+    }
+    const n = Number(m[2]);
+    if (last < 0) {
+      if (tail.length - 1 - i > 8) return null; // the options are not at the bottom: an old screen, not a question now
+      last = i;
+    } else if (n !== Number(options[0]?.key) - 1) break;
+    first = i;
+    cursor ||= Boolean(m[1]);
+    options.unshift({ key: m[2] as string, label: (m[3] as string).trim() });
+    if (n === 1) break;
+  }
+  if (options.length < 2 || options[0]?.key !== "1" || !cursor) return null;
+  const above = tail.slice(0, first).reverse().find((l) => !/^[☐☒✔✓←→\s]/.test(l) && !/^\W*$/.test(l));
+  const question = (above ?? "").replace(/^[●⏺*\s]+/, "").trim();
+  return { question: question || "a question", options: options.filter((o) => !FREE_TEXT.test(o.label)) };
+}
+
 /** When Claude last wrote to a session log of the project folder `path`, or null. */
 function transcriptActivity(path: string | null | undefined): number | null {
   const base = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -230,7 +335,7 @@ export function derive(inp: { alive: boolean; task: string | null; wait: Pick<Wa
   if (!inp.alive) return { state: "down", detail: "down", task: null, on: null };
   const number = taskNumber(inp.task);
   const wait = inp.wait;
-  if (wait) return { state: "waiting", detail: "waiting for " + wait.text, task: number, on: wait.on };
+  if (wait) return { state: "waiting", detail: (wait.on === "claude-limit" ? "waiting on " : "waiting for ") + wait.text, task: number, on: wait.on };
   if (number) {
     const shown = String(inp.task).startsWith("issue-") ? `#${number}` : number;
     return { state: "working", detail: `working on ${shown}`, task: number, on: null };
@@ -300,6 +405,17 @@ export interface HeartbeatRow extends Derived {
   /** Where a loop outside tmux writes (its stdout, when that is a file); null when unknown. */
   log?: string | null;
   since?: string;
+  /** A sub-manager's dev manager and item, and whether `factory owner stop` can end it (#585). */
+  parent?: string;
+  item?: string;
+  stoppable?: boolean;
+  /** An idle agent's Claude session at its prompt (#591): "empty", or "unsent" when its prompt box holds text nobody sent;
+   *  null when no Claude session waits at its prompt in its tmux session. */
+  prompt?: string | null;
+  /** A question its Claude session asks in the interactive picker (#644): then it is `waiting`, on `owner`. */
+  ask?: Picker | null;
+  /** Why its loop stopped at start (#640), while it is down: {code, message, fix}, the folder and the lines that show why. */
+  down?: { code: string; message: string; fix: string; dir: string | null; lines: string[] } | null;
 }
 
 export interface LocalState {
@@ -340,6 +456,12 @@ export function isFresh(data: LocalState, now: number | null = null): boolean {
   const wait = Math.max(3 * (toFloat(data.interval || 20) ?? 20), 60);
   const age = t - Number(data.updated || 0);
   return Object.keys(data).length > 0 && age >= 0 && age <= wait;
+}
+
+/** For a setup path (`factory init`, `factory owner start`): install the daemon if missing, start it if stopped. The
+ *  lines to print; a failure is told with its fix, never thrown. */
+export function ensureDaemon(): string[] {
+  return ensureLines(isFresh(loadLocal()));
 }
 
 /** Whether the daemon on this machine is running and looks after `agent` (so the hooks need not write). */
@@ -384,7 +506,7 @@ function confirmSeconds(cfg: Cfg): number {
 /** The agents to look at: the names this machine runs, whoever holds a checkout here, and any agent whose last
  * report was not `down` (it may have crashed since). */
 function knownAgents(checkouts: Record<string, Claim>): string[] {
-  const names = [...machineNames(), ...Object.keys(checkouts)];
+  const names = [...machineNames(), ...Object.keys(checkouts), ...downAgents()];
   try {
     const d = claimsStateDir();
     for (const f of readdirSync(d)) {
@@ -412,37 +534,26 @@ function roleFor(cfg: Cfg, name: string, claim: Claim): string {
   return NAMED_ROLES.find((role) => roleNames(cfg as Config, role).includes(name)) ?? KIND;
 }
 
-/** {name: row} for the one-item sub-managers running here, from the orchestrator's pid files of live processes. */
-function subManagers(ps: Procs, me: string): Record<string, HeartbeatRow> {
-  const base = join(dirname(claimsStateDir()), "factory-manager");
+/** {name: row} for the one-item sub-managers running here, from the orchestrator's pid files of live processes. Each
+ * names its dev manager (`parent`) and its item, and whether `factory owner stop` can reach it (#585): its Claude
+ * session is known, or it has a tmux window of its own. One that has run longer than `manager.subManagerMinutes` is
+ * `stuck`, and its detail says how to end it. */
+function subManagers(cfg: Cfg, ps: Procs, me: string, sessions: Map<string, number | null>, now: number): Record<string, HeartbeatRow> {
   const rows: Record<string, HeartbeatRow> = {};
-  let folders: string[];
-  try {
-    folders = readdirSync(base).filter((f) => f.endsWith(".d"));
-  } catch {
-    return rows; // no dev manager has run here
-  }
-  for (const folder of folders) {
-    let files: string[];
-    try {
-      files = readdirSync(join(base, folder)).filter((f) => f.endsWith(".pid"));
-    } catch {
-      continue;
+  const limit = (toFloat(managerSetting(cfg as Config, "subManagerMinutes")) ?? 0) * 60;
+  for (const [name, sub] of liveSubs(join(dirname(claimsStateDir()), "factory-manager"))) {
+    const session = sessionName(name);
+    const windowed = sessions.has(session);
+    const row: HeartbeatRow = { ...derive({ alive: true, task: sub.item, wait: waitsInTree(ps, sub.pid) }), name, kind: SUB_MANAGER,
+      machine: me, path: null, pid: sub.pid, session: windowed ? session : null, follow: null, activity: null,
+      runs: windowed ? "tmux" : "", log: null, parent: sub.manager, item: sub.item, stoppable: windowed || sub.claude !== null };
+    if (limit > 0 && now - sub.started > limit) {
+      const minutes = Math.floor((now - sub.started) / 60);
+      row.state = "stuck";
+      row.detail = `stuck: on ${sub.item} for ${minutes} min, past manager.subManagerMinutes (${Math.round(limit / 60)}); ` +
+        (row.stoppable ? `end it: factory owner stop ${name}` : `stop its dev manager: factory owner stop ${sub.manager}`);
     }
-    for (const file of files) {
-      let text: string;
-      try {
-        text = readFileSync(join(base, folder, file), "utf8").trim();
-      } catch {
-        continue; // it ended between the listing and the read
-      }
-      if (!/^\d+$/.test(text) || !pidAlive(text)) continue;
-      const pid = Number(text);
-      const item = file.slice(0, -4);
-      const name = `${folder.slice(0, -2)}-${item}`;
-      rows[name] = { ...derive({ alive: true, task: item, wait: waitsInTree(ps, pid) }), name, kind: SUB_MANAGER, machine: me,
-        path: null, pid, session: null, follow: null, activity: null, runs: "", log: null };
-    }
+    rows[name] = row;
   }
   return rows;
 }
@@ -450,6 +561,10 @@ function subManagers(ps: Procs, me: string): Record<string, HeartbeatRow> {
 /** A wait for GitHub's limit says until when (#395), from the shared limit file (or `gh api rate_limit`, which costs no
  *  call against the limit); any other wait as it is. */
 function limitUntil(wait: Wait | null): Wait | null {
+  if (wait?.kind === "claude-limit") { // the reset in the shared file, in this machine's time, as the loop printed it
+    const s = activeLimit();
+    return s ? { ...wait, text: `${wait.text} until ${clock(s.until)}` } : wait;
+  }
   if (wait?.kind !== "limit") return wait;
   const core = limitStatus();
   const back = core && core.remaining <= 0 && core.reset > clockNow() ? ` until ${isoUtc(core.reset).slice(11, 16)} UTC` : "";
@@ -465,6 +580,60 @@ function logOf(pid: number): string | null {
   } catch {
     return null;
   }
+}
+
+/** The pid of the factory loop (or an agent's Claude session) that runs in tmux session `session`: the first one in its
+ *  panes' process trees, from `ps`. Null when the session has none, or tmux can't list its panes. */
+function loopInSession(ps: Procs, session: string): number | null {
+  return inSession(ps, session, isLoopCommand);
+}
+
+/** The first process below the panes of tmux session `session` whose command line `match` takes, or null. */
+function inSession(ps: Procs, session: string, match: (args: string) => boolean): number | null {
+  const kids = new Map<number, number[]>();
+  for (const [pid, [ppid]] of ps) {
+    if (!kids.has(ppid)) kids.set(ppid, []);
+    (kids.get(ppid) as number[]).push(pid);
+  }
+  for (const line of splitLines(tmux("list-panes", "-s", "-t", `=${session}`, "-F", "#{pane_pid}") || "")) {
+    if (!/^\d+$/.test(line.trim())) continue;
+    const queue = [Number(line.trim())];
+    const seen = new Set<number>();
+    while (queue.length) {
+      const pid = queue.shift() as number;
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      const args = ps.get(pid)?.[1];
+      if (args && match(args)) return pid;
+      queue.push(...(kids.get(pid) ?? []));
+    }
+  }
+  return null;
+}
+
+/** Every name the project gives an agent: its coding agents, dev managers and product owners. */
+function projectNames(cfg: Cfg): string[] {
+  const agents = Array.isArray(cfg.agents) ? (cfg.agents as unknown[]).map(String) : [];
+  return [...agents, ...NAMED_ROLES.flatMap((role) => roleNames(cfg as Config, role))];
+}
+
+/** Rows with the talks running here (factory_talks.ts): a role the owner is talking to (`factory talk`) is working,
+ *  "talking with the owner", unless it already works or waits on something of its own. */
+export function withTalks(rows: Record<string, HeartbeatRow>, procs: Procs | null = null): Record<string, HeartbeatRow> {
+  let ps = procs;
+  const isTalk = (pid: number): boolean => {
+    ps ??= processes();
+    const args = ps.get(pid)?.[1];
+    return args === undefined ? ps.size === 0 : /factory_talk\.ts/.test(args); // no ps to ask: the pid alone decides
+  };
+  for (const t of talksNow(isTalk)) {
+    const row = rows[t.name];
+    if (row && (row.state === "working" || row.state === "waiting")) continue;
+    rows[t.name] = { ...(row ?? { name: t.name, kind: t.role, machine: machineId(), path: null, pid: null, session: null,
+      follow: null, activity: null, runs: "", log: null }), state: "working", detail: TALKING, task: null, on: null,
+    kind: t.role, since: isoUtc(t.at) };
+  }
+  return rows;
 }
 
 /** {agent: row}: what this machine shows about each agent, derived and not yet reported anywhere. */
@@ -483,10 +652,16 @@ export function observe(cfg: Cfg, procs: Procs | null = null): Record<string, He
   const me = machineId();
   const now = clockNow();
   const rows: Record<string, HeartbeatRow> = {};
-  for (const name of knownAgents(checkouts)) {
+  // A name with a session here counts too: its loop may run without a claim this clone can see (#3 of the liveness issue)
+  const known = knownAgents(checkouts);
+  const inTmux = projectNames(cfg).filter((n) => sessions.has(sessionName(n)));
+  for (const name of [...new Set([...known, ...inTmux])]) {
     const claim = checkouts[name] || {};
-    const alive = Object.keys(claim).length > 0 && claimAlive(claim, stale, true);
-    const pid = alive ? Math.trunc(Number(claim.pid)) : null;
+    const claimed = Object.keys(claim).length > 0 && claimAlive(claim, stale, true);
+    // no live claim: the loop (or Claude session) running in the agent's tmux session says it is alive all the same
+    const pid = claimed ? Math.trunc(Number(claim.pid)) : sessions.has(sessionName(name)) ? loopInSession(ps, sessionName(name)) : null;
+    const alive = pid !== null;
+    if (!alive && !known.includes(name)) continue; // a session with no loop in it, for a name nobody expects here
     const task = alive ? (Object.entries(tasks).find(([, c]) => c.agent === name && claimAlive(c, stale))?.[0] ?? null) : null;
     const wait = alive ? limitUntil(waitsInTree(ps, pid as number)) : null;
     const session = sessionName(name);
@@ -500,7 +675,33 @@ export function observe(cfg: Cfg, procs: Procs | null = null): Record<string, He
       path: claim.path ?? null, pid, session: null, follow: null, activity, runs: "", log: null };
     if (sessions.has(session)) {
       row.session = session;
-      if (alive) row.follow = followUrl(tmux("capture-pane", "-p", "-J", "-S", "-300", "-t", `=${session}`));
+      if (alive) {
+        const screen = tmux("capture-pane", "-p", "-e", "-J", "-S", "-300", "-t", `=${session}`);
+        row.follow = followUrl(plain(screen ?? ""));
+        const claude = inSession(ps, session, isClaude) !== null;
+        // a question in Claude Code's picker waits for a person at the session (#644): waiting on the owner, whatever it held
+        const ask = claude ? pickerOf(screen) : null;
+        if (ask) {
+          row.state = "waiting";
+          row.on = "owner";
+          row.detail = `asks the owner: ${ask.question}`;
+          row.ask = ask;
+        }
+        // an idle agent whose Claude session waits at its prompt never looks for work by itself, and text left in its
+        // prompt box was never sent (#591): say which, so the web UI can tell it from a loop that waits for a task
+        const prompt = row.state === "idle" && claude ? promptOf(screen) : null;
+        if (prompt) {
+          row.prompt = prompt;
+          row.detail = prompt === "unsent" ? "idle: a message is typed in its session but not sent" : "idle at its prompt";
+        }
+      }
+    }
+    if (!alive) { // a loop that stopped at start said why (#640)
+      const why = readDown(name);
+      if (why) {
+        row.detail = `down: ${why.message}`;
+        row.down = { code: why.code, message: why.message, fix: why.fix, dir: why.dir, lines: why.lines };
+      }
     }
     if (alive) {
       row.runs = row.session ? "tmux" : "nohup";
@@ -508,8 +709,8 @@ export function observe(cfg: Cfg, procs: Procs | null = null): Record<string, He
     }
     rows[name] = row;
   }
-  for (const [name, row] of Object.entries(subManagers(ps, me))) if (!(name in rows)) rows[name] = row;
-  return rows;
+  for (const [name, row] of Object.entries(subManagers(cfg, ps, me, sessions, now))) if (!(name in rows)) rows[name] = row;
+  return withTalks(rows, ps);
 }
 
 // --- reporting to GitHub -----------------------------------------------------------------------------------------
@@ -666,9 +867,10 @@ async function main(argv: string[]): Promise<void> {
   }
   if (cmd === "status") return status();
   if (cmd === "install") return installCli();
+  if (cmd === "ensure") return ensureCli(isFresh(loadLocal()));
   if (cmd === "uninstall") return uninstallCli();
   if (cmd === "restart") return restartCli();
-  refuse("unknown-command", `unknown command ${pyRepr(cmd)}.`, "Use status, run, once, install, uninstall or restart.");
+  refuse("unknown-command", `unknown command ${pyRepr(cmd)}.`, "Use status, run, once, install, ensure, uninstall or restart.");
 }
 
 if (import.meta.main) await runMain(() => main(process.argv.slice(2)));

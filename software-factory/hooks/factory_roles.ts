@@ -28,7 +28,7 @@
 import { existsSync, mkdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, DEFAULTS, load, ROLE_NAMES, roleNames, roleSetting, roleWait, rolesDir, safeAgent, taskLabels, taskSource, toFloat } from "./factory_config.ts";
-import { ARTIFACT_TOOLS } from "./factory_agent_settings.ts";
+import { ARTIFACT_TOOLS, PICKER_TOOL } from "./factory_agent_settings.ts";
 import { mainBranch } from "./factory_mcp.ts";
 import { flags as modelFlags, ModelsError, validate } from "./factory_models.ts";
 // What reads GitHub is loaded when a command needs it, so `vars`, `prompt`, `permission-flags` and `claude-flags` (the
@@ -297,13 +297,15 @@ export function artifactsAllowed(role: string): boolean {
   }
 }
 
-/** `settings` with the artifact tools denied, or, when `allowed`, with no deny rule for them (a profile's own too). */
+/** `settings` with the artifact tools denied, or, when `allowed`, with no deny rule for them (a profile's own too). The
+ * interactive picker is always denied (#644): a question there waits in a terminal nobody watches. */
 export function withArtifacts(settings: Record<string, unknown>, allowed: boolean): Record<string, unknown> {
   const { permissions, ...rest } = settings;
   const perms = typeof permissions === "object" && permissions !== null && !Array.isArray(permissions)
     ? { ...permissions as Record<string, unknown> } : {};
-  const deny = (Array.isArray(perms.deny) ? perms.deny : []).filter((d) => !ARTIFACT_TOOLS.includes(d as string));
+  const deny = (Array.isArray(perms.deny) ? perms.deny : []).filter((d) => !ARTIFACT_TOOLS.includes(d as string) && d !== PICKER_TOOL);
   if (!allowed) deny.push(...ARTIFACT_TOOLS);
+  deny.push(PICKER_TOOL);
   if (deny.length) perms.deny = deny;
   else delete perms.deny;
   return Object.keys(perms).length ? { permissions: perms, ...rest } : rest;
@@ -339,9 +341,11 @@ export function permissionFlags(cfg: Config): string[] {
 }
 
 /** The `claude` arguments for a session of `role` started from a script (the orchestrator's sub-managers), the same
- * the loop script builds: only the project's MCP servers as main has them, the role's profile, and the model. */
-export function sessionFlags(cfg: Config, role: string): string[] {
-  const mcp = run(bunCmd(join(import.meta.dir, "factory_mcp.ts"))).stdout.trim() || '{"mcpServers":{}}';
+ * the loop script builds: only the project's MCP servers as main has them (with the board on, only the board's, as
+ * `name`, #501), the role's profile, and the model. `name` defaults to the role's first name, else the role. */
+export function sessionFlags(cfg: Config, role: string, name = ""): string[] {
+  const as = name || roleNames(cfg, role)[0] || role;
+  const mcp = run([...bunCmd(join(import.meta.dir, "factory_mcp.ts")), "--as", as, "--role", role]).stdout.trim() || '{"mcpServers":{}}';
   const flags = ["--mcp-config", mcp, "--strict-mcp-config", ...profileFlags(cfg, role)];
   try {
     flags.push(...modelFlags(need(role).model, validate(cfg.models === undefined ? {} : cfg.models)));
@@ -363,9 +367,16 @@ export async function work(cfg: Config, role: string, _name = ""): Promise<strin
       const items = ghAll(`repos/{owner}/{repo}/issues?state=open&labels=${label}`);
       lines.push(...items.map((i) => `${i.pull_request ? "PR" : "issue"} #${i.number}: ${i.title} (${label})`));
     }
-    return [...lines, ...await poQuestions(cfg), ...await productAsks(cfg), ...signoffDigest(cfg), ...await planning(cfg)];
+    return [...lines, ...await poQuestions(cfg), ...await productAsks(cfg), ...await signoffDigest(cfg), ...await planning(cfg)];
   }
-  if (role === "dev-manager") return (await import("./factory_wait.ts")).precheck(cfg);
+  if (role === "dev-manager") {
+    const github = (await import("./factory_wait.ts")).precheck(cfg);
+    // with the board on, an agent's question to the dev manager may be on the board only (#549)
+    const { boardOn } = await import("./factory_mcp.ts");
+    if (!boardOn(cfg)) return github;
+    const { boardQuestionsFor } = await import("./factory_board.ts");
+    return [...github, ...await boardQuestionsFor([...roleNames(cfg, role), role])];
+  }
   die("factory: a coding agent's work is `factory next`.");
 }
 
@@ -404,7 +415,7 @@ export async function poQuestions(cfg: Config): Promise<string[]> {
 export async function productAsks(cfg: Config): Promise<string[]> {
   const { ghAll } = await import("./factory_issues.ts");
   const { ownerQueue } = await import("./factory_orchestrator.ts");
-  const { ownerAskStates, forProduct, trustedOf } = await import("./factory_prs.ts");
+  const { ownerAskStates, ownerNotes, forProduct, trustedOf } = await import("./factory_prs.ts");
   const queue = ownerQueue(cfg, false);
   if (!queue) return [];
   const out: string[] = [];
@@ -416,7 +427,28 @@ export async function productAsks(cfg: Config): Promise<string[]> {
     const answered = state === "product" ? ", the owner answered" : "";
     out.push(`owner queue #${queue}, ask ${slug} for product${answered}: ${(text[0] ?? "").slice(0, 100)}`);
   }
-  return out;
+  for (const c of ownerNotes(comments, trustedOf(cfg))) {
+    const text = splitLines(String(c.body ?? "").trim());
+    out.push(`owner queue #${queue}, note ${String(c.id ?? "")} (an instruction, marked or not): ${(text[0] ?? "").slice(0, 100)}`);
+  }
+  return [...out, ...await productReview(comments)];
+}
+
+/** The product review line (#397): pull requests merged since the newest `<!-- factory-po-review through=<n> -->` on
+ * the owner queue, newest first, so a pass looks at what was built even when nobody asked. One page of recently
+ * closed pull requests is enough: the product owner reviews the newest work, not the history. */
+async function productReview(comments: Record<string, unknown>[]): Promise<string[]> {
+  const { gh } = await import("./factory_issues.ts");
+  const through = Math.max(0, ...comments.flatMap((c) =>
+    [...String(c.body ?? "").matchAll(/<!--\s*factory-po-review\s+through=(\d+)/g)].map((m) => Number(m[1]))));
+  const pulls = gh<{ number: number; title?: string; merged_at?: string | null }[]>("GET",
+    "repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50&page=1") ?? [];
+  const fresh = pulls.filter((p) => p.merged_at && p.number > through).sort((a, b) => b.number - a.number);
+  if (!fresh.length) return [];
+  const shown = fresh.slice(0, 5).map((p) => `#${p.number} ${p.title ?? ""}`.trim());
+  const more = fresh.length > 5 ? `, and ${fresh.length - 5} more` : "";
+  const s = fresh.length === 1 ? "" : "s";
+  return [`review: ${fresh.length} pull request${s} merged since the last product review: ${shown.join(", ")}${more}`];
 }
 
 /** What `factory <role> loop --dry-run` prints besides the work: where the role's instructions are, and whether

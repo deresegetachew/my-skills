@@ -19,6 +19,8 @@
 //   Code asks before running a command with a shell variable in it, and unattended nobody can answer): with
 //   FACTORY_AGENT and FACTORY_PID set (the SessionStart hook writes both), no flags claims as FACTORY_AGENT with pid
 //   FACTORY_PID, and `--issue N` claims as FACTORY_AGENT. Explicit --claim and --pid win; --no-claim and --note only look.
+//   --dry-run (#520) only looks too, even with --claim: it prints what that agent would take and claims nothing, then
+//   says so. With --issue it is refused ({code, message, fix}): `factory issues show N` says what that issue is.
 //
 //   bun --no-env-file --config=/dev/null .claude/hooks/next_task.ts --claim taytu --issue 42
 //       -> issues mode: claim issue #42 for taytu, only that one, when it is free and its dependencies are done.
@@ -27,6 +29,13 @@
 //
 // Issues mode (`tasks.source: "issues"`): tasks are GitHub issues (factory_issues.ts). Rework still comes first; then
 // the agent's own in-progress issue, else the next `factory:ready` one, claimed on GitHub: "issue-42 <title>".
+//
+// Board mode (`tasks.source: "board"`, #500): the same, on the message board; a task is printed by its id (the issue
+// number for a task that came from GitHub, b<n> for one filed on the board), and `--issue N` works there too.
+//
+// A task from a PRD change (a `PRD change: #62` line, or on the board a link to the change's card, #578) is skipped until
+// that pull request merges, in every mode: one line on stderr says so ("Skipped #5: it waits for its PRD change, PR #62,
+// to merge.").
 //
 // Reads the plan and blocked list from the main branch when it can (`git show origin/<main>:...`), so a stale
 // working copy can't make the agent skip or repeat a task.
@@ -37,13 +46,15 @@ import { join } from "node:path";
 import { type Config, load, taskSource, toFloat } from "./factory_config.ts";
 import { compose } from "./core/compose.ts";
 import { CoreError } from "./core/domain/error.ts";
-import type { Task } from "./core/domain/task.ts";
-import type { TaskTracker } from "./core/ports/task_tracker.ts";
+import { prdSkipNote, type Task } from "./core/domain/task.ts";
+import type { SkippedForPrd, TaskTracker } from "./core/ports/task_tracker.ts";
 import { staleClaims } from "./factory_agents.ts";
 import { claimRework, claimTask, describeRework, isMine, release, reworkHolder } from "./factory_claims.ts";
 import type { Comment } from "./factory_issues.ts";
 import { claimKey, describeHolder, holderIsMe, leasesOn } from "./factory_leases.ts";
 import { machineId } from "./factory_machine.ts";
+import { asPull, freshPrs } from "./factory_pr_feed.ts";
+import { remember, settled } from "./factory_views_cache.ts";
 import { verdicts } from "./factory_messages.ts";
 import { bunCmd, Exit, GITHUB_BUSY, parseArgs, pyDumps, run, runMain } from "./factory_lib.ts";
 
@@ -54,37 +65,58 @@ interface Pull {
   title: string;
   labels?: { name?: string }[];
   head: { sha: string; ref: string };
+  updated_at?: string;
 }
 
 /** [[id, title, head]] for open PRs with a must-fix on their current head commit, oldest first, leaving out those whose
  * rework another agent holds (#355: a claim on the PR that every machine sees). `me` is the agent picking, if any. Needs
- * `gh`. */
-function rework(cfg: Config, me: string | null): Job[] {
-  const ghAll = <T>(path: string): T[] => {
+ * `gh`. `cache` (board mode, #515): a pull request's comments are read again only when its updated_at moved, as with the
+ * pull request feed, so a look when nothing changed costs one call (the open pull requests), not one more per pull request. */
+function rework(cfg: Config, me: string | null, cache = false): Job[] {
+  // null when gh fails: a failed read is never kept as "no comments"
+  const ghList = <T>(path: string): T[] | null => {
     const p = run(["gh", "api", "--paginate", path]);
-    if (p.code !== 0) return [];
+    if (p.code !== 0) return null;
     try {
       return JSON.parse(p.stdout.replace(/\]\[/g, ",")) as T[];
     } catch {
-      return [];
+      return null;
     }
   };
+  const ghAll = <T>(path: string): T[] => ghList<T>(path) ?? [];
   const out: Job[] = [];
   const hold = (cfg.holdLabel as string | undefined) ?? "factory-hold";
   // With `trustedReviewers`, only those logins' must-fixes count, so an agent can't send the loops to rework (#260).
   const trusted = new Set(Array.isArray(cfg.trustedReviewers) ? (cfg.trustedReviewers as unknown[]).map(String) : []);
   const hours = toFloat(cfg.claimStaleHours ?? 6) ?? 6;
   const machine = me ? machineId() : "";
-  const nats = leasesOn(cfg);
-  const prs = ghAll<Pull>("repos/{owner}/{repo}/pulls?state=open&per_page=100").sort((a, b) => a.number - b.number);
+  const bus = leasesOn(cfg);
+  // With `pr` on the board, the open pull requests come from the watcher's snapshot, and a pull request's comments are read
+  // again only when its updated_at moved (factory_pr_feed.ts). A rework found that way is checked once on GitHub: the
+  // snapshot may not have this agent's last push yet.
+  const fed = freshPrs(cfg);
+  const prs = (fed ? fed.prs.map(asPull) : ghAll<Pull>("repos/{owner}/{repo}/pulls?state=open&per_page=100"))
+    .sort((a, b) => a.number - b.number);
   for (const pr of prs) {
     if ((pr.labels ?? []).some((l) => l.name === hold)) continue; // the dev manager is reviewing it: not rework
-    const comments = ghAll<Comment>(`repos/{owner}/{repo}/issues/${pr.number}/comments?per_page=100`);
+    const path = `repos/{owner}/{repo}/issues/${pr.number}/comments?per_page=100`;
+    const read = (): Comment[] | null => ghList<Comment>(path);
+    const comments = (fed || cache ? remember(cfg, `rework-comments-${pr.number}`, settled(pr.updated_at), read, (d) => d !== null) : read()) ?? [];
     const shas = comments.filter((c) => !trusted.size || trusted.has(String(c.user?.login ?? "")))
       .flatMap((c) => verdicts(c.body || "")).filter(([kind, sha]) => kind === "mustfix" && sha).map(([, sha]) => sha as string); // either form
     if (!shas.length || !pr.head.sha.startsWith(shas[shas.length - 1] as string)) continue;
-    if (nats) { // claims on NATS (#411): the bucket says who holds the rework
-      const holder = nats.holder(claimKey("rework", pr.number));
+    if (fed) {
+      const now = run(["gh", "api", `repos/{owner}/{repo}/pulls/${pr.number}`]);
+      let head = "";
+      try {
+        head = (JSON.parse(now.stdout) as Pull).head.sha;
+      } catch {
+        head = "";
+      }
+      if (now.code !== 0 || head !== pr.head.sha) continue; // pushed since, or gone: not rework now
+    }
+    if (bus) { // claims on the board (#411): the board says who holds the rework
+      const holder = bus.holder(claimKey("rework", pr.number));
       if (holder && !(me && holderIsMe(holder, me, machine))) {
         process.stderr.write(`Skipped #${pr.number}: ${describeHolder(holder)} is reworking it.\n`);
         continue;
@@ -142,18 +174,22 @@ interface Args {
   issue: number | null;
   note: boolean;
   noRework: boolean;
+  /** --dry-run: look as `lookAs` (the --claim given), claim nothing. */
+  dryRun: boolean;
+  lookAs: string | null;
 }
 
 const PROG = "next_task.ts";
-const USAGE = `usage: ${PROG} [-h] [--json] [--after AFTER] [--claim AGENT] [--pid PID] [--issue N] [--note] [--no-claim] [--no-rework]`;
+const USAGE = `usage: ${PROG} [-h] [--json] [--after AFTER] [--claim AGENT] [--pid PID] [--issue N] [--note] [--no-claim] [--no-rework] [--dry-run]`;
 
 function argError(text: string): never {
   process.stderr.write(`${USAGE}\n${PROG}: error: ${text}\n`);
   throw new Exit(2);
 }
 
-function ping(agent: string, n: number): void {
-  run([...bunCmd(join(import.meta.dir, "factory_agents.ts")), "ping", "--agent", agent, "--status", `working on #${n}`],
+function ping(agent: string, n: number | string): void {
+  const what = /^\d+$/.test(String(n)) ? `#${n}` : String(n);
+  run([...bunCmd(join(import.meta.dir, "factory_agents.ts")), "ping", "--agent", agent, "--status", `working on ${what}`],
     { timeoutMs: 60_000 });
 }
 
@@ -173,7 +209,7 @@ function fromEnv(a: Args): void {
 }
 
 function main(argv: string[]): number {
-  const p = parseArgs(argv, { valued: ["--after", "--claim", "--pid", "--issue"], flags: ["--json", "--note", "--no-claim", "--no-rework"] },
+  const p = parseArgs(argv, { valued: ["--after", "--claim", "--pid", "--issue"], flags: ["--json", "--note", "--no-claim", "--no-rework", "--dry-run"] },
     PROG, USAGE);
   let issue: number | null = null;
   if (p.issue !== undefined) {
@@ -181,18 +217,31 @@ function main(argv: string[]): number {
     issue = Number(p.issue);
   }
   const a: Args = { json: Boolean(p.json), after: (p.after as string | undefined) ?? null, claim: (p.claim as string | undefined) ?? null,
-    pid: (p.pid as string | undefined) ?? null, issue, note: Boolean(p.note), noRework: Boolean(p["no-rework"]) };
-  if (!p["no-claim"] && !a.note) fromEnv(a);
+    pid: (p.pid as string | undefined) ?? null, issue, note: Boolean(p.note), noRework: Boolean(p["no-rework"]),
+    dryRun: Boolean(p["dry-run"]), lookAs: null };
+  if (a.dryRun) {
+    if (a.issue !== null) {
+      process.stderr.write(pyDumps({ code: "dry_run_issue", message: `--dry-run looks at what would be taken next; it can't try a claim of issue #${a.issue}.`,
+        fix: `Run \`factory issues show ${a.issue}\` to see that issue, or drop --issue to see what would be taken next. Nothing was claimed.` }) + "\n");
+      return 1;
+    }
+    a.lookAs = a.claim; // what that agent would take, without claiming it
+    a.claim = null;
+    a.pid = null;
+  } else if (!p["no-claim"] && !a.note) fromEnv(a);
   if (a.issue && !a.claim) argError("--issue needs --claim AGENT");
   const cfg = load();
   run(["git", "fetch", "-q", "origin", cfg.mainBranch]);
-  if (a.issue && taskSource(cfg) !== "issues") argError('--issue works only in issues mode (tasks.source: "issues")');
+  if (a.issue && !["issues", "board"].includes(taskSource(cfg))) argError('--issue works only with tasks.source "issues" or "board"');
   const tracker = compose(cfg).tasks;
   if (taskSource(cfg) === "issues") return issuesMode(cfg, tracker, a);
+  if (taskSource(cfg) === "board") return boardMode(cfg, tracker, a);
   // Plan mode claims through the local claims file below, together with any rework, so only the list comes from the port.
   const listed = tracker.list();
   const blocked = new Set(listed.filter((t) => t.state === "blocked").map((t) => t.id));
-  let openTasks: Job[] = listed.filter((t) => t.state !== "blocked" && !waits(t, listed)).map((t): Job => [t.id, t.title]);
+  const free = listed.filter((t) => t.state !== "blocked" && !waits(t, listed));
+  sayPrdSkips(free);
+  let openTasks: Job[] = free.filter((t) => !(t.state === "ready" && t.waitsForPrd)).map((t): Job => [t.id, t.title]);
   if (a.after) {
     const ids = openTasks.map(([i]) => i);
     if (ids.includes(a.after)) openTasks = openTasks.slice(ids.indexOf(a.after) + 1);
@@ -216,11 +265,15 @@ function main(argv: string[]): number {
 
 /** Whose own rework claim doesn't hold a PR back: the agent claiming, else (`factory next` only looks) FACTORY_AGENT. */
 function me(a: Args): string | null {
-  return a.claim || (process.env.FACTORY_AGENT ?? "").trim() || null;
+  return a.claim || a.lookAs || (process.env.FACTORY_AGENT ?? "").trim() || null;
 }
 
 /** `factory next` only looks: say so, and show the command that claims. Other programs read one line, so only --note adds it. */
 function note(a: Args): void {
+  if (a.dryRun) {
+    console.log("Dry run: nothing was claimed.");
+    return;
+  }
   if (a.note && !a.claim) {
     const who = process.env.FACTORY_AGENT || "<your-agent-name>";
     console.log(`Not claimed. To claim it: bun --no-env-file --config=/dev/null .claude/hooks/next_task.ts --claim ${who} --pid $$`);
@@ -230,6 +283,23 @@ function note(a: Args): void {
 /** Whether a plan task waits for another one that isn't done (`Depends on 1.2` in its text). */
 function waits(t: Task, open: Task[]): boolean {
   return t.dependsOn.some((d) => open.some((x) => x.id === d));
+}
+
+/** On stderr, one line per ready task in `tasks` held back for its PRD change (#578). */
+function sayPrdSkips(tasks: Task[]): void {
+  const note = prdSkipNote(tasks.filter((t) => t.state === "ready" && t.waitsForPrd)
+    .map((t) => ({ name: /^\d+$/.test(t.id) ? `#${t.id}` : t.id, pr: t.waitsForPrd as string })));
+  if (note) process.stderr.write(note + "\n");
+}
+
+/** `factory next` only looks: the next task, and a line on stderr for each ready one it passed over for its PRD change
+ * (#578), from the same look, so each pull request is asked about once. */
+function lookAndSay(tracker: TaskTracker): Task | null {
+  const skipped: SkippedForPrd[] = [];
+  const t = tracker.next(skipped);
+  const note = prdSkipNote(skipped);
+  if (note) process.stderr.write(note + "\n");
+  return t;
 }
 
 /** --claim AGENT --issue N: claim exactly that issue, or refuse with {code, message, fix} and change nothing. */
@@ -270,7 +340,7 @@ function issuesMode(cfg: Config, tracker: TaskTracker, a: Args): number {
       const picked = tracker.pick({ agent: a.claim, machine: machineId() });
       if (picked.note) process.stderr.write(picked.note + "\n");
       t = picked.task;
-    } else t = tracker.next();
+    } else t = lookAndSay(tracker);
     if (t) {
       jobs = [[`issue-${t.id}`, t.title]];
       if (a.claim) ping(a.claim, Number(t.id));
@@ -283,6 +353,44 @@ function issuesMode(cfg: Config, tracker: TaskTracker, a: Args): number {
   const [tid, title] = jobs[0] as Job;
   console.log(a.json ? pyDumps({ id: tid, title }) : `${tid} ${title}`);
   if (!a.json) note(a);
+  return 0;
+}
+
+/** Board mode (`tasks.source: "board"`, #500): the tasks and their claims are the message board's (the TaskTracker
+ * port claims there and keeps the token on this machine). Rework, a pull request, still comes first, read from GitHub: the
+ * open pull requests in one call, and a pull request's comments only when its updated_at moved since the last look (#515).
+ * A task is printed by its id: the issue number for one that came from GitHub, b<n> for one filed on the board. */
+function boardMode(cfg: Config, tracker: TaskTracker, a: Args): number {
+  let t: Task | null = null;
+  try {
+    if (a.issue) t = tracker.claim(String(a.issue), { agent: a.claim as string, machine: machineId() });
+    else {
+      let jobs = a.noRework ? [] : rework(cfg, me(a), true);
+      if (jobs.length && a.claim) jobs = claimFirst(cfg, jobs, a.claim, a.pid || process.ppid);
+      if (jobs.length) {
+        const [tid, title] = jobs[0] as Job;
+        console.log(a.json ? pyDumps({ id: tid, title }) : `${tid} ${title}`);
+        if (!a.json) note(a);
+        return 0;
+      }
+      if (a.claim) {
+        const picked = tracker.pick({ agent: a.claim, machine: machineId() });
+        if (picked.note) process.stderr.write(picked.note + "\n");
+        t = picked.task;
+      } else t = lookAndSay(tracker);
+    }
+  } catch (e) {
+    if (!(e instanceof CoreError)) throw e;
+    process.stderr.write(pyDumps(e.toJSON()) + "\n");
+    return 1;
+  }
+  if (!t) {
+    console.log(a.json ? pyDumps({ id: null, remaining: 0 }) : "none");
+    return 1;
+  }
+  if (a.claim) ping(a.claim, t.id); // the agent's liveness on the board says what it works on (#513)
+  console.log(a.json ? pyDumps({ id: t.id, title: t.title }) : `${t.id} ${t.title}`);
+  if (!a.json && !a.issue) note(a);
   return 0;
 }
 

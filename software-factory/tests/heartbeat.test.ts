@@ -691,6 +691,14 @@ test("ls shows local agents from the state file and the others from github", () 
   expect(text).toContain("State");
 });
 
+test("with the tasks on the board, ls says the missing daemon reports to the board, not GitHub (#520)", () => {
+  const issues = ls(world()).stdout;
+  expect(issues).toContain("nothing reports to GitHub while an agent waits");
+  const board = ls(world({ tasks: { source: "board" } })).stdout;
+  expect(board).toContain("nothing reports to the message board while an agent waits");
+  expect(board).not.toContain("GitHub while");
+});
+
 test("ls reads this machine without asking github and caches the others", () => {
   const w = world();
   fleet(w);
@@ -1034,7 +1042,7 @@ test("ls keeps this machine's down row when GitHub says the same machine", () =>
   expect(taytuRows(w)).toEqual([["down", "this machine", "local"]]);
 });
 
-test("ls says which of this machine's rows its names file expects, so the cockpit lists those when they are down", () => {
+test("ls says which of this machine's rows its names file expects, so the web UI lists those when they are down", () => {
   const w = world({ agentIssue: false }); // this machine's names file names taytu, which does not run
   w.addAgentIssue(91, "kassa", "working", w.clock - 30, "bbbb2222", true);
   w.startLoop("haile"); // runs here without being in the names file
@@ -1054,5 +1062,37 @@ test("ls keeps this machine's down row when another machine last said down or we
     w.addAgentIssue(92, "taytu", state, w.clock - ago, "bbbb2222", true);
     w.cycle();
     expect(taytuRows(w), state).toEqual([["down", "this machine", "local"]]);
+  }
+});
+
+// --- Claude's usage limit (#614) ----------------------------------------------------------------------------------
+
+test("the loop's wait on Claude's limit reads as waiting on the Claude limit", () => {
+  const got = H.parseWait("bun --no-env-file --config=/dev/null /p/.claude/hooks/factory_claude_limit.ts wait --name taytu");
+  expect([got?.on, got?.text]).toEqual(["claude-limit", "the Claude limit"]);
+  expect(H.parseWait("bun /p/.claude/hooks/factory_claude_limit.ts check --since 1 --name taytu")).toBeNull();
+  const d = H.derive({ alive: true, task: "issue-42", wait: { on: "claude-limit", text: "the Claude limit until 16:00" } });
+  expect([d.state, d.detail, d.on, d.task]).toEqual(["waiting", "waiting on the Claude limit until 16:00", "claude-limit", "42"]);
+});
+
+test("ls shows a loop waiting on Claude's limit with the reset time from the shared file (#614)", () => {
+  const w = world({ agentIssue: false });
+  const folder = tmp();
+  writeExe(join(folder, "factory_claude_limit.ts"), "#!/bin/sh\nsleep 600\n");
+  const script = writeExe(join(folder, "factory-loop.sh"), `#!/bin/sh\nD=$(dirname "$0")\n"$D/factory_claude_limit.ts" wait --name taytu &\nsleep 600 &\nwait\n`);
+  const p = Bun.spawn([script], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  try {
+    w.claimCheckout("taytu", p.pid);
+    Bun.sleepSync(300); // let the shell start its children
+    const reset = w.clock + 2 * 3600;
+    write(join(w.stateHome, `${w.repo}-factory`, "claude-limit.json"), JSON.stringify({ at: w.clock, reset, until: reset, window: "five_hour",
+      pattern: "quota-rejected", text: "You've hit your limit", by: "taytu" }));
+    const out = w.cli("factory_agents", ["ls", "--json", "--local"], undefined, { TZ: "UTC" });
+    expect(out.code, out.out).toBe(0);
+    const row = (JSON.parse(out.stdout) as { agents: Array<Record<string, unknown>> }).agents.find((r) => r.name === "taytu");
+    expect([row?.state, row?.detail, row?.on]).toEqual(["waiting", `waiting on the Claude limit until ${iso(reset).slice(0, 10) === iso(w.clock).slice(0, 10) ? iso(reset).slice(11, 16) : iso(reset).slice(0, 10) + " " + iso(reset).slice(11, 16)}`, "claude-limit"]);
+  } finally {
+    sh(["pkill", "-P", String(p.pid)]);
+    p.kill(9);
   }
 });

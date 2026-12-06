@@ -9,6 +9,8 @@
 //   factory update --archive F [--sums S]
 //                                the same from a release archive on disk (no network); only writes the archive's files
 //   factory rollback             back to the release that was installed before (offline, from the download cache)
+//   factory check-install        offline: is the install of the pinned release complete, by the release's own list of its
+//                                files (#520)? Warns with the fix when not; `factory` runs it on start after the pin changes
 //   factory migrate-to-release   a project linked to the my-skills submodule: replace the links the release owns with the
 //                                release's files, keep the links it does not ship, print the steps for the pull request
 //
@@ -23,7 +25,7 @@
 // Every error is `[code] message` and `Fix: ...`. Tests point FACTORY_RELEASE_API at a local fake of GitHub's API.
 import { createHash } from "node:crypto";
 import {
-  chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
+  chmodSync, closeSync, copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
   realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -39,6 +41,11 @@ export const DEFAULT_REPO = "deresegetachew/my-skills";
 export const PIN_PATH = ".claude/factory/release.json";
 export const PIN_SCHEMA = "factory-pin/1";
 export const MANIFEST_SCHEMA = "factory-release/1";
+/** The release's own list of the factory files it installs (#520), built by tools/build_release.ts into hooks/, which
+ * every client installs (even one older than #278), so an install an older client left incomplete can be told offline. */
+export const RELEASE_FILES = "hooks/factory_release_files.json";
+export const RELEASE_FILES_SCHEMA = "factory-release-files/1";
+export const INSTALLED_FILES_LIST = ".claude/hooks/factory_release_files.json";
 export const TAG_RE = /^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.]*))?$/;
 const SUM_RE = /^([0-9a-fA-F]{64}) [ *](\S.*)$/;
 const AGENT_ENV = ["FACTORY_AGENT", "FACTORY_LOOP", "CLAUDECODE"];
@@ -435,6 +442,27 @@ async function fetchArchive(repo: string, tag: string, release: Release | null, 
   return [archivePath, rel];
 }
 
+/** Keeps a release archive installed from disk in the download cache, as a download is kept (#537): the web UI's Add
+ * project, a rollback and another project on this machine can then install the same release offline. An archive the
+ * cache already holds for that release is never replaced. A cache that can't be written is only skipped. */
+export function keepInCache(repo: string, tag: string, archive: string): void {
+  const folder = cacheFolder(repo, tag);
+  const name = archiveName(tag);
+  const path = join(folder, name);
+  if (isFile(path)) return;
+  const sha = sha256File(archive);
+  try {
+    mkdirSync(folder, { recursive: true });
+    copyFileSync(archive, path + ".new");
+    writeFileSync(join(folder, "SHA256SUMS.new"), `${sha}  ${name}\n`);
+    renameSync(join(folder, "SHA256SUMS.new"), join(folder, "SHA256SUMS"));
+    renameSync(path + ".new", path);
+  } catch {
+    remove(path + ".new");
+    remove(join(folder, "SHA256SUMS.new"));
+  }
+}
+
 const ARCHIVE_NAME = /^software-factory-(\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?)\.tar\.gz$/;
 
 /** [tag, path] of a release archive given as a file (#175), after the same checksum check a download gets: the
@@ -576,7 +604,7 @@ export function readManifest(files: Files, version: string): Manifest {
  * plan() follows the manifest's rules first (#278). */
 export function classify(rel: string): ["engine" | "template", string] | null {
   if (rel === "factory" || rel === "factory-loop.sh") return ["engine", rel];
-  for (const [src, dst] of [["hooks/", ".claude/hooks/"], ["ci/", ".claude/ci/"]] as const) {
+  for (const [src, dst] of [["hooks/", ".claude/hooks/"], ["ci/", ".claude/ci/"], ["message-board/", ".claude/message-board/"]] as const) {
     if (rel.startsWith(src)) return ["engine", dst + rel.slice(src.length)];
   }
   if (rel.startsWith("kit/.claude/")) {
@@ -779,6 +807,40 @@ export function withAllow(data: Uint8Array, extras: string[]): Uint8Array {
   return new TextEncoder().encode(pyDumps(doc, { indent: 2, ensureAscii: false }) + "\n");
 }
 
+/** The project's allow entries put into the installed agents' settings now, as `factory update` puts them there (#540):
+ * the same bytes an update would write, and the pin's hash of the file follows when the file was the pinned copy, so the
+ * install still matches its pin. A link (a project on the submodule) or a missing file is left alone: the factory adds
+ * the entries when it starts an agent (#258). Returns the entries added. Throws bad_allow_list. */
+export function mergeAllow(root: string): string[] {
+  const path = join(root, SETTINGS_REL);
+  if (isLink(path) || !isFile(path)) return [];
+  const extras = projectAllow(root);
+  const data = new Uint8Array(readFileSync(path));
+  const merged = withAllow(data, extras);
+  if (merged === data) return [];
+  let doc: JsonObj | null = null;
+  try {
+    doc = obj(JSON.parse(new TextDecoder().decode(data)));
+  } catch {
+    return [];
+  }
+  const perms = doc ? obj(doc.permissions) : null;
+  const had = perms && Array.isArray(perms.allow) ? perms.allow : [];
+  const pin = readPin(root);
+  writeFileSync(path, merged);
+  if (pin && pin.files[SETTINGS_REL] === sha256Bytes(data)) {
+    pin.files[SETTINGS_REL] = sha256Bytes(merged);
+    try {
+      writeFileSync(join(root, PIN_PATH), pyDumps(pin, { indent: 2, sortKeys: true }) + "\n");
+    } catch (e) {
+      writeFileSync(path, data); // nothing half done: the settings go back to the bytes the pin still names
+      throw new FactoryError("pin_write_failed", `${PIN_PATH} couldn't be written (${errText(e)}), so ${SETTINGS_REL} was put back as it was.`,
+        `Make ${PIN_PATH} writable, then run it again (or run \`factory update\`, which adds the allow rules too).`);
+    }
+  }
+  return [...new Set(extras)].filter((e) => !had.includes(e));
+}
+
 /** Allow entries the project asks for that settings.json does not have yet (an update puts them there). */
 function allowProblems(root: string): string[] {
   let extras: string[];
@@ -816,6 +878,39 @@ export function pinnedProblems(root: string, pin: Pin): string[] {
   }
   return bad;
 }
+
+/** The release's list of its factory files as installed here ({target: sha256}), or null when there is none (a release
+ * built before #520) or it is for another version than the pin. */
+function releaseList(root: string, pin: Pin): Record<string, string> | null {
+  let doc: JsonObj | null;
+  try {
+    doc = obj(JSON.parse(readFileSync(join(root, INSTALLED_FILES_LIST), "utf8")));
+  } catch {
+    return null;
+  }
+  const files = doc ? obj(doc.files) : null;
+  if (!doc || doc.schema !== RELEASE_FILES_SCHEMA || doc.version !== pin.version || !files) return null;
+  return Object.fromEntries(Object.entries(files).filter((e): e is [string, string] => typeof e[1] === "string"));
+}
+
+/** Why the install of the pinned release is not complete by the release's own list of its files (#520): a file it
+ * ships that is missing or not in the pin, or one the pin records with another release's hash (an older client wrote
+ * it). Offline; empty when complete or when the release has no list. Local changes are pinnedProblems', not these. */
+export function installProblems(root: string, pin: Pin): string[] {
+  const list = releaseList(root, pin);
+  if (!list) return [];
+  const bad: string[] = [];
+  for (const [rel, sha] of Object.entries(list).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+    if (!isFile(join(root, rel))) bad.push(`${rel} is missing (${pin.tag} ships it)`);
+    else if (!(rel in pin.files)) bad.push(`${rel} is not in the pin (${pin.tag} ships it)`);
+    else if (rel !== SETTINGS_REL && pin.files[rel] !== sha) bad.push(`${rel} is not ${pin.tag}'s copy (an older release client wrote it)`);
+  }
+  return bad;
+}
+
+/** What the person runs to finish an incomplete install. */
+export const FINISH_FIX = "run `factory update` (it finishes the install from the release and checks it again; it is safe to repeat), " +
+  "or without the network `factory update --archive <software-factory-X.tar.gz> --sums <SHA256SUMS>`.";
 
 function writeFile(path: string, data: Uint8Array, mode: number): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -1057,7 +1152,31 @@ function refreshHeartbeat(root: string): string[] {
 }
 
 function refreshServices(root: string): string[] {
-  return [...refreshRunners(root), ...refreshHeartbeat(root)];
+  return [...refreshRunners(root), ...refreshHeartbeat(root), ...refreshBoard(root)];
+}
+
+/** The message board's schema after a release (#570): a release may bring migrations that change what the board's rules
+ * mean (004_waits_for), and they don't hold until applied. The release's own `factory board migrate --if-hub` runs: on the
+ * machine that runs the board it applies what is pending, under the board's migrate lock; on a machine that joined it
+ * changes nothing and warns, with the fix. Says nothing when this release has no board. A refusal stops the update with
+ * the board's fix; it is safe to repeat. */
+function refreshBoard(root: string): string[] {
+  const bin = join(root, ".claude", "message-board", "bin.ts");
+  if (!isFile(bin)) return [];
+  const p = run([process.execPath, "--no-env-file", "--config=/dev/null", bin, "migrate", "--if-hub"], { cwd: root, timeoutMs: 300_000 });
+  if (p.code !== 0) {
+    const last = splitLines(p.stderr.trim()).at(-1) ?? "";
+    let why = { message: last || `exit ${p.code}`, fix: "run `factory board status` to see why." };
+    try {
+      const e = JSON.parse(last) as { message?: unknown; fix?: unknown };
+      if (typeof e.message === "string" && typeof e.fix === "string") why = { message: e.message, fix: e.fix };
+    } catch {
+      // not the board's {code, message, fix}: the line as it is
+    }
+    throw new FactoryError("board_migrate_failed", `migrating the message board failed: ${why.message}`,
+      `${why.fix.replace(/[.\s]*$/, "")}; then run \`factory update\` again (it is safe to repeat).`);
+  }
+  return splitLines(p.stdout).map((l) => l.trim()).filter(Boolean);
 }
 
 /** Reinstall the CI runner services when this machine has some and they are older than the checkout. An update never
@@ -1096,7 +1215,7 @@ function tsProblem(path: string): string | null {
  * TypeScript on Bun (#252): each installed .ts must parse and each shell script must pass `bash -n`. A .py file a pin
  * still lists (one from a release before Bun) is only checked against its hash: it is not run any more. */
 export function verifyMachine(root: string, pin: Pin, runScripts = true): string[] {
-  const problems = pinnedProblems(root, pin);
+  const problems = [...pinnedProblems(root, pin), ...installProblems(root, pin)];
   const settings = join(root, SETTINGS_REL);
   if (isFile(settings)) {
     const text = readFileSync(settings, "utf8");
@@ -1198,7 +1317,7 @@ async function cmdVersion(args: Args): Promise<number> {
   const emit = args.json ? (_text = ""): void => undefined : (text = ""): void => console.log(text); // --json prints only the JSON
   emit("Software factory");
   if (pin) {
-    const bad = pinnedProblems(root, pin);
+    const bad = [...pinnedProblems(root, pin), ...installProblems(root, pin)];
     info.installed = { tag: pin.tag, ok: !bad.length, differs: bad };
     emit(`  Installed  ${pin.tag}` + (!bad.length ? "  (the files match the pin)" : `  (${bad.length} file(s) differ from the pin)`));
     for (const b of bad.slice(0, 8)) emit(`             - ${b}`);
@@ -1273,7 +1392,16 @@ async function cmdReleases(args: Args): Promise<number> {
 function checkClean(root: string, pin: Pin | null): boolean {
   const dirty = dirtyPaths(root);
   if (!dirty.length) return false;
-  const managed = pin ? new Set([...Object.keys(pin.files), ...(pin.templates ?? []), PIN_PATH]) : new Set<string>();
+  // the committed pin's files too: a release that drops a file leaves its deletion uncommitted (#520)
+  const committed = pin ? obj((() => {
+    try {
+      return JSON.parse(git(root, ["show", `HEAD:${PIN_PATH}`], false).stdout);
+    } catch {
+      return null;
+    }
+  })()) : null;
+  const committedFiles = committed && obj(committed.files) ? Object.keys(obj(committed.files) as JsonObj) : [];
+  const managed = pin ? new Set([...Object.keys(pin.files), ...committedFiles, ...(pin.templates ?? []), PIN_PATH]) : new Set<string>();
   if (pin && dirty.every((p) => managed.has(p))) return true; // only the factory's own files: fine if this turns out to be a repeat
   const shown = dirty.slice(0, 6).join(", ") + (dirty.length > 6 ? ` and ${dirty.length - 6} more` : "");
   throw new FactoryError("dirty_tree", `the working tree has uncommitted changes (${shown}).`,
@@ -1421,6 +1549,50 @@ export function notInstalled(root: string, pin: Pin, files: Files, manifest: Man
     .map((t) => isFile(join(root, t)) ? `${t} is not in the pin (${pin.tag} ships it)` : `${t} is missing (${pin.tag} ships it)`);
 }
 
+/** The release this client runs from when it was unpacked from its archive (#541): the folder `software-factory-<version>/`
+ * holds MANIFEST.json beside hooks/. Null for a client installed in a project or run from a checkout. */
+function unpackedRelease(): { folder: string; manifest: JsonObj } | null {
+  const folder = resolve(import.meta.dir, "..");
+  const path = join(folder, "MANIFEST.json");
+  if (!isFile(path)) return null;
+  try {
+    const manifest = obj(JSON.parse(readFileSync(path, "utf8")));
+    return manifest && manifest.schema === MANIFEST_SCHEMA ? { folder, manifest } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A manifest's identity: its version, its source commit and each file with its checksum. */
+function manifestKey(m: JsonObj): string {
+  const files = (Array.isArray(m.files) ? m.files : []).map((f) => obj(f) ?? {})
+    .map((f) => `${String(f.path)} ${String(f.sha256)}`).sort();
+  return JSON.stringify([m.version, m.source_commit, files]);
+}
+
+function shortCommit(m: JsonObj): string {
+  return typeof m.source_commit === "string" && m.source_commit ? m.source_commit.slice(0, 7) : "unknown";
+}
+
+/** The warning when `update <version>` ran from an unpacked release but installed a download that isn't it (#541):
+ * the person checked one archive and got another. Empty when they match, or when the client isn't an unpacked release. */
+function unpackedWarning(installed: Manifest, tag: string): string[] {
+  const here = unpackedRelease();
+  if (!here) return [];
+  const got = installed as unknown as JsonObj;
+  if (manifestKey(here.manifest) === manifestKey(got)) return [];
+  const version = String(here.manifest.version);
+  // the archive and SHA256SUMS sit beside the unpacked folder, outside the project the command runs in: both with their path
+  const archive = join(dirname(here.folder), `software-factory-${version}.tar.gz`);
+  const sums = join(dirname(here.folder), "SHA256SUMS");
+  return [
+    `  warning: ${tag} as published (commit ${shortCommit(got)}) was installed, not the release you unpacked: ` +
+      `${basename(here.folder)} (v${version}, commit ${shortCommit(here.manifest)}).`,
+    "  To install the archive you checked instead, run:",
+    `    bun --no-env-file --config=/dev/null ${join(here.folder, "hooks", "factory_release.ts")} update --archive ${archive} --sums ${sums}`,
+  ];
+}
+
 async function cmdUpdate(args: Args, rollback = false): Promise<number> {
   const root = projectRoot();
   const command = rollback ? "rollback" : "update";
@@ -1457,10 +1629,25 @@ async function cmdUpdate(args: Args, rollback = false): Promise<number> {
     tag = release.tag;
   }
   const same = Boolean(pin) && (pin as Pin).tag === tag;
-  const drift = same ? pinnedProblems(root, pin as Pin) : [];
+  if (same) expect = (pin as Pin).sha256 ?? null; // the same release: the cache holds it, and a download must be it
+  const localDrift = same ? pinnedProblems(root, pin as Pin) : []; // the project's own changes to the factory's files
+  // #520: the release's own list of its files says, offline, what an older client left out
+  const incomplete = same && !localDrift.length ? installProblems(root, pin as Pin) : [];
+  const drift = [...localDrift, ...incomplete];
   let unpacked: [string, Files, Manifest] | null = null;
   let unchecked: string | null = null;
-  if (same && !drift.length) {
+  if (incomplete.length) {
+    try {
+      const [archive] = local ? [local] : await fetchArchive(repo, tag, release, expect);
+      unpacked = [archive, ...unpack(archive, tag)];
+    } catch (e) {
+      if (!(e instanceof FactoryError) || !OFFLINE_CODES.includes(e.code)) throw e;
+      throw new FactoryError("incomplete_install", `the install of ${tag} is incomplete, and the release could not be fetched to ` +
+        `finish it (${e.message.replace(/\.+$/, "")}):\n` + incomplete.slice(0, 8).map((p) => "    - " + p).join("\n") +
+        (incomplete.length > 8 ? `\n    ... and ${incomplete.length - 8} more` : ""),
+        FINISH_FIX + " Nothing was changed.");
+    }
+  } else if (same && !drift.length) {
     // #278: the pin only lists what the client that wrote it installed. An older client's rules could leave out a file
     // the release ships, so the release's own plan is checked too, and such a file is repaired like any drift.
     try {
@@ -1473,7 +1660,9 @@ async function cmdUpdate(args: Args, rollback = false): Promise<number> {
       unchecked = e.message.replace(/\.+$/, "");
     }
   }
-  if (dirtyOk && (!same || drift.length)) {
+  // Finishing an incomplete install writes only what is missing or an older copy, never a file with local changes
+  // (those are localDrift), so the uncommitted files an older client's update left are fine (#520).
+  if (dirtyOk && (!same || localDrift.length)) {
     throw new FactoryError("dirty_tree", "the working tree has uncommitted changes to the factory's own files.",
       "commit them (or `git checkout -- .claude factory factory-loop.sh` to drop them), then run it again. Nothing was changed.");
   }
@@ -1487,6 +1676,7 @@ async function cmdUpdate(args: Args, rollback = false): Promise<number> {
       return [path, ...unpack(path, tag)];
     })();
     const installed = await installFiles(root, files, manifest, tag, sha256File(archive), pin, repo, false, args.tasks);
+    if (local) keepInCache(repo, tag, local);
     const goingBack = oldTag !== null && compareTags(tag, oldTag) < 0;
     if (same) {
       say(`  ${tag} was already installed; ${drift.length} file(s) differed from the pin or were missing, and were repaired:`);
@@ -1507,6 +1697,7 @@ async function cmdUpdate(args: Args, rollback = false): Promise<number> {
       } else if (!releases.length && !local) say("    (the release notes need the network; `factory releases` shows them later)");
     }
     say(`  Installed ${tag}: ${installed.added.length} new, ${installed.changed.length} changed, ${installed.removed.length} removed file(s).`);
+    if (!local && !rollback) for (const line of unpackedWarning(manifest, tag)) say(line);
     if (installed.stack) {
       for (const line of await stackLines(installed.stack)) say("  " + line);
       for (const line of tasksLines(args.tasks)) say("  " + line);
@@ -1528,6 +1719,15 @@ async function cmdUpdate(args: Args, rollback = false): Promise<number> {
   say("This machine");
   if (local) { // a file nobody published: its own scripts are not run on this machine
     say("  runner services: not refreshed from a local archive. If they are installed here, run `factory ci install` yourself.");
+    // the board's schema is the exception (#570): a local archive is how a machine off the network (the sandbox) is
+    // updated, and a board left behind its code reads its rules the old way. With --sums named, localArchive() has
+    // checked the archive against it (a mismatch installs nothing), so the release's own migrate runs, as online.
+    if (args.sums) {
+      for (const line of refreshBoard(root)) say("  " + line);
+    } else if (isFile(join(root, ".claude", "message-board", "bin.ts"))) {
+      say("  message board: not migrated from a local archive. If this machine runs the board, run `factory board migrate` yourself " +
+        "(or update again with `--sums SHA256SUMS`).");
+    }
   } else {
     for (const line of refreshServices(root)) say("  " + line);
   }
@@ -1549,8 +1749,32 @@ async function cmdUpdate(args: Args, rollback = false): Promise<number> {
   return 0;
 }
 
-const COMMANDS = ["version", "releases", "update", "rollback", "migrate-to-release", "check-own-repo"];
-const USAGE = "usage: factory [-h] {version,releases,update,rollback,migrate-to-release,check-own-repo} ...";
+/** `factory check-install` (#520): offline, is the pinned release's install complete by its own list of files? Warns
+ * on stderr with the fix and exits 0 (the `factory` command it runs before goes on); when complete it notes that in
+ * the git folder, so `factory` checks again only after the pin changes. */
+function cmdCheckInstall(): number {
+  const root = projectRoot();
+  const pin = readPin(root);
+  const bad = pin ? installProblems(root, pin) : [];
+  if (pin && bad.length) {
+    process.stderr.write(`factory: [incomplete_install] the install of ${pin.tag} is incomplete: ${bad.length} file(s) the release ` +
+      "ships are missing or older copies (a release client older than the release installed it by its own rules):\n" +
+      bad.slice(0, 8).map((p) => "    - " + p).join("\n") + (bad.length > 8 ? `\n    ... and ${bad.length - 8} more` : "") +
+      `\nFix: ${FINISH_FIX}\n`);
+    return 0;
+  }
+  try {
+    const stamp = join(resolve(root, git(root, ["rev-parse", "--git-common-dir"]).stdout.trim()), "factory", "install-checked");
+    mkdirSync(dirname(stamp), { recursive: true });
+    writeFileSync(stamp, (pin?.tag ?? "") + "\n");
+  } catch {
+    // only saves the next check
+  }
+  return 0;
+}
+
+const COMMANDS = ["version", "releases", "update", "rollback", "migrate-to-release", "check-own-repo", "check-install"];
+const USAGE = "usage: factory [-h] {version,releases,update,rollback,migrate-to-release,check-own-repo,check-install} ...";
 
 function usageError(text: string, sub?: string): never {
   process.stderr.write((sub ? `usage: factory ${sub} [-h] ...` : USAGE) + `\nfactory${sub ? " " + sub : ""}: error: ${text}\n`);
@@ -1572,7 +1796,7 @@ export function parseArgs(argv: string[]): Args {
   args.cmd = cmd;
   const flags: Record<string, string[]> = {
     version: ["--json"], releases: ["--all"], update: ["--release", "--verbose"], rollback: ["--verbose"],
-    "migrate-to-release": ["--verbose"], "check-own-repo": [],
+    "migrate-to-release": ["--verbose"], "check-own-repo": [], "check-install": [],
   };
   const valued = cmd === "update" ? ["--archive", "--sums", "--tasks"] : [];
   const positional = cmd === "update" || cmd === "migrate-to-release";
@@ -1615,6 +1839,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     if (args.cmd === "migrate-to-release") return await cmdMigrate(args);
+    if (args.cmd === "check-install") return cmdCheckInstall();
     return await cmdUpdate(args, args.cmd === "rollback");
   } catch (e) {
     if (e instanceof FactoryError) {

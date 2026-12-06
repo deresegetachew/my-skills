@@ -164,7 +164,7 @@ flowchart LR
         dm["Dev manager<br/>factory dev-manager loop"]
         loop["factory loop, loop -i<br/>or factory agent"]
         subgraph folders["One folder per agent"]
-            a1["menelik<br/>the project folder"]
+            a1["menelik<br/>project-agents/menelik"]
             a2["taytu<br/>project-agents/taytu"]
         end
         hooks["Hooks in every session<br/>start, before and after tools,<br/>stop, end"]
@@ -202,6 +202,13 @@ flowchart LR
 Each agent gets its own folder, so two agents never trip over each other's files. Waiting costs no tokens: a loop
 that has nothing to do sleeps instead of asking a model.
 
+With the [message board](docs/wiki/board.md#the-message-board) on (decision 0007), a Postgres on one machine that the
+others reach over Tailscale holds the tasks, their threads, the claims and the owner queue instead of the task issues;
+GitHub keeps the code, the pull requests, CI and the gate's labels, and a mirror of each task's state and of the owner
+queue. The agents talk to each other there too: claims, wake-ups and the pull request feed (there is no NATS). The
+hub's address lives only on each machine (`MB_URL`, or the url file that `factory board up` or `factory machine join`
+writes), never in the repo; the docs write it as `100.x.y.z`.
+
 <br>
 ## Where things stand
 
@@ -209,10 +216,22 @@ The factory is released in numbered versions; `v0.2.0` was the first full releas
 the newest. The `v0.1.0` pre-releases are the old Python factory, and `v0.2.0-alpha.1` was the first on Bun
 ([Updating from releases](docs/wiki/updating.md#updating-from-releases)).
 
+**The web UI is the one window** ([decision 0005](docs/decisions/0005-web-ui.md)). Run `factory ui` on your machine
+and open the address it prints (it carries a token). It shows every project, its board, pull requests, CI, the owner
+queue, the machines and a chat with each agent, and every action asks first. It listens on this machine only;
+`--host` adds its Tailscale address. The plain-text commands (`factory status`, `factory prs`, `factory follow`) and
+the Claude app with Remote Control still work. The terminal cockpit is gone.
+
+**The message board** is the factory's own record: the tasks, their threads, the claims and the owner queue, on a
+Postgres on one machine, mirrored to GitHub ([The message board](docs/wiki/board.md)). It is built; a project moves
+onto it when you choose ([Going live](docs/wiki/board.md#going-live)).
+
 Not built yet:
 
-- A custom screen. The Claude app, Remote Control and the plain-text commands (`factory status`, `factory prs`,
-  `factory agents ls`, `factory follow`) are the interface.
+- No tmux: agent loops will run as background services with a log file that `factory follow` reads (#526). Today some
+  sessions still start in tmux.
+- The web UI's first launch, Home, Activity, Integrations and phone layout (PRD, section 4.13). Factory settings,
+  Releases and updates and Maintenance are built (#456).
 - `factory bootstrap` runs on Linux only.
 - One command to bump the pin for a whole team.
 - A Slack or Mattermost bridge. It is an idea, not scheduled (PRD, sections 5 and 6).
@@ -233,8 +252,6 @@ The long parts of this guide are wiki pages in [`docs/wiki/`](docs/wiki). Each p
 - [The factory command](docs/wiki/commands.md): every `factory` subcommand and what it prints.
 - [Agent loops](docs/wiki/agent-loops.md): loops, tasks, live agents, messages, `factory follow` and `factory autostart`.
 - [Roles](docs/wiki/roles.md): the coding agent, the dev manager and the product owner.
-- [The cockpit](docs/wiki/cockpit.md): every agent in one window, answering owner asks, and talking to the dev manager
-  and the product owner.
 
 **Review and merge**
 
@@ -245,6 +262,7 @@ The long parts of this guide are wiki pages in [`docs/wiki/`](docs/wiki). Each p
 
 - [CI and the build cache](docs/wiki/ci.md): GitHub's runners or your own Mac, and a shared build cache.
 - [A sandboxed machine](docs/wiki/sandboxed-machine.md): `factory bootstrap` and security notes.
+- [The message board](docs/wiki/board.md): the factory's own record on Postgres: set it up, go live, go back.
 
 **Reference**
 
@@ -273,13 +291,16 @@ flowchart LR
 1. **Download and check the release.** From the [releases page](https://github.com/deresegetachew/my-skills/releases)
    take `software-factory-<version>.tar.gz` and `SHA256SUMS` into one folder outside the project, run
    `sha256sum -c SHA256SUMS`, and unpack the archive there.
-2. **Install it.** In the project's folder, in a terminal of your own (an agent session is refused), on a clean tree:
+2. **Install it.** In the project's folder, in a terminal of your own (an agent session is refused), on a clean tree,
+   install the archive you just checked:
 
    ```bash
-   bun --no-env-file --config=/dev/null <unpacked folder>/hooks/factory_release.ts update <version>
+   bun --no-env-file --config=/dev/null <unpacked folder>/hooks/factory_release.ts update --archive <folder>/software-factory-<version>.tar.gz --sums <folder>/SHA256SUMS
    ```
 
-   `<version>` is the release you unpacked (a pre-release is only taken by name). The release client needs only Bun,
+   Online, `... factory_release.ts update <version>` downloads that release from GitHub instead of using your archive;
+   run from an unpacked release, it warns when what it downloaded is not the archive you unpacked. A pre-release is only
+   taken by name. The release client needs only Bun,
    so it can install into a project that has no factory yet. It checks the archive's checksum, writes the shared files (`.claude/hooks`, `.claude/ci`, the agents, the
    skills, the agents' rules `.claude/factory/settings.json`, `factory`, `factory-loop.sh`) as real files, writes the pin `.claude/factory/release.json`
    and, on a first install, adds the templates you fill in, never over a file that exists. It commits nothing.
@@ -291,7 +312,8 @@ flowchart LR
   ([settings](docs/wiki/settings.md#factoryjson-settings)), or ask Claude to "set up the software factory" (the `software-factory` skill
   walks through it).
 - `CLAUDE.md`, from `CLAUDE.factory.md`: the project's rules.
-- The tasks: `docs/build-plan.md`, or [GitHub issues](docs/wiki/agent-loops.md#issues-mode) (`factory issues setup` makes the labels once).
+- The tasks: `docs/build-plan.md`, or [GitHub issues](docs/wiki/agent-loops.md#issues-mode) (`factory issues setup` makes the labels once),
+  or the [message board](docs/wiki/board.md#going-live) once the issues are imported.
 - `.github/workflows/ci.yml`: your stack's commands.
 - For a project with no PRD scaffold yet, `factory init` adds the role folders, the labels, the owner queue, a starter
   PRD and the PRD-change PR template, and adds nothing twice ([From an idea to a first milestone](docs/wiki/roles.md#from-an-idea-to-a-first-milestone)).
@@ -318,8 +340,8 @@ factory doctor                      # what's missing on this machine, and how to
 ### 5. Start the other roles
 
 Every role is a factory command ([Roles](docs/wiki/roles.md#roles)). The table above lists them. `factory loop -i` in a terminal with no
-role asks which role and which name. From the Claude app, reach a running session through Remote Control; there is no
-web console.
+role asks which role and which name. Then `factory ui` shows them all in a browser, and you can start, stop and talk to
+each one there. From the Claude app, reach a running session through Remote Control.
 
 ### Where to read next
 
@@ -340,9 +362,8 @@ software-factory/
   VERSION                       the release number (a `vX.Y.Z` tag must match it)
   hooks/                        every hook and every `factory_*.ts` command, next_task.ts, pr-gate.ts, check.ts ...
   ci/                           `factory ci`: ci.sh, the compose files, the runner image, entrypoint.sh
-  cockpit/                      the cockpit's Ink UI (decision 0002): a release bundles it into hooks/factory_cockpit_ink.js
-  plugins/                      adapters with npm packages (decision 0004): a release bundles each into hooks/plugins/<name>.js
   web/                          the web app `factory ui` serves (decision 0005): a release bundles it into hooks/factory_ui_app.js
+  message-board/                factory-message-board (decision 0007): tasks, claims, threads and events on Postgres; `factory board`
   tests/                        the tests (run with tools/run_tests.ts at the repo root)
   docs/                         reference pages (PRD.md, messages.md, manager-handover.md) and the wiki
     wiki/                       the long parts of this guide, one page per topic (links in the Wiki list above)
@@ -354,6 +375,7 @@ software-factory/
       dev-manager.md            the dev manager
       ci.md                     CI and the shared build cache
       sandboxed-machine.md      `factory bootstrap` and security notes
+      board.md                  the message board: set up, going live, going back
       settings.md               style guides and every `factory.json` setting
       kit-files.md              the files in the kit
       submodule.md              projects that use the submodule

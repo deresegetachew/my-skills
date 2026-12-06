@@ -12,14 +12,18 @@
 //                     `factory autostart` needs (#88): "autostart" (true/false), "autostartAgents" (names; default:
 //                     the names above) and "autostartReport" (false: no boot report on the agent's issue), and
 //                     "remoteControl" (false: sessions start without Remote Control; FACTORY_REMOTE_CONTROL wins).
-//                     `factory settings --local` shows and changes all of them.
+//                     `factory settings --local` shows and changes all of them, and "maxCodingAgents" (how many coding
+//                     agents `factory owner start` lets run here at once, #581). "teamPending" ({join, leave}: names) is
+//                     what the web UI's Team page chose for this machine before the change was merged; its next read
+//                     applies it to "agents" once this checkout has the change (factory_ui_settings.ts).
 //   <repo>.env        KEY=value lines `factory resume` loads for the agents it starts at boot (SOPS_AGE_KEY_FILE ...).
 //
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_machine.ts id                     print this machine's id
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_machine.ts show                   the id and the names this machine runs
 //   bun --no-env-file --config=/dev/null .claude/hooks/factory_machine.ts setup haile,tewodros   write the names file (issues mode: refuses a
 //                                                                             name another machine has live)
-//   bun --no-env-file --config=/dev/null .claude/hooks/factory_machine.ts remote                 1 or 0: whether sessions start with Remote Control
+//   bun --no-env-file --config=/dev/null .claude/hooks/factory_machine.ts add|join|ls|remove   see factory_machine_join.ts (#445)
+//   bun --no-env-file --config=/dev/null .claude/hooks/factory_machine.ts remote                1 or 0: whether sessions start with Remote Control
 // Errors are `{code, message, fix}` on stderr.
 import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
@@ -196,7 +200,7 @@ function setup(names: string): void {
   console.log(`${path}: ${mine.join(", ")}`);
 }
 
-function main(argv: string[]): void {
+async function main(argv: string[]): Promise<void> {
   const cmd = argv[0] ?? "show";
   if (cmd === "id") console.log(machineId());
   else if (cmd === "show") {
@@ -210,7 +214,11 @@ function main(argv: string[]): void {
   else if (cmd === "setup") {
     if (argv.length < 2) refuse("no-names", "No agent names were given.", "factory machine setup haile,tewodros");
     setup(argv[1] as string);
-  } else refuse("unknown-command", `unknown command ${pyRepr(cmd)}.`, "Use id, show or setup <names>.");
+  } else if (["add", "join", "leave", "ls", "remove"].includes(cmd)) {
+    const { machineMain } = await import("./factory_machine_join.ts"); // loaded here: it imports this file and the message board
+    const code = await machineMain(cmd, argv.slice(1));
+    if (code) throw new Exit(code);
+  } else refuse("unknown-command", `unknown command ${pyRepr(cmd)}.`, "Use id, show, setup <names>, add, join, leave, ls or remove.");
 }
 
 if (import.meta.main) await runMain(() => main(process.argv.slice(2)));

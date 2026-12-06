@@ -92,14 +92,16 @@ factory watch [--json]                     the seven checks on their own: one li
 (`factory_watch.ts`; `factory precheck` is its checks 1, 2 and the quiet agents and issues), reads labels and comments as
 the only truth, and starts a fresh one-item sub-manager for each item that needs a manager: `claude -p "/manage-pass pr-417"`
 on the manager settings profile, with the item's fact sheet and its thread note in the prompt. A sub-manager does its one item
-and exits. The orchestrator never starts a builder, and it never merges or reviews itself.
+and exits. The orchestrator never starts a builder, and it never merges or reviews itself. With the board on, an open
+question an agent asked the dev manager on the board is an item too, `board-m<id>` (see
+[the board](board.md)): its sub-manager answers it there.
 
 | # | Check | Goes to | Fires when |
 |---|---|---|---|
 | 1 | an unreviewed head commit | a sub-manager | the PR has no verdict or `pr-watch` for its head, and the commit is older than `manager.quietMinutes` (5) |
 | 2 | an open question | a sub-manager | a `factory-question` (or `factory-msg kind=question to=dev-manager`) has no later answer |
 | 3 | must-fix, red CI, a conflict | a sub-manager | the head was reviewed and the problem is older than `manager.staleMinutes` (15); red CI does not count when a must-fix on the head is newer than the CI result (#361) |
-| 4 | approved and green | a sub-manager to merge; the owner if the manager opened the PR | the verdict names the head and CI is green by the manager's rule |
+| 4 | approved and green | a sub-manager to merge; the owner queue if the manager opened the PR, or if only a person may merge it (it changes a `protected` file, or its description says "a person merges this one"), once per head (#474) | the verdict names the head and CI is green by the manager's rule |
 | 5 | an owner wait | the owner queue | a PR has had `roles.product-owner.workLabel` or `factory:needs-owner` for `manager.ownerWaitMinutes` (120) |
 | 6 | agents | a sub-manager (silent agent); the owner queue (down, or idle) | a coding agent is silent, down, or idle for `manager.agentIdleMinutes` (45) while tasks are ready |
 | 7 | queued CI | the owner queue | Actions runs queued for `manager.ciQueuedMinutes` (10), with "no runner online" when it can see that |
@@ -109,7 +111,13 @@ and exits. The orchestrator never starts a builder, and it never merges or revie
 that is not renewed expires after `manager.claimMinutes` (20). Two orchestrators (two machines) therefore never start the
 same item. A new head is a new key. The cap is `manager.maxSubManagers` (2) sub-managers at once, counting the ones this
 orchestrator started and the items other managers hold; the rest wait for the next cycle. `-i` runs one at a time.
-`manager.subManagerMinutes` (30) stops a sub-manager that runs too long. The marker formats are the ones #99 defines;
+`manager.subManagerMinutes` (30) stops a sub-manager that runs too long, the `-i` one you can type into too: the item is logged as
+"timed out, will retry" and the pass goes on to its next item (a board question that keeps timing out waits an hour after
+three starts). A sub-manager also ends once its item is resolved (#585): each time its session ends a turn, the Stop hook
+in the manager profile touches `<item>.turn` and the orchestrator reads the item again; when it no longer needs a manager
+(the question has its answer, the head has its verdict), the session, which then waits at its prompt, is ended. One
+past its time shows as `stuck` in `factory agents ls` and the web UI, with `factory owner stop <manager>-<item>`, which
+ends its Claude session and lets the pass go on. The marker formats are the ones #99 defines;
 `factory_lease.ts` is the small module behind them, to be replaced by #99's.
 
 **Thread notes.** The memory of a sub-manager is a comment on the task issue (on the PR when there is no issue):
@@ -123,8 +131,11 @@ at this pull request and did not review it*, the reason (a draft, a merge confli
 or no reason given) and the next step. Once per head commit. Claims, releases and the thread note do not count as a comment.
 When the reason is "no reason given" (the session ended with nothing a person or CI will change), the comment also carries
 `<!-- factory-review-failed sha=<head> -->` and the orchestrator asks the owner once (`id=review-failed-<pr>-<sha>`): that
-head is not started again, so later pull requests are not starved; a new commit is reviewed as usual. When more pull requests
-need a manager than there are places (`manager.maxSubManagers`), the ones whose CI is green go first.
+head is not started again, so later pull requests are not starved; a new commit is reviewed as usual. Whatever the reason, a
+skip on the head stops checks 1 and 3 from starting another sub-manager for that pull request until something changes (#474):
+a new commit, a CI result newer than the skip, or a comment after it from a person or an agent (claims and notes do not
+count). When more pull requests need a manager than there are places (`manager.maxSubManagers`), the ones whose CI is green
+go first.
 
 **What a sub-manager may run.** It runs headless on `.claude/manager/settings.json`, so anything the profile does not allow
 stops it. The verdict goes through `gh api -X POST repos/{owner}/{repo}/issues/<n>/comments` (a longer body from

@@ -29,8 +29,19 @@ On this page:
 - **`factory loop -i`**: interactive. Each task opens a Claude session with `/next-task <id>` already started. When
   the agent has opened its PR, it marks the task done and the session closes by itself. The loop then counts down
   10 seconds and starts the next task; type `q` and Enter to stop. If the session ends before the task is done
-  (`/exit`, a crash, a usage limit), the loop also carries on after the same 10 s countdown, so it never waits all
-  night for a key.
+  (`/exit`, a crash), the loop also carries on after the same 10 s countdown, so it never waits all night for a key.
+  If it ended on Claude's usage limit, the loop waits for the reset instead (see "Claude's limit" below).
+  **It carries on by itself** (#640): in tmux, beside each coding agent's session, the loop watches its screen. When the
+  task is marked done but the session is still open at an empty prompt a minute later, or when the session has sat at an
+  empty prompt with no task for `loop.idleNextTaskMinutes` (5; 0 turns this half off) while a task is ready
+  (`next_task.ts --no-claim`, asked at most once in that time), it types `/next-task` there. It never types into a prompt
+  box that holds text, while Claude works, or while a question waits in its picker.
+- **No questions in Claude Code's picker** (#644). Every factory session is denied the picker tool (`AskUserQuestion`,
+  the "1. … (Recommended) 2. … Enter to select" menu): a question there waits in a terminal nobody watches. A question
+  for the owner is an owner ask on the board (`factory board ask`), and the agent carries on with its recommended option
+  or parks the task. A session that still shows a picker (an older release, a permission prompt) is `waiting`, "asks
+  the owner: <question>", and Needs attention shows the question with each option as a button that types it there
+  (`factory say <name> --choose <n>`).
 - **`factory agent <name>`**: your own Claude session in that agent's folder, for manual work there (a fix by hand,
   a look around). The SessionStart hook claims the folder, runs the install (in a worktree) and `agentSetup`, sets the
   agent's ports and database, and (issues mode) registers the agent. Started with no other arguments, it says in one
@@ -53,8 +64,15 @@ and dashes:
 "agents": ["ada", "grace", "linus"]
 ```
 
-- The first agent works in the project folder. The others get git worktrees in `<project>-agents/<name>`, next to the
-  project, created on first use and reused after that.
+- Every agent works in its own git worktree, `<project>-agents/<name>`, next to the project, created on first use and
+  reused after that. The first agent too (#572): the project folder stays on the main branch, for you, the web UI, the
+  `factory` commands you run there and `factory update`, so they always run main's copy of the factory and its
+  `.claude/factory.json`, never an agent's branch.
+- **Moving from an older release**, where the first agent worked in the project folder: its loop takes its worktree the
+  next time it starts. A loop already running there finishes its current task first, then moves when it restarts
+  itself between tasks (which it does once main brings this release's `factory-loop.sh`); its branch and anything it
+  left in the project folder are not touched. `factory doctor` notes when the project folder is not on the main
+  branch, with the commands that put it back.
 - A new loop takes the first name that no live loop on this clone holds. `factory agent 2` means the second name.
 - **Several machines:** give each machine its own names, never in `factory.json`. Either
   `export FACTORY_AGENTS=menelik,taytu` in the shell profile, or run `factory machine setup menelik,taytu`, which writes
@@ -101,6 +119,14 @@ as defaults.
   in one line (`factory_remote.ts`). The old address still reads, but API writes to it answer `307`.
 - **Back to main.** The loop checks out `origin/main` (detached), cleans leftovers in agent worktrees (never in the
   project folder), updates the submodules and deletes local task branches whose task is done.
+- **Leftovers at start** (#640). A loop whose folder still has uncommitted changes from an earlier run that stop its
+  checkout of main (a half-done merge, a staged deletion) prints `[haile] can't start: leftover changes in its folder
+  <dir>` with `git status --short` and the fix, writes the reason where the heartbeat reads it (`factory agents ls`
+  shows `down: leftover changes in its folder <dir>`), and exits without touching them. Needs attention in the web UI shows "haile can't start:
+  leftover changes in its folder" with **Save them aside and start**, which runs `factory owner start <role> haile
+  --stash`: `git stash push -u -m "<reason>"` in that folder only, then the start. A folder that can't be brought to
+  main for another reason says so too, and any other stop before the first task gives its exit code. The web UI's Start
+  watches a started loop for a few seconds: one that stopped at once shows its reason and last lines, not "Started".
 - **Self-update.** If main brought a different `factory-loop.sh`, the loop restarts itself with the new one, as the
   same agent in the same folder. No need to stop and start it.
 - **Waiting.** When nothing is ready (every task done, blocked or taken), the loop checks again every `waitMinutes`
@@ -109,6 +135,18 @@ as defaults.
 - **GitHub's limit.** Every agent on the account shares GitHub's 5,000 calls an hour. When a lookup meets the limit,
   the loop says `GitHub limit reached; waiting until HH:MM UTC`, waits for the reset and carries on. A secondary limit
   or a network timeout is tried again after 1, 2, 4, 8, then 15 minutes. Neither counts as a failed pass.
+- **Claude's limit** (#614). Every agent on a Claude login shares its 5-hour and weekly usage limits. When a session
+  ends on one, the loop reads the session's last reply in its transcript (`factory_claude_limit.ts` lists the messages
+  it knows and where they were seen), says `Claude limit reached; waiting until HH:MM (local)`, writes the reset time to
+  `claude-limit.json` in the state folder and waits until then plus `claudeLimit.marginSeconds` (60). Every loop of the
+  project on the machine reads that file before it starts a session, so the others wait too instead of each finding the
+  limit. When the reset time can't be read, it waits `claudeLimit.waitMinutes` (30) and says so. While it waits the
+  agent shows `waiting on the Claude limit until HH:MM` (`factory agents ls`, the web UI), and Needs attention has one
+  item for the team. Ctrl-C and a stop end the wait. A session that ended on the limit doesn't count towards "came up 3
+  times in a row", and a pass that did isn't a failed one. `factory usage --window` shows the tokens of the last 5
+  hours and 7 days per agent. With `claudeLimit.softTokens5h` set, the loops also start no new task while the last 5
+  hours of this project's sessions used more than that (running sessions finish); Needs attention says so. The dev
+  manager's orchestrator, which runs no model itself, doesn't wait.
 - **Waiting for a PR slot** (issues mode). When the agent's issue has its branch pushed, no PR yet, and `maxOpenPRs`
   ready PRs are open, the loop waits and takes no new work. As soon as a slot frees, it gives the agent that issue
   again, and the session opens the PR. Nobody has to restart it.
@@ -140,6 +178,33 @@ rules stop agents editing it, so a change to it needs a person to merge.
 
 If the agents need an MCP server (a docs or design server, for example), add it to `.mcp.json` at the project root
 in a PR that a person merges. Check a new session with `/mcp`: it should list only the project's servers.
+
+<a id="when-the-board-is-on"></a>
+**When the message board is on** (#501). The board is on for a session when main's `.claude/factory.json` (as origin has
+it) says any of these:
+
+- `tasks.source` is `board`;
+- `messaging.transport` is `board`;
+- `messaging.transport` is not set, and this machine has a board set up (`MB_URL`, or the url file that `factory board up`
+  or `factory machine join` writes). A project that never chose a transport turns the board on just by running on such a
+  machine; set `messaging.transport` to `github` to keep it off there.
+
+Then a session gets exactly one server, `board`, and **the servers in main's `.mcp.json` are replaced**: none of them
+starts. Move what an agent needs from them elsewhere first, or keep the board off. The server is
+`bun .claude/message-board/bin.ts mcp --as <agent> --role <builder|manager> --session <id>`. A coding agent is the
+board's builder; the dev manager and the product owner are its managers. The board's URL reaches the server through its
+environment (MB_URL, or this machine's url file), never a command line. The agents' rules allow each role only its board
+tools (`mcp__board__board_prime` and the rest; the product owner, who never builds, has no claim tools), and the skills
+say which to use. The PR gate and the guard still read only GitHub. `/mcp` in a session should list only `board`.
+With the board on, the dev manager's loop also runs `factory board mirror` before each pass, so GitHub's copy of the
+board stays current (#502; a release without it skips this). A mirror pass that runs longer than 300 seconds is
+stopped (`--max-seconds`, #511), so it never stalls the pass; the next one sends the rest. After the mirror it runs
+`factory board sweep` (#513), stopped after 60 seconds: it closes the tasks whose pull request merged, the PRD change cards whose pull request merged (#578: their tasks become
+ready) and the epics whose tasks are all done (#536), then a claim whose agent went quiet goes back to ready. With
+`tasks.source: board` a builder's loop keeps its claim alive while the session runs: `factory_agents.ts keep` sends a
+heartbeat on the claimed task every 10 minutes (a third of the claim's 30) and stops when the session ends, so a long
+quiet build isn't swept. Setting the board up and moving a project onto it:
+[The message board](board.md#the-message-board).
 
 ### Practical notes
 
@@ -257,14 +322,25 @@ sub-manager only when `precheck` finds an item.
 
 ### Measuring it
 
-`factory usage` reads Claude Code's own session logs on this machine (`~/.claude/projects/`, the project folder
-and every agent worktree, with their subagents) and prints tokens per task: fresh input (what missed the cache),
-cache reads, output and the cache hit rate. Each reply counts once; a session belongs to the task branch it spent
-most replies on.
+`factory usage` reads Claude Code's own session logs on this machine and prints tokens per task: fresh input (what
+missed the cache), cache reads, output, the cache hit rate and the cost. Claude Code keeps a session's log in the home
+folder of the user that runs it, under `.claude/projects/<the session's folder with / and . as ->`; `factory usage`
+reads those of the project folder, every agent's worktree (`<project>-agents/<name>`) and every other worktree of the
+repository, with their subagents, the same from the project folder or a worktree (#571). It looks in your Claude Code
+folder (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`), in the project folder owner's when that is another
+user (a sandbox's `factory` user), and in each folder of `usage.logFolders`. When it finds none it says where it
+looked and why (`usage_no_logs`), with the fix. Each reply counts once; a session belongs to the task branch it spent
+most replies on, else to the task its first prompt names (a dev manager's sub-manager: `Task issue: #n`). Cost is at
+Anthropic's API prices, for the models whose prices are known (`usage.prices` adds one); a subscription isn't billed
+per token. `--json` keeps each session too (id, task, agent, role, first and last reply, tokens, cost), to join to a
+task.
 
 ```sh
 factory usage                                # the last 7 days, per task
 factory usage --by agent                     # per subagent type: main, reviewer, test-writer, ...
+factory usage --by worker                    # per agent: the folder each session ran in
+factory usage --by day                       # per day (UTC)
+factory usage --by task                      # (the default) also each task's build time, working time, sessions, cost, CI runs and review rounds
 factory usage --by role                      # manager (/manage-pass, or the dev manager marker), product-owner (its marker), builder (all others)
 factory usage --since 2026-10-20 --until 2026-10-24 --record "baseline before token savings"
 ```
@@ -275,8 +351,8 @@ what the task cost.
 
 `--record` appends one row of per-task averages to `docs/factory-usage.md` (`usageLog`). Commit it, so every
 factory change has a before and after row and the next saving can be aimed where the tokens are. Run it on each
-machine that runs agents: the logs stay local. Compare like with like (tasks of a similar size), and use `/usage`
-or the console for money, since prices differ per model.
+machine that runs agents: the logs stay local. Compare like with like (tasks of a similar size); for what was
+actually billed, use `/usage` or the console.
 
 `factory report` adds what GitHub knows, the same on every machine: per task pull request opened in the last 7 days
 (`--since 2026-10-20` or `--since 30d`), the hours from the agent's claim to the PR (issues mode) and from the PR to
@@ -349,7 +425,7 @@ a task. A task whose text says `Depends on 1.2, 2.1` waits until those lines are
   unexpired claim for the PR's head wins, and a loop skips a PR another agent holds. The claim is released when the run
   ends (`factory release <agent>`, or the loop's own release posts `factory-rework-release`), counts for no more than
   `claimStaleHours` after it was posted, and means nothing once a new commit is pushed. `factory claims` lists them as
-  `rework` lines with the agent and machine, and the cockpit's Pull requests view shows who is reworking a PR.
+  `rework` lines with the agent and machine.
 
 ### Issues mode
 
@@ -384,6 +460,15 @@ Set `"tasks": { "source": "issues" }` in `factory.json`, and run `factory issues
   their branch) for `tasks.staleHours` (default 3). The dev manager checks the agent is really gone, then releases
   the issue back to ready.
 
+### Board mode
+
+Set `"tasks": { "source": "board" }` once the project's issues are on the message board (decision 0007). The board is
+then the record for tasks, their threads and the owner queue: `factory next` hands out the board's ready list (blocked
+and ready are worked out from the tasks' links, and a cycle is refused), a claim is one transaction on the board, and
+agents use the board's tools ([When the message board is on](#when-the-board-is-on)). GitHub keeps the code, the pull
+requests, CI and the labels the PR gate reads, and `factory board mirror` keeps each issue's labels in step with the
+board. Setting it up, going live and going back: [The message board](board.md#the-message-board).
+
 <br>
 ## Live agents (issues mode)
 
@@ -409,6 +494,12 @@ current; the task never has to. Only an agent that has registered gets an issue,
 - **Where.** By default the issue says only the agent's slot. With `"tasks": { "showWhere": true }` it also posts
   the machine name and folder name.
 - The hooks never fail or slow a session: errors are ignored.
+- **On the message board** (`tasks.source: board`, #513) there are no agent issues: the same moments write the agent's
+  state to the board instead, as the value `<project>:agent:<name>` with a `signal.agent` event, and GitHub is not
+  asked. `factory agents list`, `factory agents sweep` and the agents part of `factory status` read it with the rules
+  above. The heartbeat daemon doesn't write there, so the hooks always ping. `factory agents sweep` marks a silent agent
+  down, then runs the board's sweep, which frees a claim whose time has passed and whose agent sent no heartbeat for
+  `tasks.downMinutes`; while a builder's session runs, the loop's heartbeat keeps its claim.
 
 ### The heartbeat daemon
 
@@ -420,10 +511,14 @@ which tmux session and Remote Control link it has, and when it last produced out
 
 | State | Meaning |
 |---|---|
-| `working` | Alive and holds a task, or its tmux session or transcript changed in the last 2 minutes (a dev manager reviewing, a coding agent on its PR) |
-| `waiting` | Alive and deliberately blocked in a `factory wait` (a PR slot, CI, an answer, a merge) |
-| `idle` | Alive, no task, and quiet for 2 minutes |
-| `down` | No live process holds its checkout (a killed session, a power cut after a reboot) |
+| `working` | Alive and holds a task, or its tmux session or transcript changed in the last 2 minutes (a dev manager reviewing, a coding agent on its PR); or a dev manager or product owner the owner is talking to (`factory talk`, the web UI's chat), doing "talking with the owner" |
+| `waiting` | Alive and deliberately blocked in a `factory wait` (a PR slot, CI, an answer, a merge); or its Claude session shows a question in its picker (#644): "asks the owner: <question>", on `owner`, with the question and its options in `ask` (`factory agents ls --json`) |
+| `idle` | Alive, no task, and quiet for 2 minutes. When its Claude session waits at its prompt (a `claude` process in its tmux session, the `❯` line on screen) the detail says "idle at its prompt", or "idle: a message is typed in its session but not sent" when the prompt box holds text (`prompt` in `factory agents ls --json`: `empty` or `unsent`, #591). Such a session never looks for work by itself: the loop looks only between sessions |
+| `down` | No live process holds its checkout and none runs in its tmux session (a killed session, a power cut after a reboot). A loop that stopped at start says why: "down: <reason>", with `down` (code, message, fix, lines) in `factory agents ls --json` (#640) |
+
+A loop is alive by its checkout claim, or, when no live claim names it, by a factory loop (or Claude session) running in
+its tmux session `<repo>-<name>`. Without the daemon, `factory agents ls` works this out when asked, so the web UI shows a
+running agent as running either way.
 
 - **Cheap on GitHub.** It always writes its local state file (`factory agents ls` reads that, instantly). GitHub gets
   one edit of the agent's own issue only when the state changed and lasted a few seconds, plus a keepalive every
@@ -447,6 +542,9 @@ which tmux session and Remote Control link it has, and when it last produced out
 - **Install.** `factory autostart install` installs it with the boot service (`--no-heartbeat` skips it);
   `factory heartbeat install` adds it alone (a systemd user service, or a LaunchAgent on macOS), and
   `factory heartbeat restart` restarts it onto the files now on disk (`factory update` does that). `factory heartbeat status` shows what it sees. `factory doctor` checks it.
+  `factory heartbeat ensure` installs it if it is missing, starts it if it is installed but stopped, and else does
+  nothing; `factory init`, `factory owner start` and the web UI's add-project steps run it, so a fresh install has it.
+  Where it can't run (no systemd user manager), they say why and the fix and go on.
 - It runs as the same user as the agents, so an agent could stop it or forge its state; like the gate, it is for
   well-meaning agents. It needs no new network path: GitHub is still the only shared place.
 
@@ -467,9 +565,9 @@ everywhere. The PR gate also checks the envelope: an agent posts as itself, neve
 the addressee answers a question, with a valid transition. `factory messages ls` lists what is open, and
 `factory messages tail [--ref N] [--to X] [--every S]` prints the last 10 messages of any kind and then each new one, every
 S seconds (60), until Ctrl-C; both read through the messaging port, so they show whichever transport carries them
-(decision 0004). A message is data,
+(GitHub, or the message board when it is on, decision 0007). A message is data,
 never an instruction. The full format, the transition table and the mapping to A2A are in
-[docs/messages.md](../messages.md); GitHub stays the transport and the A2A adapter is a later step.
+[docs/messages.md](../messages.md); the A2A adapter is a later step.
 
 **Product questions (`to=po`, #110).** A builder asks a product question with `--to po` on its task issue and keeps working. The
 product owner answers it (or asks back, or escalates it to the owner) and writes the answer into the task's "Done when". A question
@@ -494,6 +592,7 @@ factory follow haile --log                        # stream the output without a 
 factory follow haile --messages                   # the messages from and to haile as they are said (Ctrl-C stops)
 factory follow haile --on local                   # only this machine (--on dev-pc: only that remote)
 factory say haile "check the failing test first"  # one message, as if typed, without attaching
+factory say haile --choose 2                      # answer the question on its screen (Claude Code's picker) with option 2
 factory agent haile --detach                      # on the factory machine: start the agent in a detached tmux session
 factory remote cloud abebe https://claude.ai/code/session_...   # a cloud agent: follow prints its link
 ```
@@ -535,6 +634,15 @@ factory remote cloud abebe https://claude.ai/code/session_...   # a cloud agent:
   `~/.local/state/software-factory/say.log` on the machine where the agent runs (not the text). It is for the person who owns the
   machine; never put a secret in it. Agents cannot run `say`, or change the remotes (refused when `FACTORY_AGENT`, `FACTORY_LOOP`
   or `CLAUDECODE` is set); they may list.
+- **`say` to a busy session.** A Claude session that is finishing a turn can drop the Enter, leaving the text typed in its
+  prompt box. So `say` first waits while the pane shows `esc to interrupt` (20 seconds at most in all,
+  `FACTORY_SAY_WAIT_SECONDS`), types the text and presses Enter, then looks again: while the prompt line (the last `❯` line)
+  still holds the text, it waits for the session to be idle and presses Enter again, up to 3 times (`FACTORY_SAY_ENTERS`).
+  Claude Code's "How is Claude doing this session?" survey takes the keys typed under it, so `say` dismisses it (`0`)
+  first; sessions the factory starts in tmux also get `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`.
+  If the text is still there it stops with `say-unsent`: the text is typed in the box, so press Enter in the session
+  (`factory follow <agent>`), or send the same text again once the session is idle: when the prompt box already holds
+  exactly that text, `say` only presses Enter and never types it twice (#591).
 
 <br>
 ## After a reboot: `factory autostart`

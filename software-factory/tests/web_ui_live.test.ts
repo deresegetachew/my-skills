@@ -1,7 +1,7 @@
 // The web UI's agents and machines channels, live (#422): each agent with its role, machine, state (working on #n, idle,
 // down), its task and its last lines of output; each machine with its agents and the CI runners; GitHub's limit when it
 // is used up; start and stop through `factory owner start|stop` after a confirm; and a WebSocket that gets the new
-// state after a change, from the server's poll loop. The heartbeat file and the cockpit's cache are written by hand, gh
+// state after a change, from the server's poll loop. The heartbeat file and the snapshot's cache are written by hand, gh
 // is a fake, and `factory` is a fake that logs what it was asked.
 import { afterAll, expect, test } from "bun:test";
 import { readFileSync, rmSync } from "node:fs";
@@ -26,7 +26,7 @@ function live(): Project {
     hbRow("taytu", { state: "down", detail: "down", runs: "", session: null, pid: null }),
     hbRow("fasil", { kind: "dev-manager", state: "idle", detail: "idle" }),
   ]);
-  write(join(p.state, "cockpit.json"), JSON.stringify({
+  write(join(p.state, "snapshot.json"), JSON.stringify({
     generatedAt: new Date().toISOString(),
     tasks: { source: "issues", tasks: [{ id: "7", title: "Add the login page", state: "in-progress", holders: ["menelik"] }] },
     ci: { runners: [{ name: "work-m-here-1", status: "online", busy: true }, { name: "work-m-here-2", status: "offline", busy: false }] },
@@ -111,6 +111,22 @@ test("stop and start run the same commands factory runs: owner stop <name>, owne
   expect(start.status).toBe(200);
   expect(start.json.command).toBe("factory owner start dev-manager fasil");
   expect(readFileSync(p.factoryLog, "utf8").trim().split("\n")).toEqual(["owner stop menelik", "owner start dev-manager fasil"]);
+}, T);
+
+test("a dev manager's sub-manager is a sub-manager of its parent, on its item, and Stop runs owner stop for it (#585)", async () => {
+  const p = live();
+  heartbeat(p, [
+    hbRow("fasil", { kind: "dev-manager", state: "working", detail: "working" }),
+    hbRow("fasil-board-m12", { kind: "sub-manager", state: "stuck", detail: "stuck: on board-m12 for 83 min", session: null, runs: "",
+      parent: "fasil", item: "board-m12", stoppable: true }),
+  ]);
+  const ui = await startedOn(p);
+  const rows = agentsOf((await api(ui, "/api/projects/work/agents")).json);
+  expect(rows.find((a) => a.name === "fasil-board-m12")).toMatchObject({ role: "sub-manager", parent: "fasil", item: "board-m12",
+    stoppable: true, state: "stuck" });
+  const stop = await api(ui, "/api/projects/work/agents/fasil-board-m12/stop", { method: "POST", body: { confirm: true } });
+  expect(stop.status, JSON.stringify(stop.json)).toBe(200);
+  expect(stop.json.command).toBe("factory owner stop fasil-board-m12");
 }, T);
 
 test("start or stop of a name that isn't the project's agent is 404, and nothing runs", async () => {

@@ -48,30 +48,27 @@ jobs:
     if: ${{ !contains(fromJSON('["labeled","unlabeled"]'), github.event.action) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      # The message board's tests run against a real Postgres (decision 0007 point 10); MB_TEST_URL below points at it.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: factory
+          POSTGRES_PASSWORD: mb-ci-3c9f7a1e
+          POSTGRES_DB: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U factory"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4"
       - run: bun tools/check_skills.ts
-      - name: Plugins' packages
-        # Each plugin's own pinned packages (decision 0004): the type check and the plugins' tests import them.
-        run: |
-          for p in software-factory/plugins/*/; do
-            if [ -f "$p/package.json" ]; then (cd "$p" && bun install --frozen-lockfile); fi
-          done
-      - name: Install nats-server
-        # The NATS plugin's tests run against a real, pinned nats-server (decision 0004 point 5, #409).
-        env:
-          NATS_VERSION: v2.15.2
-          NATS_SHA256: 67cb8e10bc6f0c4b47f75a728529a20953dbae2a4f9a4a52ae8517d65ae303ff
-        run: |
-          f="nats-server-$NATS_VERSION-linux-amd64"
-          curl -fsSL -o "$RUNNER_TEMP/$f.tar.gz" "https://github.com/nats-io/nats-server/releases/download/$NATS_VERSION/$f.tar.gz"
-          echo "$NATS_SHA256  $RUNNER_TEMP/$f.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$f.tar.gz" -C "$RUNNER_TEMP"
-          mkdir -p "$RUNNER_TEMP/bin" && mv "$RUNNER_TEMP/$f/nats-server" "$RUNNER_TEMP/bin/"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Type check
         working-directory: software-factory
         run: |
@@ -79,7 +76,7 @@ jobs:
           bun x tsc --noEmit -p tsconfig.json
       - name: Factory tests
         env:
-          FACTORY_REQUIRE_NATS: "1"
+          MB_TEST_URL: postgres://factory:mb-ci-3c9f7a1e@127.0.0.1:5432/postgres
         run: |
           git config --global user.email ci@example.com
           git config --global user.name ci

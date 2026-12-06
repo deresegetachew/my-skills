@@ -2,9 +2,9 @@
 // Runs with a PATH of stub tools, so it doesn't depend on what this machine has installed.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
-import { doctor, hookLine, lines, machine, project } from "./doctor_support.ts";
+import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { basename, join } from "node:path";
+import { doctor, hookLine, lines, machine, project, stub } from "./doctor_support.ts";
 import { HOOKS, readmeAndWiki, runBun, SF, tmp, write } from "./support.ts";
 
 test("a good machine is all ok", () => {
@@ -285,4 +285,46 @@ test("doctor outside a git repo says where to run it", () => {
   expect(p.code).toBe(1);
   expect(p.stderr).toContain("factory doctor: run it inside the project's git repo.");
   rmSync(d, { recursive: true, force: true });
+});
+
+test("the machine's names that aren't agents are named with the right grammar", () => {
+  const d = project();
+  const one = lines(doctor(d, { ...machine(), FACTORY_AGENTS: "probe-agent" }), "fix").find((l) => l.includes("probe-agent"));
+  expect(one).toContain("probe-agent isn't in `agents` in .claude/factory.json");
+  const two = lines(doctor(d, { ...machine(), FACTORY_AGENTS: "probe-a,probe-b" }), "fix").find((l) => l.includes("probe-a"));
+  expect(two).toContain("probe-a, probe-b aren't in `agents` in .claude/factory.json");
+});
+
+test("with the message board, a missing heartbeat service is flagged with its name and the exact fix; an installed one is ok", () => {
+  const d = project({}, { agents: ["menelik", "taytu"], tasks: { source: "board" } });
+  const env = { ...machine(), FACTORY_AGENTS: "taytu", FACTORY_AUTOSTART_PLATFORM: "linux" };
+  // systemd's user manager answers, and the unit is not enabled
+  stub(env.PATH, "systemctl", '[ "$2" = is-enabled ] && exit 1; exit 0');
+  let p = doctor(d, env);
+  const name = `${basename(d)}-factory-heartbeat.service`;
+  const note = lines(p, "note").find((l) => l.includes("heartbeat"));
+  expect(note, p.stdout).toBeDefined();
+  expect(note).toContain(`${name} is not installed`);
+  expect(note).toContain("Fix: run `factory heartbeat install`");
+  stub(env.PATH, "systemctl", "exit 0");
+  p = doctor(d, env);
+  expect(lines(p, "ok").some((l) => l.includes("heartbeat daemon") && l.includes(name)), p.stdout).toBe(true);
+});
+
+// #568: a shell that is not a login shell lacks ~/.local/bin, where Claude Code's installer puts `claude`
+test("doctor says which claude it found: on the PATH, else ~/.local/bin; with none, where it looked", () => {
+  const d = project();
+  const env = machine();
+  let p = doctor(d, env);
+  expect(lines(p, "ok").some((l) => l.includes("Claude Code 2.1.310") && l.includes(join(env.PATH, "claude"))), p.stdout).toBe(true);
+  const local = join(env.HOME, ".local", "bin", "claude");
+  write(local, "#!/bin/sh\necho '2.1.311 (Claude Code)'\n", 0o755);
+  renameSync(join(env.PATH, "claude"), join(env.HOME, "claude.gone"));
+  p = doctor(d, env);
+  expect(lines(p, "ok").some((l) => l.includes("Claude Code 2.1.311") && l.includes(local)), p.stdout).toBe(true);
+  unlinkSync(local);
+  p = doctor(d, env);
+  const fix = lines(p, "fix").find((l) => l.includes("Claude Code"));
+  expect(fix, p.stdout).toBeDefined();
+  expect(fix).toContain("looked in: PATH, ~/.local/bin, ~/.claude/local");
 });

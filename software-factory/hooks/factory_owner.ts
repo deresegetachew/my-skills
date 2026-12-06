@@ -1,18 +1,26 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
-// `factory owner`: what the owner does by hand, as factory commands, so the cockpit and the command line share them
+// `factory owner`: what the owner does by hand, as factory commands, so the web UI and the command line share them
 // (US-6, #302). Each one is a thin wrapper over what exists.
 //
 //   factory owner merge <pr> [--head <sha>]  names the protected paths the PR touches, checks it is open, not a draft,
 //                                            mergeable and green (factory_ci_judge.ts), then merges it (a merge commit) pinned to
 //                                            its head (`gh pr merge --match-head-commit`). --head: only when the head is still
-//                                            that commit (the one the cockpit showed, #309), else `pr_changed`
+//                                            that commit (the one a screen showed, #309), else `pr_changed`
 //   factory owner label <n> <label> [--remove]
 //                                            adds (or removes) a label that exists on the repository
-//   factory owner answer <ask-id> <text>     answers an owner-queue ask with `<!-- factory-owner-answer id=<ask-id> -->`
+//   factory owner answer <ask-id> <text>     answers an owner-queue ask with `<!-- factory-owner-answer id=<ask-id> -->`; m<n> is
+//                                            board message n, a question an agent asked the owner (#549); with the
+//                                            owner queue on the message board (#502) it is written there first, then mirrored
+//                                            to the owner-queue issue (factory_board.ts)
 //   factory owner release <X.Y.Z>            tags main's commit vX.Y.Z and pushes the tag, when software-factory/VERSION
 //                                            on main says X.Y.Z (the release workflow then publishes it)
 //   factory owner start <role> [name]        starts `factory loop -i` as that role in its own tmux window on this machine,
-//                                            the step `factory loop -i` uses (factory_window.ts), without attaching (#309)
+//                                            the step `factory loop -i` uses (factory_window.ts), without attaching (#309).
+//                                            A name already running here is refused (`already_running`), and a coding
+//                                            agent past this machine's maxCodingAgents (`too_many_agents`, #581, #596). It makes sure
+//                                            the heartbeat daemon runs (`factory heartbeat ensure`) before it starts one.
+//                                            --stash (#640): the leftover changes in its own folder are saved aside first
+//                                            (`git stash push -u -m <reason>`), when its loop stopped for them
 //   factory owner stop <name>                ends that session's tmux session on this machine; one already ended is said so.
 //                                            A loop outside tmux (nohup, #395) is ended by its checkout claim's pid
 //
@@ -21,17 +29,18 @@
 // (manager_gate.ts) on the exact gh command it runs, and never a pull request that touches protected paths. Answers,
 // releases, starting and stopping stay the owner's. Every other factory session (a coding agent, the product owner) is
 // refused before anything is read or written. Errors are one JSON line `{code, message, fix}` on stderr.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { state as judgeState, JudgeError } from "./factory_ci_judge.ts";
-import { alive as claimAlive, type Claims, HOST, isLoop, stateDir as claimsDir } from "./factory_claims.ts";
-import { type Config, load, loadFromMain, toFloat } from "./factory_config.ts";
-import { processes } from "./factory_heartbeat.ts";
+import { agentFolder, clearDown, isLoop, readDown, stateDir as claimsDir } from "./factory_claims.ts";
+import { ownerQueueOnBoard } from "./core/compose.ts";
+import { type Config, load, loadFromMain } from "./factory_config.ts";
+import { ensureDaemon, processes } from "./factory_heartbeat.ts";
 import { type Comment, type Issue } from "./factory_issues.ts";
-import { Exit, pyDumps, pyQuote, run, runMain } from "./factory_lib.ts";
+import { Exit, isoUtc, pyDumps, pyQuote, run, runMain } from "./factory_lib.ts";
 import { breakMarkers, OWNER_QUEUE_TITLE, openOwnerAsks, ownerAskIds, trustedOf } from "./factory_prs.ts";
 import { TAG_RE } from "./factory_release.ts";
-import { running, sessionName, startLoop } from "./factory_window.ts";
+import { dropStale, endTree, liveSubs, type Sub } from "./factory_subs.ts";
+import { checkCap, loopPid, running, sessionName, startLoop } from "./factory_window.ts";
 
 const REPO = "repos/{owner}/{repo}";
 const VERSION_FILE = "software-factory/VERSION";
@@ -43,8 +52,10 @@ const USAGE = `factory owner <command>
                               add a label that exists on the repository to an issue or pull request (--remove: take it off)
   answer <ask-id> <text>      answer an ask in the owner queue ("Dev manager: needs the owner")
   release <X.Y.Z>             tag main vX.Y.Z and push the tag, when ${VERSION_FILE} on main says X.Y.Z
-  start <role> [name]         start a coding-agent, dev-manager or product-owner session (factory loop -i) in its own tmux
-                              window on this machine, without attaching
+  start <role> [name] [--stash]
+                              start a coding-agent, dev-manager or product-owner session (factory loop -i) in its own tmux
+                              window on this machine, without attaching (one already running is refused). --stash: save
+                              the leftover changes in its folder aside first (git stash push -u), when its loop can't start
   stop <name>                 end that session's tmux session on this machine (one already ended: nothing to stop)
 
 The owner runs these; the dev manager may merge and label, under the manager gate. Coding agents can't.`;
@@ -148,7 +159,7 @@ function merge(n: string, me: Who, seen: string | null): void {
   console.log(`PR #${n} ${str(pr.title)}`);
   if (seen !== null && !head.toLowerCase().startsWith(seen.toLowerCase())) {
     refuse("pr_changed", `#${n} changed since you looked: its head is now ${head.slice(0, 12)}, not ${seen.slice(0, 12)}.`,
-      `Look at it again (r in the cockpit's Pull requests view, or \`factory prs\`), then merge: factory owner merge ${n}`);
+      `Look at it again (the web UI's pull requests channel, or \`factory prs\`), then merge: factory owner merge ${n}`);
   }
   if (pr.state !== "open" || pr.merged === true) {
     refuse("pr_not_open", `Pull request #${n} is ${pr.merged === true ? "merged" : str(pr.state) || "not open"}.`, "Nothing to merge; `factory prs` lists the open ones.");
@@ -212,21 +223,32 @@ function label(n: string, name: string | undefined, remove: boolean, me: Who): v
 
 // --- answer ---------------------------------------------------------------------------------------------------------
 
-function answer(id: string | undefined, text: string): void {
-  if (!id) refuse("needs_id", "Say which ask you answer.", "`factory cockpit --needs` lists the open asks with their ids.");
+async function answer(id: string | undefined, text: string): Promise<void> {
+  if (!id) refuse("needs_id", "Say which ask you answer.", "`factory prs` lists the open asks with their ids.");
   if (!text.trim()) refuse("needs_text", `Write the answer to ${id}.`, `factory owner answer ${id} "yes, go ahead"`);
+  const cfg = load();
+  if (ownerQueueOnBoard(cfg)) {
+    // the board first (decision 0007 point 5); an ask the board doesn't have is answered on GitHub, as before
+    const { answerOnBoard } = await import("./factory_board.ts");
+    const done = await answerOnBoard(cfg, id, text);
+    if (done === "no-question") {
+      refuse("no_such_question", `There is no ask \`${id}\` and no question ${id.slice(1)} to the owner on the message board.`,
+        "`factory board queue` lists what waits for you, with each one's id.");
+    }
+    if (done !== "absent") return;
+  }
   const queue = apiAll<Issue & Row>(`${REPO}/issues?state=open`)
     .find((i) => str(i.title).startsWith(OWNER_QUEUE_TITLE) && !("pull_request" in i && i.pull_request));
   if (!queue) {
     refuse("no_owner_queue", `There is no open "${OWNER_QUEUE_TITLE}" issue, so there is nothing to answer.`,
-      "The dev manager opens it with its first ask; `factory cockpit --needs` shows what needs you.");
+      "The dev manager opens it with its first ask; `factory prs` shows what needs you.");
   }
   const comments = apiAll<Comment>(`${REPO}/issues/${queue.number}/comments`) as Row[];
   const asked = comments.flatMap((c) => ownerAskIds(str(c.body)));
   const open = openOwnerAsks(comments, trustedOf(load())).map(([slug]) => slug);
   if (!asked.includes(id)) {
     refuse("no_such_ask", `There is no ask \`${id}\` in #${queue.number}. Open: ${open.length ? open.join(", ") : "none"}.`,
-      "`factory cockpit --needs` lists the open asks with their ids.");
+      "`factory prs` lists the open asks with their ids.");
   }
   if (!open.includes(id)) {
     console.log(`${id} is already answered on #${queue.number}; nothing posted.`);
@@ -299,7 +321,7 @@ function release(given: string | undefined): void {
 
 // --- start and stop (#309) ------------------------------------------------------------------------------------------
 //
-// This machine's tmux, never the cockpit's own server: TMUX is dropped, so the session is where `factory follow`, `say`
+// This machine's default tmux server, never the one the caller may be inside: TMUX is dropped, so the session is where `factory follow`, `say`
 // and the heartbeat look for it.
 
 const ROLES = ["coding-agent", "dev-manager", "product-owner"];
@@ -311,28 +333,57 @@ function agentName(name: string | undefined, example: string): string {
   return name;
 }
 
-function start(role: string | undefined, name: string | undefined): void {
+/** `--stash` (#640): the leftover changes in `who`'s own folder (`<project>-agents/<name>`, never the project folder) are
+ * saved aside with `git stash push -u` before it starts, with the reason its loop gave as the message. Refuses, starting
+ * nothing, when that folder is not one of this repository's worktrees or the stash fails. */
+function stashLeftovers(who: string): void {
+  const dir = agentFolder(who);
+  const mine = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.trim();
+  const theirs = run(["git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (theirs.code !== 0 || theirs.stdout.trim() !== mine) {
+    refuse("no_folder", `${dir} is not one of this project's agent folders, so nothing was saved aside or started.`,
+      `Start ${who} without --stash: \`factory owner start <role> ${who}\`.`);
+  }
+  const status = run(["git", "-C", dir, "status", "--porcelain"]);
+  if (status.code === 0 && !status.stdout.trim()) {
+    console.log(`${dir} has no leftover changes; nothing to save aside.`);
+    clearDown(who);
+    return;
+  }
+  const why = readDown(who);
+  const message = `factory owner start --stash ${who}: ${why?.message ?? "leftover changes"} (${isoUtc(Date.now() / 1000)})`;
+  const r = run(["git", "-C", dir, "stash", "push", "-u", "-m", message]);
+  const left = run(["git", "-C", dir, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]);
+  if (r.code !== 0 || left.stdout.trim()) {
+    refuse("stash_failed", `The leftover changes in ${dir} could not be saved aside (${(r.stderr.trim().split("\n").pop() || "they are still there").slice(0, 160)}); nothing was started.`,
+      `Look at them with \`git -C ${dir} status\`, then commit, stash or remove them yourself and start ${who} again.`);
+  }
+  clearDown(who);
+  console.log(`Saved the leftover changes in ${dir} aside: \`git -C ${dir} stash list\` shows them ("${message}"), \`git -C ${dir} stash apply\` brings them back.`);
+}
+
+function start(role: string | undefined, name: string | undefined, stash = false): void {
   if (!role || !ROLES.includes(role)) {
     refuse("bad_role", `Say which role to start: ${ROLES.join(", ")} (got ${role ? `\`${role}\`` : "nothing"}).`,
       "factory owner start coding-agent taytu");
   }
+  if (stash && !name) refuse("bad_args", "--stash needs the agent's name: whose folder to tidy.", `factory owner start ${role} taytu --stash`, 2);
   delete process.env.TMUX;
-  startLoop(role, name === undefined ? "" : agentName(name, `factory owner start ${role} taytu`), ["-i"]);
-  console.log("`factory follow <name>` shows it, or Enter on it in the cockpit.");
-}
-
-/** The pid of `name`'s live loop on this machine, from its checkout claim, or null (#395). */
-function loopPid(name: string): number | null {
-  let data: Partial<Claims> = {};
-  try {
-    data = JSON.parse(readFileSync(join(claimsDir(), "claims.json"), "utf8")) as Partial<Claims>;
-  } catch {
-    return null;
+  const who = name === undefined ? "" : agentName(name, `factory owner start ${role} taytu`);
+  if (who && running(sessionName(who))) {
+    refuse("already_running", `${who} is already running in tmux session ${sessionName(who)}; nothing was started.`,
+      `Watch it with \`factory follow ${who}\`, or stop it first with \`factory owner stop ${who}\`.`);
   }
-  const claim = data.checkouts?.[name];
-  // only a claim made here: one from another host (or this one under an old name) holds a pid of another machine
-  if (!claim || claim.host !== HOST) return null;
-  return claimAlive(claim, toFloat(load().claimStaleHours ?? 6) ?? 6, true) ? Math.trunc(Number(claim.pid)) : null;
+  const pid = who ? loopPid(who) : null;
+  if (pid !== null) {
+    refuse("already_running", `${who} is already running on this machine (pid ${pid}, outside tmux); nothing was started.`,
+      `Stop it first with \`factory owner stop ${who}\`.`);
+  }
+  if (role === "coding-agent") checkCap(who);
+  if (stash) stashLeftovers(who);
+  for (const line of ensureDaemon()) console.log(line); // so the agent's state shows as it runs, from its first minute
+  startLoop(role, who, ["-i"]);
+  console.log("`factory follow <name>` shows it, or its channel in `factory ui`.");
 }
 
 /** Ends a loop that runs outside tmux (nohup, a plain terminal): what runs below it, then the loop itself. */
@@ -360,13 +411,35 @@ function stopProcess(name: string, pid: number): void {
     }
   }
   console.log(`Stopped ${name} (pid ${pid}, outside tmux). Its task stays claimed for it: start it again to go on, ` +
-    `or \`factory release ${name}\` to give its claims back.`);
+    "or use Release on its task in the web UI to give it back.");
+}
+
+/** Ends a dev manager's one-item sub-manager that has no tmux session of its own (#585): its Claude session, which the
+ * orchestrator started. The orchestrator then goes on with its pass; the item comes back at a later one. */
+function stopSub(base: string, name: string, sub: Sub): void {
+  if (sub.claude === null) {
+    dropStale(base, name); // a .claude file that names no Claude session of this run is left from an earlier one
+    refuse("sub_unreachable", `${name} (${sub.manager}'s sub-manager on ${sub.item}) runs, but its Claude session can't be ` +
+      "found: it was started by an older release, or it is just starting. Nothing was stopped.",
+      `Wait for manager.subManagerMinutes to stop it, or stop ${sub.manager} itself: \`factory owner stop ${sub.manager}\`.`);
+  }
+  endTree(sub.claude);
+  console.log(`Stopped ${name}, ${sub.manager}'s sub-manager on ${sub.item} (Claude pid ${sub.claude}). ${sub.manager} goes ` +
+    "on with its pass; the item comes back at a later one.");
 }
 
 function stop(name: string): void {
   delete process.env.TMUX;
   const session = sessionName(name);
   if (!running(session)) {
+    const base = join(dirname(claimsDir()), "factory-manager");
+    const sub = liveSubs(base).get(name);
+    if (sub) return stopSub(base, name, sub);
+    if (dropStale(base, name).length) { // its files are left from a run that ended; their pids may be another program's now
+      refuse("sub_unreachable", `${name} isn't running: its pid files were left by a run that ended, and their numbers ` +
+        "now belong to other programs, so nothing was stopped. The files are removed.",
+        `Nothing to do. \`factory agents ls\` shows what runs; \`factory owner stop <dev manager>\` stops a dev manager.`);
+    }
     const pid = loopPid(name);
     if (pid !== null) return stopProcess(name, pid);
     console.log(`${name} is not running on this machine (no tmux session ${session}); nothing to stop.`);
@@ -378,7 +451,7 @@ function stop(name: string): void {
       `Run \`tmux ls\` to see it, then \`tmux kill-session -t ${session}\`.`);
   }
   console.log(`Stopped ${name} (tmux session ${session}). Its task stays claimed for it: start it again to go on, ` +
-    `or \`factory release ${name}\` to give its claims back.`);
+    "or use Release on its task in the web UI to give it back.");
 }
 
 // --- the command ----------------------------------------------------------------------------------------------------
@@ -396,7 +469,7 @@ function mergeArgs(rest: string[]): [string, string | null] {
   return [number(words[0], "pull request", "factory owner merge 12"), sha];
 }
 
-export function main(argv: string[]): number {
+export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "help" || cmd === "-h" || cmd === "--help") {
     console.log(USAGE);
@@ -413,11 +486,13 @@ export function main(argv: string[]): number {
   }
   else if (cmd === "start" || cmd === "stop") {
     if (me === "dev-manager") ownerOnly(cmd === "start" ? "Starting a session" : "Stopping a session");
-    if (rest.length > (cmd === "start" ? 2 : 1)) {
+    const stash = cmd === "start" && rest.includes("--stash");
+    const words = stash ? rest.filter((w) => w !== "--stash") : rest;
+    if (words.length > (cmd === "start" ? 2 : 1)) {
       refuse("bad_args", `factory owner ${cmd} takes ${cmd === "start" ? "a role and a name" : "one name"}, not \`${rest.join(" ")}\`.`,
         cmd === "start" ? "factory owner start coding-agent taytu" : "factory owner stop taytu", 2);
     }
-    if (cmd === "start") start(rest[0], rest[1]);
+    if (cmd === "start") start(words[0], words[1], stash);
     else stop(agentName(rest[0], "factory owner stop taytu"));
   } else if (cmd === "label") {
     const remove = rest.includes("--remove");
@@ -425,7 +500,7 @@ export function main(argv: string[]): number {
     label(number(words[0], "issue or pull request", "factory owner label 12 factory:ready"), words[1], remove, me);
   } else if (cmd === "answer") {
     if (me === "dev-manager") ownerOnly("Answering the owner queue");
-    answer(rest[0], rest.slice(1).join(" "));
+    await answer(rest[0], rest.slice(1).join(" "));
   } else {
     if (me === "dev-manager") ownerOnly("Publishing a release");
     release(rest[0]);

@@ -73,15 +73,17 @@ factory settings unstage [maxOpenPRs]                 # drop one staged change, 
 factory settings --local set remoteControl off        # the machine scope (below)
 ```
 
-Staging (#306) is how the cockpit collects changes: each `set --stage` is kept in the git directory, not in the
+Staging (#306) is how changes are collected: each `set --stage` is kept in the git directory, not in the
 file, and `factory settings pr` puts them all in one pull request. It builds that on the main branch as `origin` has it
 now, in a temporary worktree, so it works from any checkout and after main has moved on. It checks each staged value
 again first: if one is no longer valid (or no longer a setting) it stops, opens nothing and says which to `unstage`.
 Machine settings (`--local`) are saved at once, never staged.
 
-`validate` fails on: a regex that does not compile, a `tasks.source` that is not `plan` or `issues`, a duplicate or
-invalid agent name, an integer below its minimum (`maxOpenPRs`, `portStep` ... at least 1), a `prd`, `plan` or
-`decisions` path that does not exist, a bad `models`, `styles` or `agentEnv` value, and `agentEnv` ports that collide
+`validate` fails on: a regex that does not compile, a `tasks.source` that is not `plan`, `issues` or `board`, a
+`messaging.transport` that is not `github` or `board` (`nats` was removed, #504: the fix is
+`factory settings set messaging.transport board`), a
+duplicate or invalid agent name, an integer below its minimum (`maxOpenPRs`, `portStep` ... at least 1), a `prd`,
+`plan` or `decisions` path that does not exist, a bad `models`, `styles` or `agentEnv` value, and `agentEnv` ports that collide
 across the agents' slots. A key that is not a setting is only a warning (probably a typo); it is kept and ignored.
 Saving keeps the file readable: key order and `_about` entries stay, the file's own indent is kept, and the write is
 atomic.
@@ -95,7 +97,10 @@ Reading (`list`, `get`, `help`, `diff`, `validate`) stays allowed. Nothing merge
 **Machine scope** (`factory settings --local ...`, section 10 of the menu). Some settings belong to a machine, not the
 project, so they live in its own file outside the repo (`factory machine show` prints where) and are never committed:
 `agents` (the names this machine runs; `FACTORY_AGENTS` overrides), `remoteControl` (start sessions with Remote Control;
-`FACTORY_REMOTE_CONTROL=0|1` overrides), `autostart`, `autostartAgents` and `autostartReport`. The order of precedence
+`FACTORY_REMOTE_CONTROL=0|1` overrides), `autostart`, `autostartAgents` and `autostartReport`. The web UI's sign-in
+settings (`ui.signIn.*`, #542, listed under Web UI) are machine settings too: who may sign in with a code sent by email
+is never committed. The mail sender for those codes, with its key or password, is not a setting at all: `factory ui mail
+set` keeps it in `ui/mail.json` in the machine settings folder (mode 600), and nothing prints the secret. The order of precedence
 is the defaults in `factory_config.ts`, then the project file, then the machine file (machine keys only), then the
 environment.
 
@@ -125,6 +130,8 @@ change the table there, not here. `factory settings help <key>` has the long hel
 | `artifacts.info` | str | `""` | A command that prints JSON {title, updated, version} for the artifact `{url}`, for `factory artifacts status` and `factory doctor`. Empty: they say they can't tell whether a copy is older. |
 | `notes` | str | `".claude/factory/notes"` | The folder of project notes for the shared agents and skills. |
 | `usageLog` | str | `"docs/factory-usage.md"` | Where `factory usage --record` appends its rows (commit it to keep the history). |
+| `usage.logFolders` | list | `[]` | More Claude Code projects folders `factory usage` reads (for example the agents' user's `/home/factory/.claude/projects`), besides yours and the project folder's owner's. |
+| `usage.prices` | dict | `{}` | Prices `factory usage` adds or corrects, in US dollars per million tokens: {"<model id>": {"input": 4, "output": 20, "cacheRead": 0.2, "cacheWrite": 5}}; cacheWrite defaults to 1.25 x input. |
 | `release.repo` | str | `"deresegetachew/my-skills"` | The GitHub repository whose releases `factory update` installs (owner/name). Default: the factory's own, deresegetachew/my-skills. |
 
 **Commands**
@@ -206,22 +213,27 @@ change the table there, not here. `factory settings help <key>` has the long hel
 | `manager.ownerWaitMinutes` | int | `120` | A pull request labelled for the product owner or the owner that has waited this long is reported (check 5). |
 | `manager.agentIdleMinutes` | int | `45` | A coding agent idle this long while tasks are ready is reported to the owner (check 6). |
 | `manager.ciQueuedMinutes` | int | `10` | A CI run queued this long is reported (check 7). |
-| `manager.subManagerMinutes` | int | `30` | A sub-manager session is stopped after this many minutes. |
+| `manager.subManagerMinutes` | int | `30` | A sub-manager session, the one you can type into under `loop -i` too, is stopped after this many minutes; its item is logged as timed out and the pass goes on to the next. After that `factory agents ls` shows a sub-manager still running as stuck. 0 turns the limit off. |
 | `agents` | list | `see `factory settings help agents`` | The agents' names, in order (lowercase letters, digits, dashes). |
 | `claimStaleHours` | int | `6` | How long a local claim or a pushed task branch holds a task. |
 | `permissionMode` | one of acceptEdits/default | `"acceptEdits"` | How unattended `claude -p` runs get their permissions: acceptEdits (the default) or default (your own Claude Code settings decide). |
 | `waitMinutes` | int | `1` | How often an idle loop looks for work. 0: it exits instead. |
 | `views.cacheSeconds` | int | `45` | How long `factory prs`, `factory watch` and `factory messages ls` answer from their cache instead of asking GitHub; they say how old it is, and `--fresh` asks now. 0: no cache. |
 | `github.reserve` | int | `500` | GitHub's API limit is shared by every agent on the account (5,000 calls an hour). When fewer than this many are left, idle loops wait twice as long, so the limit is not used up. 0: never slow down. |
+| `claudeLimit.waitMinutes` | int | `30` | When a session ends on Claude's usage limit and its reset time can't be read, the loops wait this many minutes before they start another session. |
+| `claudeLimit.marginSeconds` | int | `60` | Seconds the loops wait after Claude's usage limit resets, before they start a session again. |
+| `claudeLimit.softTokens5h` | int | `null` | A soft budget for Claude's 5-hour window: once the last 5 hours of this project's sessions on this machine used this many tokens (fresh input + output), the loops start no new task, and running sessions finish. Empty: off. |
+| `loop.idleNextTaskMinutes` | int | `5` | An interactive (`-i`) coding agent's session in tmux that sits at an empty prompt with no task this many minutes, while a task is ready, gets `/next-task` typed in by its loop (also a minute after its task is done, if the session did not close). Never into text typed there, nor while a question waits in its picker. 0: only after a done task. |
 | `models` | dict | `{}` | The model per role (builder, manager, product-owner, test-writer, reviewer, architecture-reviewer, safety-auditor, security-reviewer): {"builder": {"model": "opus", "effort": "high"}, "reviewer": {"model": "sonnet", "escalateTo": "opus"}}. effort (low, medium, high, xhigh, max) is for builder and manager only. A role with no entry keeps today's model: the agent file's, or Claude Code's default. |
 | `budget.builder` | int | `null` | The token budget of a task whose issue has no `Budget:` line, counting fresh input (input + cache writes) + output as `factory usage` reports them. Advisory: shown and compared, a warning at 80%, never a stop. Empty: no budget. |
+| `formerNames` | dict | `{}` | An agent's earlier names, by its name now: {"haile": ["tewodros"]}. The web UI's Team page adds to it when it renames an agent and shows them; the pull requests, branches, messages and finished tasks of an old name keep that name. |
 | `permissions.allow` | list | `[]` | Extra Claude Code allow rules for this project's agents, like "Edit(src/**)". A rule applies on an agent's next run once the pull request from `factory settings pr` is merged: the factory adds them to the agents' settings, after the release's own. |
 
 **Issues mode**
 
 | Key | Type | Default | What it sets |
 |---|---|---|---|
-| `tasks.source` | one of plan/issues | `"plan"` | Where tasks come from. |
+| `tasks.source` | one of plan/issues/board | `"plan"` | Where tasks come from. `board`: the message board; messages follow the tasks there. |
 | `tasks.staleHours` | int | `3` | An in-progress issue with no activity this long counts as stale. |
 | `tasks.pingMinutes` | int | `5` | How often a working agent pings its agent issue, at most. |
 | `tasks.downMinutes` | int | `30` | No ping for this long: the agent counts as down. |
@@ -229,7 +241,7 @@ change the table there, not here. `factory settings help <key>` has the long hel
 | `tasks.heartbeatMissMinutes` | int | `12` | An agent the daemon writes for counts as silent after this many minutes without a keepalive (instead of downMinutes). |
 | `tasks.releaseDownMinutes` | int | `10` | An agent that is plainly down (its loop or the daemon said so) gets its in-progress issues back to ready by the sweep after this long. |
 | `tasks.showWhere` | bool | `false` | Post the machine, folder, tmux session and Remote Control link on agent issues (anyone who can read the repo sees them). |
-| `machines` | dict | `{}` | Names for the machines, by machine id (`factory machine id` prints it): {"469ae1ea6a9e": {"name": "dev-pc"}}. The cockpit and `factory agents ls --json` show the name; with none, the hostname (another machine's only with tasks.showWhere), else the id. |
+| `machines` | dict | `{}` | Names for the machines, by machine id (`factory machine id` prints it): {"469ae1ea6a9e": {"name": "dev-pc"}}. The web UI and `factory agents ls --json` show the name; with none, the hostname (another machine's only with tasks.showWhere), else the id. |
 | `tasks.labels` | dict | `see `factory settings help tasks.labels`` | The GitHub labels that mark a task: ready, inProgress, inReview, blocked and the agentPrefix. |
 
 **Ports & per-agent env**
@@ -249,6 +261,7 @@ change the table there, not here. `factory settings help <key>` has the long hel
 | `ci.light` | bool | `true` | Also run one small runner without Docker for light jobs (the Factory guard), label `<repo>-light`. |
 | `ci.image` | str | `"build"` | The heavy runners' image: build (with the project's Node, pnpm and Playwright, faster jobs) or base. |
 | `ci.caches` | bool | `true` | Keep a pull-through Docker Hub mirror between jobs (heavy runners; read-only to jobs, no workspace or secrets). |
+| `ci.projectImage` | bool | `false` | Run the heavy runners' jobs in an image that also holds the packages of main's pnpm lockfile, so jobs install from local disk. Built on the machine from main only, read-only to jobs; needs ci.image build. |
 | `turbo.api` | str | `""` | The shared Turborepo cache's address, as agents and CI reach it: http://<Tailscale or LAN address>:3335. Empty: no shared cache. `factory turbo install` starts it. |
 | `turbo.team` | str | `""` | The cache's team name (default: the repository's name). |
 | `turbo.bind` | str | `"127.0.0.1"` | The address the cache server listens on, on the machine that runs it. 127.0.0.1 reaches only that machine; use its Tailscale or LAN address for others. |
@@ -281,18 +294,19 @@ change the table there, not here. `factory settings help <key>` has the long hel
 | `autostart` | bool | `false` | Bring the stack and this machine's agents back after a reboot (`factory autostart`). |
 | `autostartAgents` | list | `[]` | The agents it starts at boot. Empty: the names this machine runs. |
 | `autostartReport` | bool | `true` | Post the boot report on the first started agent's issue (issues mode). |
+| `maxCodingAgents` | int | `null` | How many coding agents may run on this machine at once: starting one more (Start in the web UI, `factory owner start`, `factory loop -i`, `factory agent`) is refused, and `factory resume` at boot starts at most this many, in the team's order. Empty: no limit. |
 | `ci.runners` | int | `null` | Heavy CI runners for this project on this machine (`factory ci runners <n>`); wins over the project's `ci.runners`. Empty: the project's. |
 
 **Messaging**
 
 | Key | Type | Default | What it sets |
 |---|---|---|---|
-| `messaging.transport` | one of github/nats | `"github"` | How agents send each other messages: github (comments, markers and labels, as always) or nats (the NATS plugin, for the kinds in messaging.kinds). |
-| `messaging.url` | str | `""` | The NATS server agents connect to, on their own machine: nats://<address>:4222 (or tls://). Needed when transport is nats. |
-| `messaging.creds` | str | `""` | The folder of the agents' NATS seed files (<name>.nk). Empty: ~/.secrets/nats/<project>/. |
-| `messaging.kinds` | list | `[]` | The message kinds that have moved to NATS (question, answer, mustfix, approval, status, claim, release, wake, handoff); every other kind stays on GitHub. |
-| `messaging.pollMinutes` | int | `15` | With wake in messaging.kinds: how long an idle loop or a factory wait listens for a wake-up over NATS before it looks at GitHub anyway. |
-| `messaging.fallback` | one of github/none | `"github"` | When the NATS plugin is missing or fails to load: github goes on over GitHub and says so; none stops the command. |
+| `messaging.transport` | one of github/board | `null` | How agents send each other messages: github (comments, markers and labels, as always) or board (the message board, for the kinds in messaging.kinds). Unset: board on a machine with a board set up, else github. |
+| `messaging.kinds` | list | `[]` | The message kinds that have moved to the board (question, answer, mustfix, approval, status, claim, release, wake, handoff, pr, ask); every other kind stays on GitHub. ask: owner asks are written to the board and mirrored to the owner-queue issue. |
+| `messaging.githubCopy` | list | `null` | The moved kinds that are still also written to GitHub. Only claim (with its releases) and wake can leave it; every other kind is always written there. Unset: the same as messaging.kinds. |
+| `messaging.pollMinutes` | int | `15` | With wake in messaging.kinds: how long an idle loop or a factory wait listens for a wake-up on the board before it looks at GitHub anyway. |
+| `board.mirror` | bool | `true` | Mirror the message board to GitHub, one way (`factory board mirror`): a task's state change sets its issue's labels with one short line, and owner asks and answers go to the owner-queue issue, whose answers come back. Off: nothing is sent to GitHub. |
+| `messaging.fallback` | one of github/none | `"github"` | When the message board can't be reached: github goes on over GitHub and says so; none stops the command. |
 
 **Web UI**
 
@@ -301,6 +315,24 @@ change the table there, not here. `factory settings help <key>` has the long hel
 | `ui.projects` | list | `[]` | Other factory projects on this machine the web UI shows beside this one: the path of each one's checkout. |
 | `ui.port` | int | `4747` | The port `factory ui` listens on (`--port` wins for one run). |
 | `ui.pollSeconds` | int | `5` | How often `factory ui` reads the agents and machines again and pushes what changed to the open pages. |
+| `ui.url` | str | `""` | The web UI's address as people open it (for example http://hub:4747), for the link `factory attach` puts on a pull request. Never with a token. Empty: the comment says where to find the page instead. |
+| `attachments.maxFileMb` | int | `25` | The largest file `factory attach` and the board's `board_attach` take, in MB. |
+| `attachments.maxProjectMb` | int | `2000` | How many MB of attachments the project may keep on the hub, counting each distinct file once. An attach past it is refused. |
+| `attachments.retentionDays` | int | `30` | How many days an attachment is kept; older ones, and files nothing points to, are dropped on the next attach or listing. |
+| `attention.taskQuietMinutes` | int | `60` | Needs attention: a task in progress shows when nothing has moved on it (no heartbeat from a holder working on it, no change on the board) for this many minutes. |
+| `attention.prWaitHours` | int | `24` | Needs attention: a pull request shows when it has been open this many hours with red checks, no review, a must-fix nobody picked up, or a merge only a person can do. |
+| `attention.coding-agent.maxMinutes` | int | `120` | Needs attention: a coding agent's session shows when it has been working this many minutes without a pause. |
+| `attention.dev-manager.maxMinutes` | int | `30` | Needs attention: a dev manager's session shows when it has been working this many minutes without a pause. |
+| `attention.product-owner.maxMinutes` | int | `30` | Needs attention: a product owner's session shows when it has been working this many minutes without a pause. |
+| `attention.idleWithReadyMinutes` | int | `10` | Needs attention: a coding agent shows when it has been idle this many minutes while a task it may take is ready (on the board, ready this long too). |
+| `attention.spinFactor` | int | `3` | Needs attention: a task being built shows as spinning when its tokens or its agent's working time pass this many times the median of the done tasks (needs 5 done tasks). |
+| `attention.spinReviewRounds` | int | `3` | Needs attention: a task being built shows as spinning when it has had this many review rounds with must-fixes. |
+| `attention.spinFailedCi` | int | `3` | Needs attention: a task being built shows as spinning when this many of its CI runs failed in a row. |
+| `ui.signIn.allowed` | list | `[]` | This machine only (`--local`): the email addresses that may sign in to the web UI with a code sent by email. Empty: nobody, the token only. |
+| `ui.signIn.sessionDays` | int | `30` | This machine only (`--local`): how many days a web UI sign-in lasts before the code is asked for again. |
+| `ui.signIn.codesPerHour` | int | `5` | This machine only (`--local`): how many sign-in codes one address may ask for in an hour (one IP: four times that). |
+| `ui.signIn.maxWrongCodes` | int | `5` | This machine only (`--local`): wrong sign-in codes before an address is locked (one IP: four times that). |
+| `ui.signIn.lockoutMinutes` | int | `15` | This machine only (`--local`): how long a lock after too many wrong codes lasts, in minutes. |
 <!-- settings:end -->
 
 <br>
@@ -310,4 +342,4 @@ change the table there, not here. `factory settings help <key>` has the long hel
 
 <br>
 
-Previous: [A sandboxed machine](sandboxed-machine.md) | Next: [The files in the kit](kit-files.md)
+Previous: [The message board](board.md) | Next: [The files in the kit](kit-files.md)

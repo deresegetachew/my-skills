@@ -12,6 +12,7 @@ import { NAME, tail } from "./factory_messages.ts";
 import * as R from "./factory_remotes.ts";
 import { RemoteError } from "./factory_remotes.ts";
 import { Exit, pyDumps, run, runMain, shQuote, sleepSync, splitLines, which } from "./factory_lib.ts";
+import { checkCap } from "./factory_window.ts";
 
 export const HELP = `\`factory follow\`, \`factory say\`, \`factory remote\` and \`factory agent <name> --detach\` (#106): watch and talk to an
 agent by its name, wherever it runs: on this machine (its own tmux, no remote needed), on a remote, or in the cloud.
@@ -27,7 +28,12 @@ agent by its name, wherever it runs: on this machine (its own tmux, no remote ne
   factory follow <agent> --messages         the messages from and to that agent as they are said, wherever it runs
                          [--polls N]        (\`factory messages tail\` kept to it; Ctrl-C stops)
   factory follow --all [--on R]             one read-only pane per session (tiled), in a local tmux
-  factory say <agent> "message" [--on R]    send one message, as if typed; the use is logged on that machine (no text)
+  factory say <agent> "message" [--on R]    send one message, as if typed; the use is logged on that machine (no text).
+                                            A busy session is waited for (20 s at most), and Enter is pressed again
+                                            while the text still sits in its prompt box (\`say-unsent\` if it stays);
+                                            the same text already in the box is sent, not typed twice
+  factory say <agent> --choose N [--on R]   answer the question its session shows in Claude Code's picker with option N
+                                            (#644): typed only while such a question is on its screen
   --on R                                    only remote R; --on local is this machine (the name local is kept for it)
   factory agent <name> --detach             start that agent in a detached tmux session (what the commands above find)
 
@@ -286,6 +292,53 @@ function cmdFollowAll(args: FollowArgs): number {
   return exec(["tmux", "attach", "-t", session], env);
 }
 
+/** [seconds to wait for a busy session, Enters to send again]: FACTORY_SAY_WAIT_SECONDS (20) and FACTORY_SAY_ENTERS (3). */
+function sayLimits(): [number, number] {
+  const num = (v: string | undefined, d: number, max: number) => {
+    const n = Number(v);
+    return v !== undefined && v !== "" && Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), max) : d;
+  };
+  return [num(process.env.FACTORY_SAY_WAIT_SECONDS, 20, 300), num(process.env.FACTORY_SAY_ENTERS, 3, 10)];
+}
+
+/** The bash script `factory say` runs where the session is (here or over ssh), the message on stdin. A Claude session
+ *  that is busy (its pane shows "esc to interrupt") can drop an Enter, leaving the text typed in its prompt box, so it
+ *  waits (up to `busy` seconds in all) for the session to be idle, types the text, presses Enter, and looks again: while
+ *  the prompt line (the last `❯` line) still holds the text, it waits for idle again and presses Enter again, up to
+ *  `enters` more times. Claude Code's "How is Claude doing this session?" survey, which swallows what is typed under it,
+ *  is dismissed (`0`) before it types or presses Enter. When the prompt box already holds exactly this text (an earlier
+ *  say's Enter was lost, #591), it only presses Enter. Then the text is still unsent: it prints UNSENT and exits 5. No session: NOSESSION, exit 3; tmux
+ *  failing: exit 4. The use is logged there (who, when, which session), never the text. */
+export function sayScript(session: string, who: string, busy: number, enters: number): string {
+  return [
+    `S=${shQuote(session)}; T="=$S:"`,
+    'tmux has-session -t "=$S" 2>/dev/null || { echo NOSESSION; exit 3; }',
+    'msg=$(cat); head="${msg:0:40}"',
+    'pause() { sleep "$1" 2>/dev/null || true; }',
+    'pane() { tmux capture-pane -p -J -t "$T" 2>/dev/null; }',
+    'busy() { pane | tail -n 15 | grep -q "esc to interrupt"; }',
+    "unsent() { pane | grep '❯' | tail -n 1 | grep -qF -- \"$head\"; }",
+    // Claude Code's "How is Claude doing this session?" survey takes the keys typed under it: dismiss it (0) first
+    'survey() { pane | tail -n 15 | grep -q "How is Claude doing"; }',
+    `deadline=$((SECONDS + ${busy}))`,
+    'idle() { while busy && [ "$SECONDS" -lt "$deadline" ]; do pause 0.5; done; n=0; ' +
+      'while survey && [ "$n" -lt 3 ]; do tmux send-keys -t "$T" 0 || exit 4; n=$((n + 1)); pause 0.5; done; }',
+    // the same text already typed in the prompt box (an earlier say whose Enter was lost, #591): send it, don't type it twice
+    "there() { l=$(pane | grep '❯' | tail -n 1); l=\"${l#*❯}\"; l=\"${l# }\"; l=\"${l%%│*}\"; " +
+      "[ \"$(printf '%s' \"$l\" | sed 's/[[:space:]]*$//')\" = \"$msg\" ]; }",
+    'idle',
+    'if there; then tmux send-keys -t "$T" Enter || exit 4',
+    'else tmux send-keys -t "$T" -l -- "$msg" && tmux send-keys -t "$T" Enter || exit 4; fi',
+    'd="${XDG_STATE_HOME:-$HOME/.local/state}/software-factory"; mkdir -p "$d"',
+    `printf '%s from=%s via=%s agent=%s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${shQuote(who)} "\${SSH_CLIENT%% *}" "$S" >>"$d/say.log"`,
+    `k=0; pause 0.3`,
+    'while unsent; do',
+    `  [ "$k" -lt ${enters} ] || { echo UNSENT; exit 5; }`,
+    '  idle; tmux send-keys -t "$T" Enter || exit 4; k=$((k + 1)); pause 0.5',
+    'done',
+  ].join("\n");
+}
+
 function cmdSay(agent: string, message: string, on: string | null): number {
   agentsMayNot("send messages to other sessions (`factory say`)");
   if (!message.trim() || message.length > 2000 || /[\x00-\x1f\x7f]/.test(message)) {
@@ -300,19 +353,74 @@ function cmdSay(agent: string, message: string, on: string | null): number {
   }
   if (target) R.ensureSandboxTarget(target);
   const who = `${process.env.USER || process.env.LOGNAME || "unknown"}@${hostname()}`;
-  const s = shQuote(session);
-  const script = `S=${s}; tmux has-session -t "=$S" 2>/dev/null || { echo NOSESSION; exit 3; }; msg=$(cat); ` +
-    `tmux send-keys -t "=$S:" -l -- "$msg" && tmux send-keys -t "=$S:" Enter || exit 4; ` +
-    `d="\${XDG_STATE_HOME:-$HOME/.local/state}/software-factory"; mkdir -p "$d"; ` +
-    `printf '%s from=%s via=%s agent=%s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${shQuote(who)} "\${SSH_CLIENT%% *}" "$S" >>"$d/say.log"`;
-  const [rc, out, err] = R.runOn(target, script, message);
+  const [busy, enters] = sayLimits();
+  const script = sayScript(session, who, busy, enters);
+  const [rc, out, err] = R.runOn(target, script, message, busy + enters * 2 + 30);
   if (rc === 3 || out.includes("NOSESSION")) return refuse(gone(session, remote));
+  if (rc === 5 || out.includes("UNSENT")) {
+    return refuse(new RemoteError("say-unsent", `The message is typed in ${agent}'s prompt box on ${remote}, but its session ` +
+      "hasn't taken it (it stayed busy).", `Press Enter in it: \`factory follow ${agent}\`, then Enter, or send the same text ` +
+      "again once it is idle: say then presses Enter and doesn't type it twice."));
+  }
   if (rc !== 0) {
     const lines = splitLines(err.trim());
     return refuse(new RemoteError("say-failed", `Could not send the message to ${session} on ${remote}.`,
       (lines.length ? lines[lines.length - 1] as string : "Try again.").slice(0, 140)));
   }
   console.log(`Sent to ${agent} on ${remote} (logged there, without the text).`);
+  return 0;
+}
+
+/** The bash script `factory say --choose` runs where the session is (#644): it answers a question the session shows in
+ *  Claude Code's picker by typing the option's number, as a person at the screen would. Nothing is typed when no picker
+ *  is on the screen (NOPICKER, exit 6) or it has no option with that number (NOOPTION, exit 7). When the number only
+ *  moved the cursor (the screen is the same but for the cursor), Enter picks it; when the screen changed (it was chosen,
+ *  or the next question came up) nothing more is sent. No session: NOSESSION, exit 3; tmux failing: exit 4. The use is
+ *  logged there (who, when, which session, which number). */
+export function chooseScript(session: string, who: string, key: string): string {
+  return [
+    `S=${shQuote(session)}; T="=$S:"; k=${shQuote(key)}`,
+    'tmux has-session -t "=$S" 2>/dev/null || { echo NOSESSION; exit 3; }',
+    'pane() { tmux capture-pane -p -J -t "$T" 2>/dev/null | tail -n 40; }',
+    'flat() { pane | sed "s/❯/ /g"; }',
+    "pane | grep -Eq '❯[[:space:]]*[0-9]+\\. ' || { echo NOPICKER; exit 6; }",
+    "pane | grep -Eq \"^[[:space:]│]*(❯[[:space:]]*)?$k\\. \" || { echo NOOPTION; exit 7; }",
+    'before=$(flat)',
+    'tmux send-keys -t "$T" -l -- "$k" || exit 4',
+    'd="${XDG_STATE_HOME:-$HOME/.local/state}/software-factory"; mkdir -p "$d"',
+    `printf '%s from=%s via=%s agent=%s choose=%s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${shQuote(who)} "\${SSH_CLIENT%% *}" "$S" "$k" >>"$d/say.log"`,
+    'sleep 0.5 2>/dev/null || true',
+    '[ "$(flat)" = "$before" ] && { tmux send-keys -t "$T" Enter || exit 4; }',
+    'exit 0',
+  ].join("\n");
+}
+
+function cmdChoose(agent: string, key: string, on: string | null): number {
+  agentsMayNot("answer another session's question (`factory say --choose`)");
+  const [cfg, repo] = project();
+  const [kind, remote, target, session] = R.find(agent, cfg as unknown as Cfg, repo, on);
+  if (kind === "cloud") {
+    return refuse(new RemoteError("cloud-agent", `${agent} runs in the cloud, so there is no session to type into from here.`,
+      "Open its Remote Control link (`factory follow " + agent + "`) in the Claude app and answer there."));
+  }
+  if (target) R.ensureSandboxTarget(target);
+  const who = `${process.env.USER || process.env.LOGNAME || "unknown"}@${hostname()}`;
+  const [rc, out, err] = R.runOn(target, chooseScript(session, who, key), null, 30);
+  if (rc === 3 || out.includes("NOSESSION")) return refuse(gone(session, remote));
+  if (rc === 6 || out.includes("NOPICKER")) {
+    return refuse(new RemoteError("say-no-question", `${agent}'s session on ${remote} shows no question now, so nothing was typed.`,
+      `It was answered or went away. See its screen with \`factory follow ${agent}\`.`));
+  }
+  if (rc === 7 || out.includes("NOOPTION")) {
+    return refuse(new RemoteError("say-no-option", `The question on ${agent}'s screen has no option ${key}; nothing was typed.`,
+      `Look at its options with \`factory follow ${agent}\`, then choose one of them.`));
+  }
+  if (rc !== 0) {
+    const lines = splitLines(err.trim());
+    return refuse(new RemoteError("say-failed", `Could not answer in ${session} on ${remote}.`,
+      (lines.length ? lines[lines.length - 1] as string : "Try again.").slice(0, 140)));
+  }
+  console.log(`Chose ${key} in ${agent}'s session on ${remote} (logged there).`);
   return 0;
 }
 
@@ -342,6 +450,7 @@ function cmdDetach(argv: string[]): number {
     console.log(`${agent} is already running (tmux session ${session}). Follow it: factory follow ${agent}`);
     return 0;
   }
+  checkCap(agent); // this machine's maxCodingAgents, as every path that starts a coding agent (#596)
   const top = run(["git", "rev-parse", "--show-toplevel"]).stdout.trim();
   const command = "exec " + [join(top, "factory"), "agent", ...argv].map(shQuote).join(" ");
   const p = run(["tmux", "new-session", "-d", "-s", session, "-c", top, command]);
@@ -387,7 +496,7 @@ function cmdRemote(argv: string[]): number {
   return 0;
 }
 
-const SAY_USAGE = "usage: factory say [--on ON] agent message";
+const SAY_USAGE = "usage: factory say [--on ON] agent message\n       factory say [--on ON] agent --choose N";
 const FOLLOW_USAGE = "usage: factory follow [--on ON] [--read] [--all] [--log] [--messages] [--json]\n" +
   "                      [--polls POLLS]\n" +
   "                      [agent]";
@@ -398,15 +507,17 @@ function argError(usage: string, prog: string, text: string): never {
 }
 
 /** argparse for `follow` and `say`, by hand: --on (and for follow its flags), then the positionals. */
-function parseCommand(cmd: "say" | "follow", rest: string[]): { on: string | null; flags: Set<string>; polls: number | null; pos: string[] } {
+function parseCommand(cmd: "say" | "follow", rest: string[]): { on: string | null; flags: Set<string>; polls: number | null; pos: string[];
+  choose: string | null } {
   const usage = cmd === "say" ? SAY_USAGE : FOLLOW_USAGE;
   const prog = `factory ${cmd}`;
   const flags = new Set<string>();
   let on: string | null = null;
   let polls: number | null = null;
+  let choose: string | null = null;
   const pos: string[] = [];
   const extra: string[] = [];
-  const valued = cmd === "say" ? ["--on"] : ["--on", "--polls"];
+  const valued = cmd === "say" ? ["--on", "--choose"] : ["--on", "--polls"];
   const boolFlags = cmd === "say" ? [] : ["--read", "--all", "--log", "--messages", "--json"];
   for (let i = 0; i < rest.length; i++) {
     const x = rest[i] as string;
@@ -416,7 +527,10 @@ function parseCommand(cmd: "say" | "follow", rest: string[]): { on: string | nul
       const v = eq > 0 ? x.slice(eq + 1) : rest[++i];
       if (v === undefined || (eq < 0 && v.startsWith("-") && v !== "-" && !/^-\d/.test(v))) argError(usage, prog, `argument ${key}: expected one argument`);
       if (key === "--on") on = v;
-      else {
+      else if (key === "--choose") {
+        if (!/^\d{1,2}$/.test(v)) argError(usage, prog, `argument --choose: the number of an option, not '${v}'`);
+        choose = v;
+      } else {
         if (!/^\s*[+-]?\d+\s*$/.test(v)) argError(usage, prog, `argument --polls: invalid int value: '${v}'`);
         polls = Number(v);
       }
@@ -424,13 +538,13 @@ function parseCommand(cmd: "say" | "follow", rest: string[]): { on: string | nul
     else if (x.startsWith("-") && x !== "-" && !/^-\d/.test(x) && !x.includes(" ")) extra.push(x); // argparse: a word with a space is a value
     else pos.push(x);
   }
-  const want = cmd === "say" ? 2 : 1;
-  if (cmd === "say" && pos.length < 2) {
-    argError(usage, prog, `the following arguments are required: ${["agent", "message"].slice(pos.length).join(", ")}`);
+  const want = cmd === "say" && choose === null ? 2 : 1;
+  if (cmd === "say" && pos.length < want) {
+    argError(usage, prog, `the following arguments are required: ${["agent", "message"].slice(pos.length, want).join(", ")}`);
   }
   if (pos.length > want) extra.push(...pos.splice(want));
   if (extra.length) argError(usage, prog, `unrecognized arguments: ${extra.join(" ")}`);
-  return { on, flags, polls, pos };
+  return { on, flags, polls, pos, choose };
 }
 
 export function main(argv: string[]): number {
@@ -444,6 +558,7 @@ export function main(argv: string[]): number {
     if (cmd === "detach") return cmdDetach(rest);
     if (cmd === "say") {
       const a = parseCommand("say", rest);
+      if (a.choose !== null) return cmdChoose(a.pos[0] as string, a.choose, a.on);
       return cmdSay(a.pos[0] as string, a.pos[1] as string, a.on);
     }
     if (cmd === "follow") {
