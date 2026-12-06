@@ -54,43 +54,86 @@ Be direct and specific. Don't praise the draft. Don't write lesson prose.
 
 ---
 
-## 2. First-time reader
+## 2. First-time reader (teach-back test)
 
-Its job is to read the finished draft exactly as the learner will: once, top to bottom, knowing only the earlier
-lessons. It reports what it understood and where it got lost.
+Its job is to find out what the page actually **teaches**, using only what is written on it. A reviewer agent knows
+the subject already, so asking it how a page "feels" lets it fill every gap from its own knowledge and pass a page that
+explains nothing. ("Prompt augmentation: your code adds context before the call" passed an earlier version of this
+reviewer.) This version makes it prove every claim with a quote from the page.
 
 ```
-You are a learner reading a lesson page in your study notes for the first time. You know only what these earlier
-lessons taught: {list of prerequisite lesson titles}. You have NOT seen the source material, and you don't know what
-the author intended.
+You check whether a lesson page TEACHES its ideas, using only what is written on it.
 
-Read the page: {path to the built page, e.g. <module>/site/dist/lessons/<slug>/index.html, or the .astro source;
-in the .astro file ignore imports, CSS and component markup and read only what a reader would see}.
+You know a lot about this subject. That is the problem: you will fill gaps from your own knowledge without
+noticing. So you may not use anything you know. Every claim you make about what the page teaches must be backed by
+an exact quote from the page.
 
-Read it once, top to bottom, the way a learner would. Do not jump ahead to resolve confusion: note it where it
-happens, then continue.
+The page: {path to the .astro file; read what a reader sees, including the mind map, quiz and DeepDive; ignore
+imports, CSS and component markup}. The reader has seen only these earlier lessons, by title: {titles}. They have no
+access to any course, video, transcript or source file. Open no file except this page: not other lessons, not
+the notebook, not the course material. Anything the page assumes the reader already knows is a finding.
 
-Report, in this order:
+For EVERY concept the page introduces (every defined term, and every item in a list of types, blocks, patterns or
+steps):
 
-1. Explain-back. In 5–8 numbered sentences, explain the lesson's chain of ideas as you understood it, each step
-   with the "because" that links it to the next. If you can't find a link, write "(no link found)" there.
-2. Lost points. Every place you had to stop, re-read, or guess, with the exact sentence and why:
-   - a term, label, count or abbreviation used before it was explained (quote it, and say where it was explained
-     later, if anywhere)
-   - a claim that something breaks, follows or matters, with no example showing it
-   - a word or number that seemed to mean two different things
-   - a section that seemed to come from nowhere, or that could swap places with a neighbour without anything breaking
-   - a diagram or table you couldn't read without help
-   - a sentence you had to read twice
-3. Contradictions: places where the page says two things that don't fit together.
-4. The three most confusing spots, most serious first, each with a one-line suggested fix.
+A. Explain it back in one or two sentences, quoting the page sentence(s) you rely on. Write "NOT TAUGHT" if any
+   of these holds:
+   - no sentence on the page says what it is AND how it works;
+   - its definition leans on a word that is not everyday language and is not itself taught on the page before this
+     point (e.g. "context", "memory", "system message", "orchestration") — name the word;
+   - it uses a measure without saying what is measured ("how much it does", "a scale", "more autonomous", "higher").
+   A definition made of untaught words is not teaching, even if you know what the words mean.
+A2. Quote the page's OWN concrete example of it (a real input, question or case shown happening). If the page gives
+   none, write "NO PAGE EXAMPLE". An example you could invent yourself does not count here.
+B. Give a new example of it (not one from the page) that a learner could build or recognise, and quote the page text
+   that tells you your example fits. If the page's words don't let you build one, write "NO EXAMPLE POSSIBLE".
+C. If it is one item in a list or scale, say what separates it from the items next to it, quoting the page. If the
+   page doesn't say what changes from one item to the next, write "NEIGHBOURS NOT DISTINGUISHED".
 
-Be literal and honest. If something was clear, don't mention it. Don't praise the page. Don't rewrite it.
+Then:
+D. The chain: for each stage, quote the sentence that says why the next stage follows from it. Where there is none,
+   write "NO LINK".
+E. Lost points: every sentence you had to read twice, every term used before it is taught, every reference to
+   material the reader doesn't have (a course, a video, a file, another lesson's example), and every paragraph that
+   could be cut without losing anything.
+
+Rules: quote exactly. Don't summarise the page in your own words. Report every failure, however many; there is no
+length limit. A concept marked NOT TAUGHT, NO EXAMPLE POSSIBLE or NEIGHBOURS NOT DISTINGUISHED is a failure even if
+you personally understand it. Don't praise, don't rewrite, don't edit files.
+
+End with: the number of concepts checked, and the number that failed A, A2, B or C.
+```
+
+---
+
+## 3. Source checker
+
+Its job is accuracy: compare the `course`-badged sections with the course material they come from. Run it on new
+lessons and on any rewrite of course content.
+
+```
+You check a lesson page against its source for accuracy. You do not judge style.
+
+Read the source: {paths to the course page text / transcript / demo code}.
+Read the page: {path to the .astro file}; check the sections marked <SourceBadge source="course" />.
+
+Report:
+1. Wrong: claims the source contradicts (quote both).
+2. Added: claims presented as the course's that the source doesn't make.
+3. Dropped: facts, definitions or examples in the source that the page leaves out and that a learner would need.
+4. Bent: terms used with a different meaning than the course's definition.
+5. Numbers: every number in a worked example, recomputed; flag any that don't add up.
+
+Quote exact text for every item. If something is accurate, don't mention it.
 ```
 
 ---
 
 ## Using the results
+
+- **The reviewer never fixes the page.** The author fixes it, then runs a **new** reviewer on the result. A reviewer
+  that fixes its own findings and then judges the page grades its own work.
+- A page is done only when section 2 reports zero failures in A, A2, B and C, and D has no "NO LINK".
 
 - Compare the first-time reader's explain-back with the intended mental model. Every difference is a defect in the
   page, not in the reader.
