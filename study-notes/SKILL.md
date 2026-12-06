@@ -85,6 +85,23 @@ const mindMap = `
 </LessonLayout>
 ```
 
+## Writing a lesson: the lead and its agents
+
+The main session is the **lead**. It never writes the page itself while running its review; it runs this loop:
+
+1. **Blueprint.** Draft `<module>/blueprints/<slug>.md` (see `WRITING.md`, "The blueprint"), then spawn
+   `framing-questioner` on it with the source. Fix the blueprint until its weakest points are resolved.
+2. **Draft.** Spawn `lesson-writer` with the page path, the blueprint and "draft".
+3. **Check.** Spawn a NEW `teach-back-reader` with the page, the blueprint and the earlier lesson titles.
+4. **Fix.** If its TOTALS line isn't all zeros, spawn `lesson-writer` with the report. Go back to 3. Stop and tell the
+   user if two rounds in a row make no progress.
+5. **Accuracy.** For course content, spawn `source-checker`; send its findings to `lesson-writer`; re-check with a new
+   `teach-back-reader`.
+6. **Stamp and hand over.** `lesson-hook.mjs stamp <page>`, then give the user the page URL. The user's comments go
+   back to step 1 or 4, and become before/after examples in `WRITING.md`.
+
+The agent definitions are in `agents/`; `REVIEWERS.md` lists them.
+
 ## Writing the prose — read WRITING.md first
 
 Before drafting or rewriting any lesson text, read `WRITING.md` and follow it, starting with its

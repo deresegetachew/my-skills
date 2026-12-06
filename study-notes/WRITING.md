@@ -9,6 +9,37 @@ The reader is learning the material for the first time and reads each page once,
 notes to build a **mental model**: a set of ideas where each one rests on the ones before it. Every rule below
 serves that reader, and section 1 is the one that matters most.
 
+## The blueprint: plan the explanation before writing anything
+
+Before any prose, build the lesson's **blueprint**: a hierarchy of its ideas, saved as
+`<module>/blueprints/<page-slug>.md`. The page, its Mental model and its mind map all follow it.
+
+- **Level 0 is what the reader already knows**, and nothing else: things everyone knows, or things earlier lessons
+  taught (by title). Never start higher.
+- **Each level up rests only on the levels below it**, and exists **because the level below hits a limit**. Write
+  that limit down, with the example that shows it.
+- **Every item has a concrete example**, ideally the same running example throughout.
+- **Names come last.** Taxonomies (lists of types, categories, scales) go in a final "Names" level, as labels for
+  things the reader has already built. Never open with a list of names and explain them afterwards.
+
+Example (the start of the Agent Building Blocks blueprint):
+
+```
+LEVEL 0 · Already known
+  An LLM call: text in, text out.   A workflow: steps that run in order.
+LEVEL 1 · One call, different inputs
+  1.1 Question only → answers from training        e.g. "What does enumerate() do?"
+      limit: knows nothing newer than its training
+  1.2 + a text you give it → answers from new facts  e.g. library v3 docs
+      limit: the text must fit in one call
+  ...
+NAMES · for what you built
+  Building blocks = …   Agent types = …
+```
+
+The `framing-questioner` agent reviews the blueprint before drafting. The page is written in blueprint order, and the
+`teach-back-reader` agent checks the page against it.
+
 ## How to explain: the shape every explanation takes
 
 Before any of the rules below, this is what an explanation looks like. A rule-compliant page can still explain
@@ -99,6 +130,8 @@ These come from the reader's corrections. A page that breaks one is not done, ho
 Every new lesson, and every rewrite of a lesson's structure, goes through these stages in order. Don't skip one
 because the material looks simple: the problems these stages catch are invisible from the author's side.
 
+0. **Build the blueprint** (see "The blueprint" above), save it, and run the `framing-questioner` agent on it. Fix
+   the blueprint until its weakest points are resolved. Everything below follows the blueprint.
 1. **Read the source for its argument, not its outline.** Write down the lesson's driving question: the one
    question every section must serve. Mark every place where the source moves to a new topic without saying why.
 2. **Draft the mental model** (section 1): numbered steps, each with its "because", plus the running example.
