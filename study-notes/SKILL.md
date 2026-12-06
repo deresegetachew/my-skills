@@ -93,7 +93,17 @@ The main session is the **lead**. It never writes the page itself while running 
    `framing-questioner` on it with the source. Fix the blueprint until its weakest points are resolved.
 2. **Draft.** Spawn `lesson-writer` with the page path, the blueprint and "draft".
 3. **Check.** Spawn a NEW `teach-back-reader` with the page, the blueprint and the earlier lesson titles.
-4. **Fix.** If its TOTALS line isn't all zeros, spawn `lesson-writer` with the report. Go back to 3. Stop and tell the
+4. **Fix.** If its TOTALS line isn't all zeros, send the report to the **same** `lesson-writer` (keep one writer
+   alive across rounds and message it, so it keeps its context and doesn't re-read everything). Go back to 3; the
+   reader, unlike the writer, is always new.
+   **Stop rules, so the loop can't run forever:**
+   - **At most 5 review rounds per page.** After round 5, hand the page to the user with the last report attached as
+     "remaining issues".
+   - **Only failures block:** NOT TAUGHT, NO PAGE EXAMPLE, NO EXAMPLE POSSIBLE, NEIGHBOURS NOT DISTINGUISHED, NO WHY,
+     STARTS TOO HIGH, OUT OF ORDER, NAME FIRST, NO LINK. Lost points (section E) are fixed when cheap but never keep
+     the loop going on their own.
+   - **Stop early on polish:** if two rounds in a row find no new kind of failure (only deeper versions of the same
+     kinds, such as word overloads), the page is good enough for the user to read. Stop and tell the
    user if two rounds in a row make no progress.
 5. **Accuracy.** For course content, spawn `source-checker`; send its findings to `lesson-writer`; re-check with a new
    `teach-back-reader`.
