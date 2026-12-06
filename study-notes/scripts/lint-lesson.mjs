@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Lints lesson pages (.astro) for the mechanical part of WRITING.md's non-negotiables.
-// Meaning (is a heading clear? does a paragraph follow?) can't be linted: that is the first-time reader's job.
+// Lints lesson pages (.astro) for the mechanical checks in WRITING.md.
+// Flow, hierarchy, and hidden assumptions still require a real top-to-bottom read.
 //
 //   node lint-lesson.mjs <file.astro> [...]     exit 1 if any ERROR
 //
@@ -83,13 +83,16 @@ export function lint(file) {
     if (/Before you start/.test(t)) add('WARN', n, 'structure', '"Before you start": not a list of earlier-lesson labels; prefer a titled running-example section');
     const unquoted = t.replace(/"[^"]*"|“[^”]*”/g, '');   // quoting a source is allowed
     for (const w of BANNED) {
-      if (new RegExp(`(^|[^a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z]|$)`, 'i').test(unquoted)) add('ERROR', n, 'banned-word', `banned pattern "${w}" (WRITING.md §5)`);
+      if (new RegExp(`(^|[^a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z]|$)`, 'i').test(unquoted)) add('ERROR', n, 'banned-word', `banned pattern "${w}" (WRITING.md §3)`);
     }
 
+    // Raw <h1> inside lesson template (LessonHeader renders the page <h1>).
+    if (/<h1[\s>]/.test(l)) add('ERROR', n, 'heading-hierarchy', 'raw <h1> in lesson body: use <h2>/<h3> so page hierarchy stays intact');
+
     // Headings: page headings and mind-map lines.
-    const h = l.match(/<h[23][^>]*>(.*?)<\/h[23]>/) || l.match(/^#{2,4}\s+(.*)$/);
+    const h = l.match(/<h([234])[^>]*>(.*?)<\/h\1>/) || l.match(/^(#{2,4})\s+(.*)$/);
     if (h) {
-      const text = stripTags(h[1]).replace(/^Stage \d+ · /, '').trim();
+      const text = stripTags(h[2]).replace(/^Stage \d+ · /, '').trim();
       const words = text.split(/\s+/).filter(Boolean);
       if (new RegExp(`^${COUNT}\\b`).test(text) && words.length <= 6)
         add(words.length <= 3 ? 'ERROR' : 'WARN', n, 'heading', `short count heading ("${text}"): say what the things are and what they do`, text);
@@ -109,7 +112,23 @@ export function lint(file) {
       add('ERROR', n, 'source-ref', 'points at the source ("the course says", "the video"): make the point yourself');
   });
 
-  // Paragraph and sentence length (body <p> blocks only).
+  // Heading hierarchy across HTML headings in the template body.
+  let lastLevel = 1, h2Count = 0, h3Count = 0, firstH2Line = -1;
+  lines.forEach((l, n) => {
+    if (!show[n]) return;
+    const hm = l.match(/<h([2-6])[\s>]/);
+    if (!hm) return;
+    const lvl = Number(hm[1]);
+    if (lvl > lastLevel + 1) add('WARN', n, 'heading-hierarchy', `heading jumps from <h${lastLevel}> to <h${lvl}>: keep hierarchy contiguous`);
+    if (lvl === 2) { h2Count++; if (firstH2Line === -1) firstH2Line = n; }
+    if (lvl === 3) h3Count++;
+    lastLevel = lvl;
+  });
+  if (h2Count >= 7 && h3Count === 0 && firstH2Line !== -1) {
+    add('WARN', firstH2Line, 'heading-hierarchy', `${h2Count} sibling <h2> sections with no <h3> subsections: check if related ideas should nest under a parent <h2>`);
+  }
+
+  // Paragraph and sentence length (body <p> blocks only — flag genuine walls of text, not natural paragraphs).
   const body = lines.map((l, n) => (show[n] ? l : '')).join('\n');
   const pre = /<p>([\s\S]*?)<\/p>/g;
   let pm;
@@ -117,11 +136,10 @@ export function lint(file) {
     const n = body.slice(0, pm.index).split('\n').length - 1;
     const text = stripTags(pm[1]).replace(/\s+/g, ' ').trim();
     const words = text.split(' ').filter(Boolean).length;
-    if (words > 110) add('WARN', n, 'long-paragraph', `paragraph of ${words} words: cut, split, or move detail to a collapsible`, text.slice(0, 80) + '…');
+    if (words > 150) add('WARN', n, 'long-paragraph', `paragraph of ${words} words: split into two thoughts or move side detail to a collapsible`, text.slice(0, 80) + '…');
     for (const s of text.split(/(?<=[.?!])\s+(?=[A-Z])/)) {
       const sw = s.split(' ').length;
-      if (sw > 35) add('WARN', n, 'long-sentence', `sentence of ${sw} words`, s.slice(0, 100) + '…');
-      if ((s.match(/:(?!\/)/g) || []).length > 1) add('WARN', n, 'colons', 'more than one colon in a sentence', s.slice(0, 100) + '…');
+      if (sw > 45) add('WARN', n, 'long-sentence', `sentence of ${sw} words: check if it reads cleanly in one pass`, s.slice(0, 100) + '…');
     }
   }
   return out;

@@ -87,31 +87,13 @@ const mindMap = `
 
 ## Writing a lesson
 
-Keep it simple: write the page short, the user reads it and quotes what doesn't work, fix exactly that.
+Read `WRITING.md` first and match its **Voice Exemplar**—write like a thoughtful senior engineer explaining a concept over coffee to a smart peer who is new to the topic: warm, direct, zero hype, zero condescension.
 
-- Read `WRITING.md` first: "Page format", "How to explain", then the Non-negotiables.
-- `scripts/lint-lesson.mjs` runs after each edit (a PostToolUse hook in the project's `.claude/settings.json`); fix
-  its errors. Its warnings are hints.
-- Before handing a page over, read the mental model, the headings and every list as plain sentences someone would
-  say out loud. Rewrite anything that's only there to fill a pattern ("nothing", "the rest", "etc.").
-- Then give the user the page URL.
-
-In short:
-
-- **Map the mental model first (the core rule).** Work out the chain of ideas the reader climbs, even when the
-  source doesn't give it. Each step leads to the next with a "because", and every claimed break or "therefore" is
-  shown with an example. Every lesson opens with a **Mental model** section: each step is a noun-phrase name for the idea
-  (never an instruction like "Read the demo", no leading question) and one or two sentences with its "so" or
-  "because", and the section ends with a "Short version" arrow line. The page follows it in order: the step names link
-  to the stages, and each stage opens with the question it answers and a direct answer.
-- **Ground every concept before using it**, including labels you invent.
-- **Bridge the gaps** the course leaves, with `mine`-badged sections and worked examples.
-- **Short sentences:** one claim each, about 20 words, at most one colon, active voice.
-- **Avoid the banned patterns** (filler, inflated adjectives, LLM vocabulary, recap and meaning sentences).
-- **Run the final check** in `WRITING.md` before calling a page done.
-
-The mind map follows the same hierarchy: organize it by how the concepts build on each other, not by the order of
-the headings.
+- **The Blindfold Rule (incremental, never omniscient):** You have read the whole course; the reader has not. At any sentence, pretend everything below it and every future lesson does not exist yet. Start from a concrete problem, introduce one idea at a time, catch every "wait, why?" micro-question, show short `CodeBlock` excerpts right where you discuss code behavior, and explicitly bracket deferred mechanics.
+- **Plan the hierarchy as a tree first:** Use `<h2>` for 3–5 major pillars and `<h3>` for nested variants/sub-ideas in strict cause-and-effect order (*problem → current approach → wall → next approach → label/definition*). Mirror that exact tree in `LessonMindMap`.
+- **Smooth, economical prose:** Chain sentences *Given → New* and follow *Concrete → Mechanism → Consequence* in natural 2–4 sentence paragraphs. Cut filler and repetition across components, never causality.
+- **Stand on its own:** Never lean on lesson numbers, nicknames, or *"the course says"* / *"the video"*—use `<SourceBadge />` for attribution.
+- **Verify:** Run `scripts/lint-lesson.mjs`, build the site, and run the 4-point final check in `WRITING.md §5`.
 
 ## Required sections — every lesson, no exceptions
 
@@ -182,10 +164,9 @@ of what was learned, not a list of lessons. Sections, in order:
 8. **What's next**, then the four required sections (checklist, quiz, DeepDive, modal mind map).
 
 Keep the recap last in the course, and link to it from the start: put a "★ Course map" line linking to
-`#knowledge-map` under the course on the contents page. In study-notes, the Udacity index adds
-it automatically for any course with a `★` entry. The
-course's first lesson gets an `info` callout, "Where this course is going", with the same link.
-See it before you start, read it properly at the end.
+`#knowledge-map` under the course on the contents page (the module index can add it automatically for any
+course with a `★` entry). The course's first lesson gets an `info` callout, "Where this course is going",
+with the same link. See it before you start, read it properly at the end.
 
 ## Runnable code: notebooks shown in lessons, opened in Colab
 
@@ -199,12 +180,14 @@ code strings inside lesson pages:
 └── course-1/4.4-…/x.ipynb one notebook per topic; code cells tagged for lessons
 ```
 
-- **Show it whole, in one place:** `NotebookView` renders the notebook at build time, with its
+- **Show the runnable notebook whole, in one place:** `NotebookView` renders the notebook at build time, with its
   saved outputs, highlighted like `CodeBlock`. Import the notebook with `?raw`. Put it in one
-  "run it yourself" section with a short numbered list of what the notebook contains; the
-  notebook's own Markdown headings guide the reader. **Don't slice one program into cells
-  scattered across a lesson**: readers found that confusing. (`cells={[...]}` exists for a
-  rare single-cell excerpt; an unknown tag fails the build.)
+  "Try it yourself" section with 1–2 sentences on what to observe when running it; the
+  notebook's own Markdown headings guide the reader. **Don't scatter `NotebookView` cells across a lesson**—keep
+  the runnable program together. (`cells={[...]}` exists for a rare single-cell excerpt; an unknown tag fails the build.)
+- **Short inline `CodeBlock` excerpts are still encouraged in the prose:** whenever an explanation discusses
+  specific code behavior or a bug (e.g. why a keyword rule misfires), show the relevant 5–15 line excerpt right
+  there in a `CodeBlock` so the reader never has to wait for the bottom notebook to understand the prose.
 - **Run it:** `OpenInColab` (also built into `NotebookView` via `path`) opens the
   committed notebook in Colab, which works on phones too. Colab can't be embedded
   (`x-frame-options: DENY`), so it's always a new tab.
@@ -234,7 +217,7 @@ code strings inside lesson pages:
   `CodeBlock` without a button: in Colab they'd be broken or meaningless.
 - **Keep outputs honest:** after editing a notebook, run
   `code/.venv/bin/python code/run_notebooks.py` before committing.
-- **`CodeBlock` stays** for short snippets that aren't meant to be run.
+- **`CodeBlock` stays** for short illustrative snippets, prompt templates, pseudocode, and inline excerpts discussed in prose.
 - **Site config:** `src/data/site.ts` holds the GitHub repo, branch and module folder
   (`assets/data/site.ts.template`); Colab links are built from it.
 - **Requirements:** the `notebookjs` npm package and Node ≥ 22 (it `require()`s an ES

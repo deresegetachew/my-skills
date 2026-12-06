@@ -64,7 +64,7 @@ if (mode === 'stop') {
         `(REVIEWERS.md §2) on the changed sections, fix its findings, then: node .claude/skills/study-notes/scripts/lesson-hook.mjs stamp ${relative(root, f)}`);
   }
   if (problems.length) {
-    console.error(`Lesson pages are not done (WRITING.md §0):\n${problems.join('\n')}`);
+    console.error(`Lesson pages are not done (WRITING.md §5):\n${problems.join('\n')}`);
     process.exit(2);
   }
   process.exit(0);
