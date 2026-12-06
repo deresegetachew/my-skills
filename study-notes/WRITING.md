@@ -15,11 +15,17 @@ These are study notes, not a textbook. A page holds what the reader needs to und
 
 - **Length:** about 1,000–1,500 words of prose. A section stays under ~350 words, a paragraph under ~60.
 - **Shape:**
-  1. **Mental model:** 3–5 steps, one or two lines each, in plain words.
+  1. **Mental model:** one opening section, in this order:
+     - **Where this lesson sits in the course.** What the reader did in the previous lesson, what this lesson adds,
+       and what the next one does with it, shown on the running example (e.g. "you drew the workflow's boxes; now
+       you decide what goes in each box; next you build it"). Explain it; don't just list lesson titles.
+     - **The goal:** what the reader will be able to do by the end, in two or three sentences.
+     - **3–5 steps**, one or two lines each, in plain words.
   2. **The example:** the running example, usually a small table of test cases.
   3. **One section per idea:** each concept in one or two lines, with its example right there.
-  4. **Remember:** a callout with 3–5 lines.
-  5. Checklist, quiz (4–5 questions), a short DeepDive, the mind map.
+  4. **Close the loop:** come back to the goal, e.g. a table that lets the reader apply it ("the step needs… → use…").
+  5. **Remember:** a callout with 3–5 lines.
+  6. Checklist, quiz (4–5 questions), a short DeepDive, the mind map.
 - **Longer explanations go in a `LessonCollapsible`**, only for the few things that genuinely need them.
 - **Write lists as real sentences.** Never put a filler item in a list just to keep it parallel ("each adds one thing:
   nothing, a persona, …").
