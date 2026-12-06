@@ -1,0 +1,204 @@
+---
+/**
+ * CopyContent — copy lesson content to the clipboard WITH formatting.
+ *
+ * Rendered once by LessonLayout; no props needed on lesson pages. It adds:
+ *   - "⧉ copy page" in the LessonHeader breadcrumb: the header, .lesson-content and the DeepDive.
+ *   - a ⧉ button on every h2.lesson-heading inside .lesson-content: that section, up to the next h2.
+ *
+ * The clipboard gets text/html (pastes into Google Docs, Notion, Word, email with headings, lists,
+ * tables, bold and links kept) and text/plain (everything else). Before copying, a clone is cleaned:
+ *   - buttons, the contents box, source badges, scripts and hidden quiz explanations are removed;
+ *   - CodeBlock / Shiki code becomes plain neutral-styled <pre><code> (no dark-theme pastel text on white);
+ *   - a LessonDiagram becomes its Mermaid source in a code block (an SVG doesn't paste into docs);
+ *   - an inline mind map becomes its Markdown outline in a code block;
+ *   - <details> become a bold title + body, so collapsed content is included;
+ *   - flex-gapped labels (quiz numbers/letters, checkboxes, deep-dive headings) get explicit spacing;
+ *   - links become absolute, tables get borders.
+ * Skip any other element with the attribute data-copy-skip.
+ */
+---
+<button class="cc-btn cc-page" type="button" title="Copy this page with formatting" hidden>⧉ copy page</button>
+
+<script>
+  const SKIP = 'button, script, style, .lesson-breadcrumb, .lesson-toc, .source-badge, .mm-overlay, .mm-inline-hint, .quiz-explain, .hidden, [data-copy-skip], input';
+  const CODE_STYLE = 'background:#f5f5f2;color:#1a1a1a;padding:8px 12px;border:1px solid #d4d4d0;border-radius:4px;font-family:monospace;white-space:pre-wrap';
+  const timers = new WeakMap<HTMLButtonElement, number>();
+
+  function codeBlock(text: string): HTMLElement {
+    const pre = document.createElement('pre');
+    pre.setAttribute('style', CODE_STYLE);
+    const code = document.createElement('code');
+    code.textContent = text;
+    pre.append(code);
+    return pre;
+  }
+
+  function clean(nodes: Node[]): HTMLElement {
+    const box = document.createElement('div');
+    nodes.forEach(n => box.append(n.cloneNode(true)));
+
+    // Replace SVG diagrams and inline mind maps with their plain-text source.
+    box.querySelectorAll<HTMLElement>('figure.lesson-diagram').forEach(f => {
+      const src = (f.dataset.source ?? '').trim();
+      if (src) f.replaceWith(codeBlock(src)); else f.remove();
+    });
+    box.querySelectorAll<HTMLElement>('figure.mm-inline').forEach(f => {
+      const raw = f.dataset.source ?? f.querySelector('script[type="text/template"]')?.textContent ?? '';
+      const src = raw.replace(/^---[\s\S]*?---\n/, '').trim();
+      if (src) f.replaceWith(codeBlock(src)); else f.remove();
+    });
+
+    // Replace Shiki dark-theme code blocks with neutral-styled <pre><code> so text is readable on white docs.
+    box.querySelectorAll<HTMLElement>('.code-block').forEach(cb => {
+      const pre = cb.querySelector('pre');
+      const label = cb.querySelector('.code-label span')?.textContent?.trim();
+      const wrap = document.createElement('div');
+      if (label) {
+        const p = document.createElement('p');
+        const em = document.createElement('em');
+        em.textContent = label;
+        p.append(em);
+        wrap.append(p);
+      }
+      wrap.append(codeBlock((pre?.textContent ?? '').trimEnd()));
+      cb.replaceWith(wrap);
+    });
+    box.querySelectorAll<HTMLElement>('pre.shiki').forEach(pre =>
+      pre.replaceWith(codeBlock((pre.textContent ?? '').trimEnd())));
+
+    box.querySelectorAll(SKIP).forEach(e => e.remove());
+
+    // Preserve spacing that previously relied on CSS flex gap.
+    box.querySelectorAll('.quiz-num, .quiz-opt-letter').forEach(el => {
+      el.textContent = `${(el.textContent ?? '').trim()}. `;
+    });
+    box.querySelectorAll('.check-box, .nbv-name').forEach(el => {
+      el.textContent = `${(el.textContent ?? '').trim()} `;
+    });
+    box.querySelectorAll('.dd-vs').forEach(el => {
+      el.textContent = ` ${(el.textContent ?? 'vs.').trim()} `;
+    });
+
+    // Expand <details> into visible titled blocks (inner ones included).
+    box.querySelectorAll('details').forEach(d => {
+      const div = document.createElement('div');
+      const summary = d.querySelector(':scope > summary');
+      if (summary) {
+        const p = document.createElement('p');
+        const b = document.createElement('strong');
+        if (d.classList.contains('dd-answer')) {
+          b.textContent = 'Answer:';
+        } else {
+          const parts = Array.from(summary.querySelectorAll('.dd-title, .dd-subtitle, .dd-sources, .lc-title'))
+            .map(el => (el.textContent ?? '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          b.textContent = parts.length
+            ? parts.join(' — ')
+            : (summary.textContent ?? '').replace(/\s+/g, ' ').replace(/^▶\s*/, '').trim();
+        }
+        p.append(b);
+        div.append(p);
+        summary.remove();
+      }
+      div.append(...Array.from(d.childNodes));
+      d.replaceWith(div);
+    });
+
+    box.querySelectorAll<HTMLAnchorElement>('a[href]').forEach(a => a.setAttribute('href', a.href));
+    box.querySelectorAll('[class]').forEach(e => e.removeAttribute('class'));
+    box.querySelectorAll('table').forEach(t => {
+      t.setAttribute('border', '1');
+      t.setAttribute('style', 'border-collapse:collapse');
+      t.querySelectorAll('th, td').forEach(c => c.setAttribute('style', 'border:1px solid #999;padding:4px 8px;vertical-align:top'));
+    });
+    return box;
+  }
+
+  function flash(btn: HTMLButtonElement, msg: string) {
+    btn.dataset.label ??= btn.textContent ?? '';
+    const prev = timers.get(btn);
+    if (prev) clearTimeout(prev);
+    btn.textContent = msg;
+    timers.set(btn, window.setTimeout(() => { btn.textContent = btn.dataset.label ?? ''; }, 1500));
+  }
+
+  async function copy(nodes: Node[], btn: HTMLButtonElement) {
+    const box = clean(nodes);
+    // innerText needs the box in the layout to keep line breaks; park it off screen.
+    box.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px;white-space:normal';
+    document.body.append(box);
+    let ok = false;
+    try {
+      const html = box.innerHTML;
+      const text = box.innerText.replace(/\n{3,}/g, '\n\n').trim();
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html':  new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        })]);
+        ok = true;
+      } catch {                                   // older browsers: select the rendered box and copy it
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges(); sel.addRange(range);
+          ok = document.execCommand('copy');
+          sel.removeAllRanges();
+        }
+      }
+    } finally {
+      box.remove();
+    }
+    const isPage = btn.classList.contains('cc-page');
+    flash(btn, ok ? (isPage ? '✓ copied' : '✓') : (isPage ? '✕ failed' : '✕'));
+  }
+
+  function sectionNodes(h2: Element): Node[] {
+    const nodes: Node[] = [h2];
+    for (let n = h2.nextElementSibling; n && n.tagName !== 'H2'; n = n.nextElementSibling) nodes.push(n);
+    return nodes;
+  }
+
+  function init() {
+    const page = document.querySelector<HTMLButtonElement>('.cc-page');
+    const crumb = document.querySelector('.lesson-breadcrumb');
+    if (page && crumb) {
+      crumb.append(page);
+      page.hidden = false;
+      page.addEventListener('click', () => {
+        const parts = ['.lesson-header', '.lesson-content', '.deep-dive']
+          .map(s => document.querySelector(s)).filter(Boolean) as Element[];
+        copy(parts, page);
+      });
+    }
+    document.querySelectorAll('.lesson-content h2.lesson-heading').forEach(h2 => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cc-btn cc-section';
+      btn.textContent = '⧉';
+      btn.title = 'Copy this section with formatting';
+      btn.setAttribute('aria-label', 'Copy this section');
+      btn.addEventListener('click', (e) => { e.preventDefault(); copy(sectionNodes(h2), btn); });
+      h2.append(btn);
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+</script>
+
+<style is:global>
+  .cc-btn {
+    font: inherit; font-size: 0.75rem; line-height: 1; cursor: pointer;
+    background: transparent; color: var(--muted, #64748b);
+    border: 1px solid var(--border, #cbd5e1); border-radius: 6px; padding: 0.2rem 0.45rem;
+    opacity: 0.7; transition: opacity 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .cc-btn:hover { opacity: 1; color: var(--accent, #2563eb); border-color: var(--accent, #2563eb); }
+  .cc-page { margin-left: 0.75rem; }
+  .cc-section { margin-left: 0.5rem; vertical-align: middle; opacity: 0; }
+  h2.lesson-heading:hover .cc-section, .cc-section:focus-visible { opacity: 0.7; }
+  @media (hover: none) { .cc-section { opacity: 0.5; } }
+</style>

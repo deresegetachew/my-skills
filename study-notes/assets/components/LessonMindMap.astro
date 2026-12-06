@@ -14,7 +14,7 @@ const { content, inline = false, height = '520px', expandLevel = -1 } = Astro.pr
 const md = `---\nmarkmap:\n  colorFreezeLevel: 2\n  initialExpandLevel: ${expandLevel}\n---\n${content.trim()}`;
 ---
 {inline ? (
-  <figure class="mm-inline" style={`height:${height}`}>
+  <figure class="mm-inline" data-source={content.trim()} style={`height:${height}`}>
     <div class="markmap" style="width:100%;height:100%">
       <script type="text/template" set:text={md} />
     </div>
