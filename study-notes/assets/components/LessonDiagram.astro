@@ -15,12 +15,14 @@ interface Props {
    *
    * Every diagram gets a zoom viewer: the ⤢ button (or clicking the diagram)
    * opens it full screen with wheel/pinch zoom, drag to pan, Fit, and Esc.
+   * The ⧉ button copies the diagram's Mermaid source to the clipboard.
    */
   definition: string;
 }
 const { definition } = Astro.props;
 ---
-<figure class="lesson-diagram">
+<figure class="lesson-diagram" data-source={definition.trim()}>
+  <button class="ld-copy-btn" type="button" title="Copy the Mermaid code" aria-label="Copy the diagram's Mermaid code">⧉</button>
   <button class="ld-zoom-btn" type="button" title="Open full screen (zoom & pan)" aria-label="Open diagram full screen">⤢</button>
   <!--
     set:text prevents HTML escaping issues with mermaid syntax characters.
@@ -130,7 +132,25 @@ const { definition } = Astro.props;
     requestAnimationFrame(fit);
   }
 
+  async function copySource(figure: HTMLElement, btn: HTMLButtonElement) {
+    const text = figure.dataset.source ?? '';
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {                                             // older browsers, or no clipboard permission
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    btn.textContent = '✓'; btn.title = 'Copied';
+    setTimeout(() => { btn.textContent = '⧉'; btn.title = 'Copy the Mermaid code'; }, 1500);
+  }
+
   document.querySelectorAll<HTMLElement>('.lesson-diagram').forEach((figure) => {
+    const copyBtn = figure.querySelector<HTMLButtonElement>('.ld-copy-btn');
+    copyBtn?.addEventListener('click', (e) => { e.stopPropagation(); copySource(figure, copyBtn); });
     figure.querySelector('.ld-zoom-btn')?.addEventListener('click', (e) => { e.stopPropagation(); open(figure); });
     figure.addEventListener('click', () => open(figure));
   });
@@ -138,13 +158,14 @@ const { definition } = Astro.props;
 
 <style is:global>
   .lesson-diagram { position: relative; cursor: zoom-in; }
-  .ld-zoom-btn {
+  .ld-zoom-btn, .ld-copy-btn {
     position: absolute; top: .5rem; right: .5rem; z-index: 1;
     width: 1.9rem; height: 1.9rem; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--border); background: var(--bg); color: var(--muted);
     font-size: 1rem; line-height: 1; opacity: .7; transition: opacity .15s, border-color .15s;
   }
-  .ld-zoom-btn:hover { opacity: 1; border-color: var(--accent); color: var(--accent); }
+  .ld-copy-btn { right: 2.7rem; }
+  .ld-zoom-btn:hover, .ld-copy-btn:hover { opacity: 1; border-color: var(--accent); color: var(--accent); }
 
   .ld-viewer {
     width: 96vw; height: 92vh; max-width: none; max-height: none; padding: 0;

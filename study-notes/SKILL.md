@@ -85,16 +85,40 @@ const mindMap = `
 </LessonLayout>
 ```
 
+## Writing a lesson: the lead and its agents
+
+The main session is the **lead**. It never writes the page itself while running its review; it runs this loop:
+
+1. **Blueprint.** Draft `<module>/blueprints/<slug>.md` (see `WRITING.md`, "The blueprint"), then spawn
+   `framing-questioner` on it with the source. Fix the blueprint until its weakest points are resolved.
+2. **Draft.** Spawn `lesson-writer` with the page path, the blueprint and "draft".
+3. **Check.** Spawn a NEW `teach-back-reader` with the page, the blueprint and the earlier lesson titles.
+4. **Fix.** If its TOTALS line isn't all zeros, spawn `lesson-writer` with the report. Go back to 3. Stop and tell the
+   user if two rounds in a row make no progress.
+5. **Accuracy.** For course content, spawn `source-checker`; send its findings to `lesson-writer`; re-check with a new
+   `teach-back-reader`.
+6. **Stamp and hand over.** `lesson-hook.mjs stamp <page>`, then give the user the page URL. The user's comments go
+   back to step 1 or 4, and become before/after examples in `WRITING.md`.
+
+The agent definitions are in `agents/`; `REVIEWERS.md` lists them.
+
 ## Writing the prose — read WRITING.md first
 
-Before drafting or rewriting any lesson text, read `WRITING.md` and follow it. Every lesson goes through its
+Before drafting or rewriting any lesson text, read `WRITING.md` and follow it, starting with its
+**Non-negotiables**. Enforcement: `scripts/lint-lesson.mjs` lints a page, and `scripts/lesson-hook.mjs` gives a
+project two hooks (lint after each edit; refuse to stop until each changed page passes the lint and carries a
+first-time-reader stamp). Wire them in the project's `.claude/settings.json` (see the study-notes repo for an
+example). Any subagent that edits page text gets `WRITING.md`'s path in its brief. Every lesson goes through its
 **authoring process** (section 0): driving question → draft mental model → **framing questioner** agent → draft →
 build → **first-time reader** agent → fix → final check → the user reviews the rendered page. The two
 reviewer prompts are in `REVIEWERS.md`. In short:
 
 - **Map the mental model first (the core rule).** Work out the chain of ideas the reader climbs, even when the
   source doesn't give it. Each step leads to the next with a "because", and every claimed break or "therefore" is
-  shown with an example. Every lesson opens with a **Mental model** section, and the page follows it in order.
+  shown with an example. Every lesson opens with a **Mental model** section: each step is a noun-phrase name for the idea
+  (never an instruction like "Read the demo", no leading question) and one or two sentences with its "so" or
+  "because", and the section ends with a "Short version" arrow line. The page follows it in order: the step names link
+  to the stages, and each stage opens with the question it answers and a direct answer.
 - **Ground every concept before using it**, including labels you invent.
 - **Bridge the gaps** the course leaves, with `mine`-badged sections and worked examples.
 - **Short sentences:** one claim each, about 20 words, at most one colon, active voice.

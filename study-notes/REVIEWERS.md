@@ -1,7 +1,7 @@
 # Reviewer agents for lesson pages
 
-Two subagents check a lesson from the reader's side, before the user has to. Spawn each one with the Agent tool
-(`subagent_type: general-purpose`). Paste the prompt below and fill in the `{…}` fields. Give it file paths to read,
+Two subagents check a lesson from the reader's side, before the user has to. Spawn each one with the Agent tool,
+in the role and agent type given in the table below. Paste the prompt below and fill in the `{…}` fields. Give it file paths to read,
 not your summary of them: a reviewer that is handed your conclusions tends to confirm them.
 
 Run the framing questioner **before drafting** and the first-time reader **after drafting**. The authoring process
@@ -9,88 +9,44 @@ in `WRITING.md` section 0 says when.
 
 ---
 
-## 1. Framing questioner
+## Roles: one job per agent, never two on the same page
 
-Its job is to stress-test the mental model before any page exists, so structural problems get fixed while they
-are cheap.
+Every agent working on a lesson page gets exactly one of these roles, stated in the first line of its prompt. No
+agent holds two roles for the same page. Above all, the agent that wrote or fixed a page never judges it.
 
-```
-You are helping design a lesson page for a learner's study notes. You do not write the page. Your job is to ask
-the framing questions that expose weak structure before anyone writes it.
+| Role | Gets | May open / use | Produces | Must not |
+|---|---|---|---|---|
+| **Writer** | The source material, the mental model, `WRITING.md`, the page | Edit **one** page; read the source and `WRITING.md` | The page, drafted in order (map → stages → end sections), plus a list of what it couldn't verify | Review or stamp its own page; patch with find-and-replace; touch other files |
+| **Framing questioner** (§1) | The source and the draft mental model | Read only | Answers to the framing questions and the three weakest points | Write lesson prose; edit files |
+| **Teach-back reader** (§2) | The page path and the titles of earlier lessons, **nothing else** | Read **only that page**. Spawn it as a read-only agent (`subagent_type: Explore`), so it cannot edit | The §2 report in its fixed format, every failure listed, with the totals line | Edit; open any other file; cap the report's length; praise; suggest it's "mostly fine" |
+| **Source checker** (§3) | The page and the source files | Read only (`Explore`) | Wrong / added / dropped / bent / numbers, with quotes | Judge style; edit |
+| **Orchestrator** (the main session) | Everything above | Lint, build, stamp, spawn agents | Hands each report to the Writer, decides when a page is done, reports to the user | Write the page prose itself while also orchestrating its review; stamp a page whose latest §2 report has failures; call a page done because the lint passes |
 
-Read these:
-- The source material: {paths to captures / transcript / course page text}
-- The learner's earlier lessons it builds on: {paths to prerequisite lesson files}
-- The draft mental model (the chain of ideas the page will follow):
-{paste the numbered mental model, one line per step, each with its "because"}
+A page cycles **Writer → build + lint → Teach-back reader (new agent each round) → Writer fixes → new reader** until
+the reader reports zero failures. Then the source checker runs on course-badged sections, the Writer fixes, and the
+orchestrator stamps. The user reads the page last; their findings go back to the Writer and become before/after
+examples in `WRITING.md`.
 
-Then work through these questions and answer each one concretely, quoting the source where you can:
+## The agents
 
-1. Driving question: in one sentence, what single question does this lesson answer? Does every step of the draft
-   mental model serve it? Name any step that doesn't.
-2. Hidden argument: where does the source move from one topic to the next WITHOUT saying why? For each jump, what is
-   the real relation (cause, enabler, replacement, problem → solution)? Quote the source's transition words where
-   they exist ("here the focus shifts", "for agentic workflows, instead…").
-3. Missing "because": for each link in the draft mental model, can you finish "step N leads to step N+1 because…"
-   from the source or from the earlier lessons? Mark every link you can't finish.
-4. Steps of the same kind: is every step an action the reader takes, or is one of them really a conclusion that
-   should be the link between two steps?
-5. Claims that need evidence: which steps claim that something breaks, stops working, or follows? For each one,
-   propose a concrete example (ideally using a system the learner has already built) that shows it happening.
-6. Overloaded words and labels: which words cover two different things (for example "agent" as worker and as
-   decider; "step" used for two numbered lists)? Which counts or shorthand ("the seven steps") would a first-time
-   reader not understand at the point they appear?
-7. Misreadings the source invites: which phrases will a careful learner take the wrong way ("replace each step with
-   an agent", "generalize")? What does each actually mean?
-8. Fair comparisons: if the lesson compares approaches, do they get the same goal, inputs and actions?
-9. One running example: which single example could run through every step, and what does it look like at each step?
+The reviewer prompts live in agent definitions in `agents/` (linked into a project as `.claude/agents/study-notes`).
+Each one has its tools enforced by Claude Code:
 
-Finish with:
-- The three weakest points of the draft mental model, most serious first.
-- A revised mental model (numbered steps, each with its "because") if the draft needs one.
+| Agent | File | Tools |
+|---|---|---|
+| Framing questioner | `agents/framing-questioner.md` | Read, Grep, Glob |
+| Teach-back reader | `agents/teach-back-reader.md` | Read only |
+| Source checker | `agents/source-checker.md` | Read, Grep, Glob |
+| Writer | `agents/lesson-writer.md` | Read, Edit, Write, Bash (build and lint) |
 
-Be direct and specific. Don't praise the draft. Don't write lesson prose.
-```
-
----
-
-## 2. First-time reader
-
-Its job is to read the finished draft exactly as the learner will: once, top to bottom, knowing only the earlier
-lessons. It reports what it understood and where it got lost.
-
-```
-You are a learner reading a lesson page in your study notes for the first time. You know only what these earlier
-lessons taught: {list of prerequisite lesson titles}. You have NOT seen the source material, and you don't know what
-the author intended.
-
-Read the page: {path to the built page, e.g. <module>/site/dist/lessons/<slug>/index.html, or the .astro source;
-in the .astro file ignore imports, CSS and component markup and read only what a reader would see}.
-
-Read it once, top to bottom, the way a learner would. Do not jump ahead to resolve confusion: note it where it
-happens, then continue.
-
-Report, in this order:
-
-1. Explain-back. In 5–8 numbered sentences, explain the lesson's chain of ideas as you understood it, each step
-   with the "because" that links it to the next. If you can't find a link, write "(no link found)" there.
-2. Lost points. Every place you had to stop, re-read, or guess, with the exact sentence and why:
-   - a term, label, count or abbreviation used before it was explained (quote it, and say where it was explained
-     later, if anywhere)
-   - a claim that something breaks, follows or matters, with no example showing it
-   - a word or number that seemed to mean two different things
-   - a section that seemed to come from nowhere, or that could swap places with a neighbour without anything breaking
-   - a diagram or table you couldn't read without help
-   - a sentence you had to read twice
-3. Contradictions: places where the page says two things that don't fit together.
-4. The three most confusing spots, most serious first, each with a one-line suggested fix.
-
-Be literal and honest. If something was clear, don't mention it. Don't praise the page. Don't rewrite it.
-```
-
----
+Spawn them by name (`subagent_type: teach-back-reader`). The prompt only needs the inputs: the page path, the
+blueprint path, the earlier lesson titles, and for the writer either "draft" or the reviewer's report.
 
 ## Using the results
+
+- **The reviewer never fixes the page.** The author fixes it, then runs a **new** reviewer on the result. A reviewer
+  that fixes its own findings and then judges the page grades its own work.
+- A page is done only when section 2 reports zero failures in A, A2, B and C, and D has no "NO LINK".
 
 - Compare the first-time reader's explain-back with the intended mental model. Every difference is a defect in the
   page, not in the reader.
