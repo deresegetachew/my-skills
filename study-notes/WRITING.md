@@ -19,6 +19,10 @@ These are study notes, not a textbook. A page holds what the reader needs to und
      - **Where this lesson sits in the course.** What the reader did in the previous lesson, what this lesson adds,
        and what the next one does with it, shown on the running example (e.g. "you drew the workflow's boxes; now
        you decide what goes in each box; next you build it"). Explain it; don't just list lesson titles.
+       When the course has a ladder of decisions, show it and mark this lesson's level. For agentic systems:
+       1 problem → 2 workflow (steps, order, branches; workflow patterns live here) → 3 step: code or agent? →
+       4 building block (the job of the step's agent) → 5 agent type (how its LLM gets its input) → 6 build
+       (prompt, tools, model). Never jump levels: an agent type can't be chosen before the step and its job are known.
      - **The goal:** what the reader will be able to do by the end, in two or three sentences.
      - **3–5 steps**, one or two lines each, in plain words.
   2. **The example:** the running example, usually a small table of test cases.
