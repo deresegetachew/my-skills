@@ -9,36 +9,21 @@ The reader is learning the material for the first time and reads each page once,
 notes to build a **mental model**: a set of ideas where each one rests on the ones before it. Every rule below
 serves that reader, and section 1 is the one that matters most.
 
-## The blueprint: plan the explanation before writing anything
+## Page format: short study notes
 
-Before any prose, build the lesson's **blueprint**: a hierarchy of its ideas, saved as
-`<module>/blueprints/<page-slug>.md`. The page, its Mental model and its mind map all follow it.
+These are study notes, not a textbook. A page holds what the reader needs to understand and remember, nothing more.
 
-- **Level 0 is what the reader already knows**, and nothing else: things everyone knows, or things earlier lessons
-  taught (by title). Never start higher.
-- **Each level up rests only on the levels below it**, and exists **because the level below hits a limit**. Write
-  that limit down, with the example that shows it.
-- **Every item has a concrete example**, ideally the same running example throughout.
-- **Names come last.** Taxonomies (lists of types, categories, scales) go in a final "Names" level, as labels for
-  things the reader has already built. Never open with a list of names and explain them afterwards.
-
-Example (the start of the Agent Building Blocks blueprint):
-
-```
-LEVEL 0 · Already known
-  An LLM call: text in, text out.   A workflow: steps that run in order.
-LEVEL 1 · One call, different inputs
-  1.1 Question only → answers from training        e.g. "What does enumerate() do?"
-      limit: knows nothing newer than its training
-  1.2 + a text you give it → answers from new facts  e.g. library v3 docs
-      limit: the text must fit in one call
-  ...
-NAMES · for what you built
-  Building blocks = …   Agent types = …
-```
-
-The `framing-questioner` agent reviews the blueprint before drafting. The page is written in blueprint order, and the
-`teach-back-reader` agent checks the page against it.
+- **Length:** about 1,000–1,500 words of prose. A section stays under ~350 words, a paragraph under ~60.
+- **Shape:**
+  1. **Mental model:** 3–5 steps, one or two lines each, in plain words.
+  2. **The example:** the running example, usually a small table of test cases.
+  3. **One section per idea:** each concept in one or two lines, with its example right there.
+  4. **Remember:** a callout with 3–5 lines.
+  5. Checklist, quiz (4–5 questions), a short DeepDive, the mind map.
+- **Longer explanations go in a `LessonCollapsible`**, only for the few things that genuinely need them.
+- **Write lists as real sentences.** Never put a filler item in a list just to keep it parallel ("each adds one thing:
+  nothing, a persona, …").
+- **The model page:** `udacity-masters-agentic-ai/site/src/pages/lessons/0021-agent-building-blocks.astro`.
 
 ## How to explain: the shape every explanation takes
 
@@ -117,46 +102,18 @@ These come from the reader's corrections. A page that breaks one is not done, ho
 7. **Fair comparisons.** Compared designs get the same goal, inputs, data and rules.
 8. **Mermaid shown as code** is followed by its rendered diagram. **Pages describe current content only**, never
    the history of edits.
-9. **Done means checked, for every change to page text**, including find-and-replace, one-line fixes and subagent
-   output: the lint passes (`npm run lint-lessons -- <file>`), the first-time reader (`REVIEWERS.md` §2) has read
-   the changed sections, its findings are fixed, and the page is stamped
-   (`node .claude/skills/study-notes/scripts/lesson-hook.mjs stamp <file>`). The project's Stop hook refuses to
-   finish until each changed page passes. Never stamp a page the reader hasn't read.
-10. **Subagents that write or edit page text** get this file's path in their brief and must follow it. Their output
-    goes through the lint and the reader like your own.
+9. **Done means:** the build and the lint pass, and you've read the mental model, the headings and every list as
+   plain sentences. Then the user reads it; fix exactly what they quote.
 
 ## 0. Authoring process
 
-Every new lesson, and every rewrite of a lesson's structure, goes through these stages in order. Don't skip one
-because the material looks simple: the problems these stages catch are invisible from the author's side.
-
-0. **Build the blueprint** (see "The blueprint" above), save it, and run the `framing-questioner` agent on it. Fix
-   the blueprint until its weakest points are resolved. Everything below follows the blueprint.
-1. **Read the source for its argument, not its outline.** Write down the lesson's driving question: the one
-   question every section must serve. Mark every place where the source moves to a new topic without saying why.
-2. **Draft the mental model** (section 1): numbered steps, each with its "because", plus the running example.
-3. **Run the framing questioner** (`REVIEWERS.md` §1) on the source and the draft mental model. Revise the model
-   until the three weakest points it names are fixed.
-4. **Don't wait for the user's approval of the mental model in chat.** The user reviews the rendered page, not a
-   summary of it, and the two reviewer agents cover the checks before that. Ask the user first only when there is a
-   real choice to make (which course concept a page belongs to, a new page versus an existing one), as one short
-   question.
-5. **Draft the page** in the order of the confirmed model, following sections 1–8.
-6. **Build, lint, then run the first-time reader** (`REVIEWERS.md` §2, the teach-back test) on the built page. The
-   reviewer reports; you fix; a new reviewer checks again until A–C have no failures. Never let a reviewer fix its own
-   findings, and never treat "passes the lint" as "readable". Compare its explain-back
-   with the confirmed model. Fix every lost point, restructuring where a link is missing. Re-run it if the fixes were
-   large. For course material, also run the source checker (`REVIEWERS.md` §3).
-7. **Run the final check** (section 9), then hand the page to the user with its URL and a short note on what the
-   reviewers found and how it was fixed.
-
-When the user's questions reveal a gap later, treat it as a structural defect: re-check the whole chain (swap,
-forward-reference and interruption tests), restructure if needed, and only then answer the specific question.
-
-For small additions to an existing lesson (one new capture, a few paragraphs), stages 1, 2 and 6 still apply:
-check where the new material sits in the existing mental model, update the model if it changes, and have the
-first-time reader read the changed sections. The same goes for mechanical edits (renames, find-and-replace): they
-change sentences, so the reader checks them too.
+1. **Read the source for its argument, not its outline.** What single question does the lesson answer?
+2. **Sketch the mental model** (3–5 steps) and pick the running example.
+3. **Write the page** in the page format above, starting from what the reader already knows; each new idea comes
+   from a limit of the previous one, shown on the example.
+4. **Build and lint, then read it aloud**: mental model, headings and every list.
+5. **Hand it to the user** with the URL. Fix exactly what they quote; when a comment reveals a pattern, add a
+   before/after example to this file.
 
 ## 1. Map the mental model first (the core rule)
 
@@ -396,4 +353,4 @@ Run this on every page before calling it done (the lint covers the mechanical pa
 7. Every quiz question passes section 8b.
 8. Read only the headings and the mental model: does each make sense to a newcomer, in plain words?
 9. Length: which paragraph could go without the reader losing anything? Cut it.
-10. Lint passes, the reader ran on the changed text, its findings are fixed, the page is stamped.
+10. The build and lint pass; the mental model, headings and lists read as plain sentences.

@@ -85,43 +85,18 @@ const mindMap = `
 </LessonLayout>
 ```
 
-## Writing a lesson: the lead and its agents
+## Writing a lesson
 
-The main session is the **lead**. It never writes the page itself while running its review; it runs this loop:
+Keep it simple: write the page short, the user reads it and quotes what doesn't work, fix exactly that.
 
-1. **Blueprint.** Draft `<module>/blueprints/<slug>.md` (see `WRITING.md`, "The blueprint"), then spawn
-   `framing-questioner` on it with the source. Fix the blueprint until its weakest points are resolved.
-2. **Draft.** Spawn `lesson-writer` with the page path, the blueprint and "draft".
-3. **Check.** Spawn a NEW `teach-back-reader` with the page, the blueprint and the earlier lesson titles.
-4. **Fix.** If its TOTALS line isn't all zeros, send the report to the **same** `lesson-writer` (keep one writer
-   alive across rounds and message it, so it keeps its context and doesn't re-read everything). Go back to 3; the
-   reader, unlike the writer, is always new.
-   **Stop rules, so the loop can't run forever:**
-   - **At most 5 review rounds per page.** After round 5, hand the page to the user with the last report attached as
-     "remaining issues".
-   - **Only failures block:** NOT TAUGHT, NO PAGE EXAMPLE, NO EXAMPLE POSSIBLE, NEIGHBOURS NOT DISTINGUISHED, NO WHY,
-     STARTS TOO HIGH, OUT OF ORDER, NAME FIRST, NO LINK. Lost points (section E) are fixed when cheap but never keep
-     the loop going on their own.
-   - **Stop early on polish:** if two rounds in a row find no new kind of failure (only deeper versions of the same
-     kinds, such as word overloads), the page is good enough for the user to read. Stop and tell the
-   user if two rounds in a row make no progress.
-5. **Accuracy.** For course content, spawn `source-checker`; send its findings to `lesson-writer`; re-check with a new
-   `teach-back-reader`.
-6. **Stamp and hand over.** `lesson-hook.mjs stamp <page>`, then give the user the page URL. The user's comments go
-   back to step 1 or 4, and become before/after examples in `WRITING.md`.
+- Read `WRITING.md` first: "Page format", "How to explain", then the Non-negotiables.
+- `scripts/lint-lesson.mjs` runs after each edit (a PostToolUse hook in the project's `.claude/settings.json`); fix
+  its errors. Its warnings are hints.
+- Before handing a page over, read the mental model, the headings and every list as plain sentences someone would
+  say out loud. Rewrite anything that's only there to fill a pattern ("nothing", "the rest", "etc.").
+- Then give the user the page URL.
 
-The agent definitions are in `agents/`; `REVIEWERS.md` lists them.
-
-## Writing the prose — read WRITING.md first
-
-Before drafting or rewriting any lesson text, read `WRITING.md` and follow it, starting with its
-**Non-negotiables**. Enforcement: `scripts/lint-lesson.mjs` lints a page, and `scripts/lesson-hook.mjs` gives a
-project two hooks (lint after each edit; refuse to stop until each changed page passes the lint and carries a
-first-time-reader stamp). Wire them in the project's `.claude/settings.json` (see the study-notes repo for an
-example). Any subagent that edits page text gets `WRITING.md`'s path in its brief. Every lesson goes through its
-**authoring process** (section 0): driving question → draft mental model → **framing questioner** agent → draft →
-build → **first-time reader** agent → fix → final check → the user reviews the rendered page. The two
-reviewer prompts are in `REVIEWERS.md`. In short:
+In short:
 
 - **Map the mental model first (the core rule).** Work out the chain of ideas the reader climbs, even when the
   source doesn't give it. Each step leads to the next with a "because", and every claimed break or "therefore" is
