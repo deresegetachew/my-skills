@@ -25,11 +25,11 @@ export class ReportsController {
   }
 }
 
-// Fire-and-forget without retry
+// Send inside the request, with no retry
 @Injectable()
 export class EmailService {
   async sendWelcome(email: string): Promise<void> {
-    // If this fails, email is never sent
+    // If this fails, email is never sent; a crash before it loses the email
     await this.mailer.send({ to: email, template: 'welcome' });
     // No retry, no tracking, no visibility
   }
@@ -100,51 +100,51 @@ export class ReportsService {
   }
 }
 
-// Consumer: Process jobs
+// Consumer: a BullMQ consumer extends WorkerHost and implements process().
+// BullMQ has no @Process('name'): switch on job.name instead.
 @Processor('reports')
-export class ReportsProcessor {
+export class ReportsProcessor extends WorkerHost {
   private readonly logger = new Logger(ReportsProcessor.name);
 
-  @Process('generate')
-  async generateReport(job: Job<GenerateReportDto>): Promise<Report> {
-    this.logger.log(`Processing report job ${job.id}`);
+  async process(job: Job<GenerateReportDto, Report, string>): Promise<Report> {
+    switch (job.name) {
+      case 'generate': {
+        const data = await this.fetchData(job.data);
+        await job.updateProgress(50);
 
-    // Update progress
-    await job.updateProgress(10);
+        const report = await this.processData(data);
+        await job.updateProgress(90);
 
-    const data = await this.fetchData(job.data);
-    await job.updateProgress(50);
-
-    const report = await this.processData(data);
-    await job.updateProgress(90);
-
-    await this.saveReport(report);
-    await job.updateProgress(100);
-
-    return report;
+        await this.saveReport(report); // safe to repeat: the job can run twice
+        await job.updateProgress(100);
+        return report;
+      }
+      default:
+        throw new Error(`Unknown job ${job.name}`);
+    }
   }
 
-  @OnQueueActive()
+  // Worker events use @OnWorkerEvent(event), inside the consumer class
+  @OnWorkerEvent('active')
   onActive(job: Job) {
-    this.logger.log(`Processing job ${job.id}`);
-  }
-
-  @OnQueueCompleted()
-  onCompleted(job: Job, result: any) {
-    this.logger.log(`Job ${job.id} completed`);
-  }
-
-  @OnQueueFailed()
-  onFailed(job: Job, error: Error) {
-    this.logger.error(`Job ${job.id} failed: ${error.message}`);
+    this.logger.log(`Processing job ${job.id} of type ${job.name}`);
   }
 }
 
-// Email queue with retry
+// Email: sent after the data commits, once, with one layer of retries.
+// 1. The request records the email in the same transaction as the data (an outbox row).
+//    queue.add() runs on the queue's own connection, so calling it next to the save is a dual write.
+// 2. After commit, the relay adds the job. The outbox message id is the job id:
+//    a job with an id that already exists is not added, so a republished message is ignored.
+await this.emailQueue.add(
+  'send',
+  { to: user.email, template: 'welcome', data: { name: user.name } },
+  { jobId: message.id, attempts: 5, backoff: { type: 'exponential', delay: 5000 } },
+);
+
 @Processor('email')
-export class EmailProcessor {
-  @Process('send')
-  async sendEmail(job: Job<SendEmailDto>): Promise<void> {
+export class EmailProcessor extends WorkerHost {
+  async process(job: Job<SendEmailDto>): Promise<void> {
     const { to, template, data } = job.data;
 
     try {
@@ -152,76 +152,46 @@ export class EmailProcessor {
         to,
         template,
         context: data,
+        idempotencyKey: job.id, // the same key on every attempt, so the provider can drop a duplicate
+        retry: false,           // the queue retries; the mailer does not retry underneath
       });
     } catch (error) {
-      // BullMQ will retry based on job options
+      // Transient (a timeout, a 429, a 4xx SMTP reply such as greylisting): rethrow, the queue retries.
+      // Permanent (a refused address): retrying cannot succeed. Record it as failed for good,
+      // with an alert, and do not use up the remaining attempts.
+      if (this.isPermanent(error)) {
+        await this.failedEmails.record(job.id, to, error);
+        return;
+      }
       throw error;
     }
   }
 }
 
-// Usage
-@Injectable()
-export class NotificationService {
-  constructor(@InjectQueue('email') private emailQueue: Queue) {}
-
-  async sendWelcome(user: User): Promise<void> {
-    await this.emailQueue.add(
-      'send',
-      {
-        to: user.email,
-        template: 'welcome',
-        data: { name: user.name },
-      },
-      {
-        attempts: 5,
-        backoff: { type: 'exponential', delay: 5000 },
-      },
-    );
-  }
-}
-
-// Scheduled jobs
-@Injectable()
-export class ScheduledJobsService implements OnModuleInit {
-  constructor(@InjectQueue('maintenance') private queue: Queue) {}
-
-  async onModuleInit(): Promise<void> {
-    // Clean up old reports daily at midnight
-    await this.queue.add(
-      'cleanup',
-      {},
-      {
-        repeat: { cron: '0 0 * * *' },
-        jobId: 'daily-cleanup', // Prevent duplicates
-      },
-    );
-
-    // Send digest every hour
-    await this.queue.add(
-      'digest',
-      {},
-      {
-        repeat: { every: 60 * 60 * 1000 },
-        jobId: 'hourly-digest',
-      },
-    );
-  }
-}
-
+// Scheduled jobs: one run across all instances.
+// BullMQ no longer takes a `repeat` option in Queue.add(). Create a job scheduler with
+// Queue#upsertJobScheduler() (see Job Schedulers in the BullMQ documentation).
+// A plain @Cron() runs on every instance: see rel-one-instance-jobs.
 @Processor('maintenance')
-export class MaintenanceProcessor {
-  @Process('cleanup')
-  async cleanup(): Promise<void> {
-    await this.cleanupOldReports();
-    await this.cleanupExpiredSessions();
-  }
-
-  @Process('digest')
-  async sendDigest(): Promise<void> {
-    const users = await this.getUsersForDigest();
-    for (const user of users) {
-      await this.emailQueue.add('send', { to: user.email, template: 'digest' });
+export class MaintenanceProcessor extends WorkerHost {
+  async process(job: Job): Promise<void> {
+    switch (job.name) {
+      case 'cleanup':
+        await this.cleanupOldReports();
+        await this.cleanupExpiredSessions();
+        return;
+      case 'digest': {
+        const users = await this.getUsersForDigest();
+        for (const user of users) {
+          // One job per user and period: a re-run of this job adds nothing twice
+          await this.emailQueue.add(
+            'send',
+            { to: user.email, template: 'digest' },
+            { jobId: `digest:${user.id}:${job.data.period}` },
+          );
+        }
+        return;
+      }
     }
   }
 }
@@ -249,4 +219,11 @@ import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 export class AdminModule {}
 ```
 
-Reference: [NestJS Queues](https://docs.nestjs.com/techniques/queues)
+Rules for jobs:
+- **A job runs at least once.** A worker that dies after the work and before the acknowledgement runs it again. Make the handler safe to repeat ([rel-idempotent-consumers](rel-idempotent-consumers.md)).
+- **Enqueue after commit, through the outbox**, when the job belongs to a data change ([rel-transactional-outbox](rel-transactional-outbox.md)). A queue on Redis, or on its own database pool, cannot join your transaction.
+- **Email:** send after commit; pass an idempotency key that is the same on every attempt; retry at one layer ([rel-retry-one-layer](rel-retry-one-layer.md)); treat a permanent error as final and a transient one as retryable. Configure SPF, DKIM and DMARC for the sending domain, and never send through a file or log transport in production.
+- **Know it ran:** a queue fails quietly. Measure how long jobs wait apart from how long they run, record attempts and failure reasons, and alert when a named job goes silent ([obs-traces-metrics-alerts](obs-traces-metrics-alerts.md)).
+- **Heavy or blocking handlers** can run in a separate process, so they do not stall the worker.
+
+Reference: [NestJS Queues](https://docs.nestjs.com/application/queues), [NestJS Mail](https://docs.nestjs.com/application/mail), [rel-durable-background-work](rel-durable-background-work.md)

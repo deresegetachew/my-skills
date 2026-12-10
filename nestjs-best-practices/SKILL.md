@@ -5,7 +5,7 @@ description: NestJS best practices and architecture patterns for building produc
 
 # NestJS Best Practices
 
-Comprehensive best practices guide for NestJS applications. Contains 40 rules across 10 categories, prioritized by impact to guide automated refactoring and code generation.
+Comprehensive best practices guide for NestJS applications. Contains 53 rules across 12 categories, prioritized by impact to guide automated refactoring and code generation.
 
 ## When to Apply
 
@@ -23,15 +23,17 @@ Reference these guidelines when:
 | Priority | Category | Impact | Prefix |
 |----------|----------|--------|--------|
 | 1 | Architecture | CRITICAL | `arch-` |
-| 2 | Dependency Injection | CRITICAL | `di-` |
-| 3 | Error Handling | HIGH | `error-` |
-| 4 | Security | HIGH | `security-` |
-| 5 | Performance | HIGH | `perf-` |
-| 6 | Testing | MEDIUM-HIGH | `test-` |
-| 7 | Database & ORM | MEDIUM-HIGH | `db-` |
-| 8 | API Design | MEDIUM | `api-` |
-| 9 | Microservices | MEDIUM | `micro-` |
-| 10 | DevOps & Deployment | LOW-MEDIUM | `devops-` |
+| 2 | Reliability & Async Flows | CRITICAL | `rel-` |
+| 3 | Dependency Injection | CRITICAL | `di-` |
+| 4 | Error Handling | HIGH | `error-` |
+| 5 | Security | HIGH | `security-` |
+| 6 | Observability | HIGH | `obs-` |
+| 7 | Performance | HIGH | `perf-` |
+| 8 | Testing | MEDIUM-HIGH | `test-` |
+| 9 | Database & ORM | MEDIUM-HIGH | `db-` |
+| 10 | API Design | MEDIUM | `api-` |
+| 11 | Microservices | MEDIUM | `micro-` |
+| 12 | DevOps & Deployment | LOW-MEDIUM | `devops-` |
 
 ## Quick Reference
 
@@ -44,7 +46,24 @@ Reference these guidelines when:
 - `arch-use-repository-pattern` - Abstract database logic for testability
 - `arch-use-events` - Event-driven architecture for decoupling
 
-### 2. Dependency Injection (CRITICAL)
+### 2. Reliability & Async Flows (CRITICAL)
+
+A reviewer blocks a change that breaks one of these, even if every test passes.
+
+- `rel-no-long-work-in-requests` - Requests accept, enqueue and answer; model calls, file processing and other slow work run in workers
+- `rel-timeouts-everywhere` - Every outbound call, DB query and server socket has an explicit timeout and takes an abort signal; the budget fits the caller's
+- `rel-no-network-in-transactions` - Only DB work inside a transaction; effects after commit, last step last
+- `rel-transactional-outbox` - Cross-system effects recorded in the same transaction; a relay publishes with retries; dead letters alert
+- `rel-idempotent-consumers` - Delivery is at least once; each consumer records the message ids it handled
+- `rel-idempotency-keys` - Endpoints that move money or create things take an idempotency key, scoped to the caller
+- `rel-durable-background-work` - No fire-and-forget promises, setTimeout/setInterval schedulers or in-memory dedupe
+- `rel-one-instance-jobs` - A scheduled job runs on one instance per tick, does not overlap itself, and fences its writes
+- `rel-shared-store-not-memory` - Outbox, keys, locks and process state live in a shared database, migrated before deploy
+- `rel-retry-one-layer` (HIGH) - Retry at one layer, with backoff, and only what is safe to repeat
+- `rel-circuit-breaker-bulkhead` (HIGH) - One breaker per dependency, a cap on heavy work, cheap fallbacks
+- `rel-durable-process` (HIGH) - A multi-step process is durable state with compensation, not an in-memory saga
+
+### 3. Dependency Injection (CRITICAL)
 
 - `di-avoid-service-locator` - Avoid service locator anti-pattern
 - `di-interface-segregation` - Interface Segregation Principle (ISP)
@@ -53,13 +72,13 @@ Reference these guidelines when:
 - `di-scope-awareness` - Understand singleton/request/transient scopes
 - `di-use-interfaces-tokens` - Use injection tokens for interfaces
 
-### 3. Error Handling (HIGH)
+### 4. Error Handling (HIGH)
 
 - `error-use-exception-filters` - Centralized exception handling
 - `error-throw-http-exceptions` - Use NestJS HTTP exceptions
 - `error-handle-async-errors` - Handle async errors properly
 
-### 4. Security (HIGH)
+### 5. Security (HIGH)
 
 - `security-auth-jwt` - Secure JWT authentication
 - `security-validate-all-input` - Validate with class-validator
@@ -67,39 +86,43 @@ Reference these guidelines when:
 - `security-sanitize-output` - Prevent XSS attacks
 - `security-rate-limiting` - Implement rate limiting
 
-### 5. Performance (HIGH)
+### 6. Observability (HIGH)
+
+- `obs-traces-metrics-alerts` - OpenTelemetry traces and metrics, request ids into jobs, AI cost metrics, alerts as code
+
+### 7. Performance (HIGH)
 
 - `perf-async-hooks` - Proper async lifecycle hooks
 - `perf-use-caching` - Implement caching strategies
 - `perf-optimize-database` - Optimize database queries
 - `perf-lazy-loading` - Lazy load modules for faster startup
 
-### 6. Testing (MEDIUM-HIGH)
+### 8. Testing (MEDIUM-HIGH)
 
 - `test-use-testing-module` - Use NestJS testing utilities
 - `test-e2e-supertest` - E2E testing with Supertest
 - `test-mock-external-services` - Mock external dependencies
 
-### 7. Database & ORM (MEDIUM-HIGH)
+### 9. Database & ORM (MEDIUM-HIGH)
 
 - `db-use-transactions` - Transaction management
 - `db-avoid-n-plus-one` - Avoid N+1 query problems
 - `db-use-migrations` - Use migrations for schema changes
 
-### 8. API Design (MEDIUM)
+### 10. API Design (MEDIUM)
 
 - `api-use-dto-serialization` - DTO and response serialization
 - `api-use-interceptors` - Cross-cutting concerns
 - `api-versioning` - API versioning strategies
 - `api-use-pipes` - Input transformation with pipes
 
-### 9. Microservices (MEDIUM)
+### 11. Microservices (MEDIUM)
 
 - `micro-use-patterns` - Message and event patterns
 - `micro-use-health-checks` - Health checks for orchestration
-- `micro-use-queues` - Background job processing
+- `micro-use-queues` - Background job processing (see also the `rel-` rules, which are CRITICAL)
 
-### 10. DevOps & Deployment (LOW-MEDIUM)
+### 12. DevOps & Deployment (LOW-MEDIUM)
 
 - `devops-use-config-module` - Environment configuration
 - `devops-use-logging` - Structured logging
@@ -114,6 +137,10 @@ Each rule file contains:
 - Incorrect code example with explanation
 - Correct code example with explanation
 - Additional context and references
+- For the reliability rules, "How to check it": the test or lint that proves the rule holds
+
+The reliability rules state the principle first, with an example that needs no extra package. Where NestJS has an
+official package for it, the rule names it as one way to do it.
 
 ## Use together with
 
@@ -135,3 +162,6 @@ Reviewers treat an undocumented difference as a finding.
 ## Full Compiled Document
 
 For the complete guide with all rules expanded, see [AGENTS.md](AGENTS.md).
+
+`AGENTS.md` is generated from this file's category table and the rule files. After changing a rule, run
+`bun nestjs-best-practices/scripts/build-agents.ts` from the repository root. `--check` fails when it is out of date.

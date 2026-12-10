@@ -132,6 +132,8 @@ Rules:
 - Emitted by aggregates
 - Contain only necessary data
 - Do not trigger infrastructure directly
+- Are collected by the aggregate and leave through the application layer: the use case hands them to an outbox port
+  inside its unit of work (`app-reliable-side-effects`). The domain never publishes.
 
 ---
 
@@ -191,7 +193,8 @@ Rules:
 - One class per use case
 - Coordinates domain objects
 - Handles transactions
-- Emits domain events
+- Emits domain events: it takes them from the aggregate and records them through an outbox port, inside the same
+  unit of work that saves the aggregate. It never publishes them from memory after the save (`app-reliable-side-effects`).
 
 Must NOT:
 - Contain business rules
@@ -209,6 +212,70 @@ They do NOT:
 - Validate domain invariants
 - Perform persistence logic directly
 - Contain UI or transport logic
+
+---
+
+### `app-long-work-is-a-job` (CRITICAL)
+A use case triggered by a request finishes in milliseconds. If it needs slow or unbounded work, it splits into a
+command that records intent and enqueues a job in the same transaction, and a job handler that runs in a worker.
+Slow or unbounded work means:
+- a model or agent call;
+- file processing or a build;
+- a third-party fan-out;
+- anything whose duration another system controls.
+
+- **The request side** returns an id (`202`), and the client follows progress by polling or SSE.
+- **The job handler** has a deadline, capped retries with backoff, and an idempotency key. On its last failure it
+  leaves a visible failed state.
+- **Never** a use case that awaits a model call, or any port whose latency it doesn't control, inside a request.
+
+See nestjs-best-practices `rel-no-long-work-in-requests`.
+
+---
+
+### `app-side-effects-after-commit` (CRITICAL)
+"Handles transactions" means **database work only** inside the transaction. A port that talks to another system
+(mail, storage, CDN, billing, search, models, another bounded context) is never called inside a unit of work.
+- **Inside the transaction:** the use case records an event in a transactional outbox (or a queue table written by
+  the same transaction), and an idempotent handler performs the effect after commit.
+- **Order:** effects that make something live (a pointer switch, a publish) come last, after the effects they depend
+  on have succeeded.
+- **Reactions between bounded contexts** go through these events, never through calls into another context's
+  internals.
+
+See nestjs-best-practices `rel-no-network-in-transactions`, `rel-transactional-outbox`, `rel-durable-background-work`.
+
+---
+
+### `app-reliable-side-effects` (CRITICAL)
+Where the reliability mechanisms sit in the layers. This is an architecture mapping of the nestjs-best-practices
+`rel-` rules onto ports and adapters; the rules themselves say why each mechanism is needed.
+
+- **Outbox port.** The application layer defines an outbox port: "record this event in the current unit of work".
+  A use case saves the aggregate and records its events through that port in one transaction. The adapter writes the
+  row; a relay in infrastructure publishes it after commit. An in-memory bus or emitter (`EventBus.publish`,
+  `EventEmitter2.emit`, `ClientProxy.emit`) called from a use case is only for a reaction that may be lost.
+- **Handlers are use cases too.** The consumer of an event is a handler in the application layer. It is idempotent:
+  it records the message id through an inbox port in the same unit of work as its effect
+  (`rel-idempotent-consumers`).
+- **Idempotency keys belong to the interface layer.** The key, its scope and the replay are handled by an interceptor
+  around the controller, backed by an idempotency-store port. The use case still guards its own state with a
+  conditional update (`rel-idempotency-keys`).
+- **Locks and leases are ports.** A scheduled job asks a lock port for a lease and a fencing token. The repository
+  takes the token as a parameter and writes it in the same statement as the data (`rel-one-instance-jobs`).
+- **A process with several steps** is an aggregate or a workflow with durable state, started in the unit of work that
+  writes its business rows. A saga held in memory is only for reactions that may be lost (`rel-durable-process`).
+- **Mail, storage, billing and other effects** are ports called by handlers after commit. Each call carries an
+  idempotency key and an abort signal. Adapters own timeouts, the single retry layer and the breaker
+  (`rel-timeouts-everywhere`, `rel-retry-one-layer`, `rel-circuit-breaker-bulkhead`).
+- **Stores are adapters on the shared database**, created by migrations, never in memory
+  (`rel-shared-store-not-memory`). Each has a contract test (`test-contracts-for-ports`), run concurrently.
+
+How to check it:
+- A use-case test fails the unit of work after the event was recorded, and asserts the outbox adapter kept nothing.
+- A handler test delivers the same message twice and asserts one effect.
+- A structure check, in review or as a lint: files under `application/` import no event bus, emitter or message
+  client, only ports. `scripts/check_structure.py` does not check this yet.
 
 ---
 
@@ -230,6 +297,9 @@ External systems (APIs, queues, storage):
 - Must be accessed via ports
 - Must not leak third-party models into the domain
 - Must be wrapped behind adapters
+- Adapters own the resilience policy: an explicit timeout on every call, retries with backoff only where the call
+  is safe to repeat, and a circuit breaker on paths a user waits on. A port's contract test proves the timeout
+  against a fake that never answers (nestjs-best-practices `rel-timeouts-everywhere`).
 
 ---
 
@@ -381,6 +451,12 @@ Every port must have:
 - No circular dependencies across layers
 - No leaking persistence models into domain
 - No second class, and no stray functions, in a file (section 7b)
+- No slow or unbounded work (model calls, file processing, third-party fan-out) awaited inside an HTTP request
+- No network call inside a database transaction; cross-system effects go through an outbox and a durable queue
+- No outbound call without an explicit timeout; no unbounded DB pool or query
+- No fire-and-forget promises, in-memory retries, `setInterval` schedulers or in-memory dedupe for background work
+- No event that must arrive published from memory; no consumer that cannot take the same message twice
+- No scheduled job that runs once per instance; no outbox, key, lock or process state kept in memory
 
 ---
 
@@ -396,6 +472,16 @@ Before marking work complete:
 - [ ] Controllers are thin
 - [ ] Domain tests run without NestJS
 - [ ] `scripts/check_structure.py` passes: one class per file, kebab-case names, a pure domain
+- [ ] Every new endpoint answers within its budget. Slow work is a queued job, with a status the client can follow.
+- [ ] Every transaction does database work only. Effects are enqueued in it and run after commit by idempotent
+      handlers, with retries, a dead letter and an alert.
+- [ ] Every new outbound call, through its adapter, has a timeout, and a test that proves it.
+- [ ] Background work and schedules are durable and run once across replicas: no in-process timers or Sets.
+- [ ] Events that must arrive are recorded through the outbox port in the unit of work, and every handler is
+      idempotent, with a test that delivers the message twice.
+- [ ] Endpoints that move money or create something a user would notice twice require an idempotency key.
+- [ ] Retries happen at one layer only, and only for calls that are safe to repeat.
+- [ ] New flows emit a request id, traces and metrics, and failures that cost money or data raise an alert.
 
 ---
 

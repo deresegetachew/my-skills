@@ -9,6 +9,8 @@ tags: database, transactions, typeorm, consistency
 
 When multiple database operations must succeed or fail together, wrap them in a transaction. This prevents partial updates that leave your data in an inconsistent state. Use TypeORM's transaction APIs or the DataSource query runner for complex scenarios.
 
+A transaction holds database work only. A call to another system (a payment, an email, an upload, another service) cannot roll back, and it holds row locks and a pool connection for as long as it takes. Record the intent in the transaction and run the call after commit: see [rel-no-network-in-transactions](rel-no-network-in-transactions.md) and [rel-transactional-outbox](rel-transactional-outbox.md). Keep transactions short.
+
 **Incorrect (multiple saves without transaction):**
 
 ```typescript
@@ -55,8 +57,13 @@ export class OrdersService {
         );
       }
 
-      // If this throws, everything rolls back
-      await this.paymentService.chargeWithManager(manager, order.id);
+      // No call to the payment provider in here: it could not roll back.
+      // The request is a row in the same transaction. A worker charges after commit,
+      // with an idempotency key, and marks the order paid or failed.
+      await manager.save(OutboxMessage, {
+        topic: 'order.payment-requested',
+        payload: { orderId: order.id },
+      });
 
       return order;
     });
@@ -137,4 +144,4 @@ export class UsersRepository {
 }
 ```
 
-Reference: [TypeORM Transactions](https://typeorm.io/transactions)
+Reference: [TypeORM Transactions](https://typeorm.io/transactions), [rel-no-network-in-transactions](rel-no-network-in-transactions.md), [rel-transactional-outbox](rel-transactional-outbox.md)

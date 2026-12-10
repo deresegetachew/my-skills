@@ -125,4 +125,4 @@ export class CacheInvalidationService {
 }
 ```
 
-Reference: [NestJS Caching](https://docs.nestjs.com/techniques/caching)
+Reference: [NestJS Caching](https://docs.nestjs.com/data/caching)
