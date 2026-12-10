@@ -72,6 +72,15 @@ project, never only in chat. `factory prd --stage` shows where you are and what 
    the dev manager (`factory dev-manager loop`). Nothing you know may live only in this chat: the PRD, the designs, the
    issues and the role folder are what the next role reads.
 
+## Defining a feature: flows before tasks
+
+Before a feature becomes task issues, write its flows with the `requirements-flows` skill (from my-skills; install it
+with the other skills). Interview the owner per journey until every arrow of each sequence diagram has been asked what
+happens when it fails, repeats, arrives late or out of order, or crashes halfway; then publish the flows page for the
+owner to comment on. Each case the owner confirms is a rule in the PRD; each gap becomes a task with that case as its
+"Done when"; each open question is an owner ask. A feature with money, email, a queue or a third party in it is never
+filed as tasks without its flows page.
+
 ## Sizing tasks: token budgets
 
 A task's `Budget:` line (`300k`, `1.2m` or `300000`) is its token budget: fresh input (input + cache writes) + output for the

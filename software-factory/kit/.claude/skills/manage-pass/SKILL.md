@@ -167,6 +167,13 @@ Each marker is the first line of a comment. `<head>` is the full head sha of the
 - **Owner queue ask.** One pinned issue per project, "Dev manager: needs the owner". Before posting, list its comments and check
   none already has your `id=` slug; an ask is posted once. The owner answers in the comment; the next pass reads the reply.
 
+## Features that have a flows page
+
+When a task links a flows page (made with the `requirements-flows` skill), review its pull request against the cases of
+the flows it touches: each case marked handled has the test the page names, and each gap the task closes has a test that
+fails without the fix. A case the code now handles differently from the page is a finding; ask the product owner to
+update the page. Never close a gap by editing the page alone.
+
 ## Judging CI
 
 For a head commit take its check runs, and for each job name only the newest run that is not `skipped`. The commit is green

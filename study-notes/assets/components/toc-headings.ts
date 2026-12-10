@@ -20,7 +20,7 @@ export function collectHeadings(depth = 3): TocHeading[] {
     .forEach((el) => {
       if (el.closest('details')) return;               // skip headings inside collapsed blocks
       const clone = el.cloneNode(true) as HTMLElement;
-      clone.querySelectorAll('.source-badge').forEach((b) => b.remove());
+      clone.querySelectorAll('.source-badge, .cc-btn').forEach((b) => b.remove());
       const text = (clone.textContent || '').trim();
       if (!text) return;
       if (!el.id) {
