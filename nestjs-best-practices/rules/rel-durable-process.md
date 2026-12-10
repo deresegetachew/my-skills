@@ -61,7 +61,7 @@ Rules:
 - **Keep the history short:** a process that runs for good continues as a new instance from time to time.
 - **Protect what it stores:** the stored inputs and results hold business data. Encrypt them where that data is sensitive, and pick ids that say nothing sensitive.
 
-One way to do it: [`@nestjs/workflows`](https://docs.nestjs.com/reliability/workflows) runs such a process as one `async` method whose steps are journaled in your database, with no workflow server. Its CQRS entry point lets events start and signal workflows, so [sagas become durable](https://docs.nestjs.com/recipes/cqrs#durable-sagas). The table and worker above need no package.
+One way to do it: [`@nestjs/workflows`](https://docs.nestjs.com/reliability/workflows) runs such a process as one `async` method whose steps are journaled in your database. Its page says there is no workflow server to run (introduction). Its CQRS entry point lets events start and signal workflows, so [sagas become durable](https://docs.nestjs.com/recipes/cqrs#durable-sagas). The table and worker above need no package.
 
 Reference: [rel-transactional-outbox](rel-transactional-outbox.md), [rel-idempotency-keys](rel-idempotency-keys.md), [rel-durable-background-work](rel-durable-background-work.md)
 

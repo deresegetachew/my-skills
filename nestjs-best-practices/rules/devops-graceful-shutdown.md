@@ -44,31 +44,13 @@ async function bootstrap() {
   // Enable shutdown hooks
   app.enableShutdownHooks();
 
-  // Optional: Add timeout for forced shutdown
-  const server = await app.listen(3000);
-  server.setTimeout(30000); // 30 second timeout
-
-  // Handle graceful shutdown
-  const signals = ['SIGTERM', 'SIGINT'];
-  signals.forEach((signal) => {
-    process.on(signal, async () => {
-      console.log(`Received ${signal}, starting graceful shutdown...`);
-
-      // Stop accepting new connections
-      server.close(async () => {
-        console.log('HTTP server closed');
-        await app.close();
-        process.exit(0);
-      });
-
-      // Force exit after timeout
-      setTimeout(() => {
-        console.error('Forced shutdown after timeout');
-        process.exit(1);
-      }, 30000);
-    });
-  });
+  // With the hooks on, Nest handles SIGTERM and SIGINT itself: app.close() runs,
+  // the HTTP server stops accepting connections, and the lifecycle hooks below run in order.
+  // Do not add your own process.on('SIGTERM') with server.close() and process.exit():
+  // it races the hooks and cuts them short.
+  await app.listen(3000);
 }
+// The orchestrator's grace period is the hard limit for a forced stop. Fit inside it (see Rules).
 
 // Lifecycle hooks for cleanup
 @Injectable()

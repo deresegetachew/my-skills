@@ -95,6 +95,10 @@ export class OrdersController {
 
   @Post()
   async create(@CurrentUser() user: User, @Body() dto: CreateOrderDto) {
+    // Shown inline to make the split of responsibilities visible.
+    // In production do not save, charge and email in a row: a crash between the steps loses one of them.
+    // The order is saved with an "order placed" message in one transaction, and the payment and
+    // notification services react to it after commit (rel-transactional-outbox).
     const order = await this.orders.create(user.id, dto);
     await this.payment.charge(order);
     await this.notifications.sendOrderConfirmation(order);
@@ -103,4 +107,4 @@ export class OrdersController {
 }
 ```
 
-Reference: [NestJS Providers](https://docs.nestjs.com/providers)
+Reference: [NestJS Providers](https://docs.nestjs.com/providers), [rel-transactional-outbox](rel-transactional-outbox.md)

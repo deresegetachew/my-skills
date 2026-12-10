@@ -62,6 +62,10 @@ export class UsersService {
 
   async createUser(data: CreateUserDto) {
     const user = await this.userRepo.save(data);
+    // Breaks the cycle: UsersService no longer knows OrdersService.
+    // An in-memory emit can be lost on a crash. That is fine for a reaction that may be lost.
+    // A reaction that must happen is recorded in the same transaction instead (rel-transactional-outbox);
+    // the modules stay decoupled in the same way.
     this.eventEmitter.emit('user.created', user);
     return user;
   }
@@ -77,4 +81,4 @@ export class OrdersService {
 }
 ```
 
-Reference: [NestJS Circular Dependency](https://docs.nestjs.com/fundamentals/circular-dependency)
+Reference: [NestJS Circular Dependency](https://docs.nestjs.com/fundamentals/circular-dependency), [arch-use-events](arch-use-events.md), [rel-transactional-outbox](rel-transactional-outbox.md)

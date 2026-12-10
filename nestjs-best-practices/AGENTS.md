@@ -1,8 +1,8 @@
 # NestJS Best Practices
 
-**Version 1.1.0**
+**Version 1.2.0**
 NestJS Best Practices
-January 2026
+December 2026
 
 > **Note:**
 > This document is mainly for agents and LLMs to follow when maintaining,
@@ -14,7 +14,7 @@ January 2026
 
 ## Abstract
 
-Comprehensive best practices and architecture guide for NestJS applications, designed for AI agents and LLMs. Contains 53 rules across 12 categories, prioritized by impact from critical (architecture, reliability and async flows, dependency injection) to incremental (DevOps patterns). Each rule includes detailed explanations, real-world examples comparing incorrect vs. correct implementations, and specific impact metrics to guide automated refactoring and code generation.
+Comprehensive best practices and architecture guide for NestJS applications, designed for AI agents and LLMs. Contains 53 rules across 12 categories, in the order of their priority, from critical (architecture, reliability & async flows, dependency injection) to DevOps & Deployment. Each rule explains why it matters and compares incorrect and correct implementations, to guide automated refactoring and code generation.
 
 ---
 
@@ -27,64 +27,64 @@ Comprehensive best practices and architecture guide for NestJS applications, des
    - 1.4 [Single Responsibility for Services](#14-single-responsibility-for-services)
    - 1.5 [Use Event-Driven Architecture for Decoupling](#15-use-event-driven-architecture-for-decoupling)
    - 1.6 [Use Repository Pattern for Data Access](#16-use-repository-pattern-for-data-access)
-2. [Dependency Injection](#2-dependency-injection) — **CRITICAL**
-   - 2.1 [Avoid Service Locator Anti-Pattern](#21-avoid-service-locator-anti-pattern)
-   - 2.2 [Apply Interface Segregation Principle](#22-apply-interface-segregation-principle)
-   - 2.3 [Honor Liskov Substitution Principle](#23-honor-liskov-substitution-principle)
-   - 2.4 [Prefer Constructor Injection](#24-prefer-constructor-injection)
-   - 2.5 [Understand Provider Scopes](#25-understand-provider-scopes)
-   - 2.6 [Use Injection Tokens for Interfaces](#26-use-injection-tokens-for-interfaces)
-3. [Error Handling](#3-error-handling) — **HIGH**
-   - 3.1 [Handle Async Errors Properly](#31-handle-async-errors-properly)
-   - 3.2 [Throw HTTP Exceptions from Services](#32-throw-http-exceptions-from-services)
-   - 3.3 [Use Exception Filters for Error Handling](#33-use-exception-filters-for-error-handling)
-4. [Security](#4-security) — **HIGH**
-   - 4.1 [Implement Secure JWT Authentication](#41-implement-secure-jwt-authentication)
-   - 4.2 [Implement Rate Limiting](#42-implement-rate-limiting)
-   - 4.3 [Sanitize Output to Prevent XSS](#43-sanitize-output-to-prevent-xss)
-   - 4.4 [Use Guards for Authentication and Authorization](#44-use-guards-for-authentication-and-authorization)
-   - 4.5 [Validate All Input with DTOs and Pipes](#45-validate-all-input-with-dtos-and-pipes)
-5. [Performance](#5-performance) — **HIGH**
-   - 5.1 [Use Async Lifecycle Hooks Correctly](#51-use-async-lifecycle-hooks-correctly)
-   - 5.2 [Use Lazy Loading for Large Modules](#52-use-lazy-loading-for-large-modules)
-   - 5.3 [Optimize Database Queries](#53-optimize-database-queries)
-   - 5.4 [Use Caching Strategically](#54-use-caching-strategically)
-6. [Testing](#6-testing) — **MEDIUM-HIGH**
-   - 6.1 [Use Supertest for E2E Testing](#61-use-supertest-for-e2e-testing)
-   - 6.2 [Mock External Services in Tests](#62-mock-external-services-in-tests)
-   - 6.3 [Use Testing Module for Unit Tests](#63-use-testing-module-for-unit-tests)
-7. [Database & ORM](#7-database-orm) — **MEDIUM-HIGH**
-   - 7.1 [Avoid N+1 Query Problems](#71-avoid-n-1-query-problems)
-   - 7.2 [Use Database Migrations](#72-use-database-migrations)
-   - 7.3 [Use Transactions for Multi-Step Operations](#73-use-transactions-for-multi-step-operations)
-8. [API Design](#8-api-design) — **MEDIUM**
-   - 8.1 [Use DTOs and Serialization for API Responses](#81-use-dtos-and-serialization-for-api-responses)
-   - 8.2 [Use Interceptors for Cross-Cutting Concerns](#82-use-interceptors-for-cross-cutting-concerns)
-   - 8.3 [Use Pipes for Input Transformation](#83-use-pipes-for-input-transformation)
-   - 8.4 [Use API Versioning for Breaking Changes](#84-use-api-versioning-for-breaking-changes)
-9. [Microservices](#9-microservices) — **MEDIUM**
-   - 9.1 [Implement Health Checks for Microservices](#91-implement-health-checks-for-microservices)
-   - 9.2 [Use Message and Event Patterns Correctly](#92-use-message-and-event-patterns-correctly)
-   - 9.3 [Use Message Queues for Background Jobs](#93-use-message-queues-for-background-jobs)
-10. [DevOps & Deployment](#10-devops-deployment) — **LOW-MEDIUM**
-   - 10.1 [Implement Graceful Shutdown](#101-implement-graceful-shutdown)
-   - 10.2 [Use ConfigModule for Environment Configuration](#102-use-configmodule-for-environment-configuration)
-   - 10.3 [Use Structured Logging](#103-use-structured-logging)
-11. [Reliability & Async Flows](#11-reliability--async-flows) — **CRITICAL**
-   - 11.1 [Never Do Slow or Unbounded Work Inside an HTTP Request](#111-never-do-slow-or-unbounded-work-inside-an-http-request)
-   - 11.2 [Every Outbound Call, Query and Server Socket Has a Timeout](#112-every-outbound-call-query-and-server-socket-has-a-timeout)
-   - 11.3 [Never Call the Network Inside a Database Transaction](#113-never-call-the-network-inside-a-database-transaction)
-   - 11.4 [Side Effects Go Through a Transactional Outbox and a Durable Queue](#114-side-effects-go-through-a-transactional-outbox-and-a-durable-queue)
-   - 11.5 [No In-Memory Background Work, Timers or Dedupe](#115-no-in-memory-background-work-timers-or-dedupe)
-   - 11.6 [Every Consumer Expects the Same Message Twice](#116-every-consumer-expects-the-same-message-twice)
-   - 11.7 [Unsafe Endpoints Take an Idempotency Key](#117-unsafe-endpoints-take-an-idempotency-key)
-   - 11.8 [A Scheduled Job Runs on One Instance, and Does Not Overlap Itself](#118-a-scheduled-job-runs-on-one-instance-and-does-not-overlap-itself)
-   - 11.9 [Reliability State Lives in a Shared Store, Never in the Instance](#119-reliability-state-lives-in-a-shared-store-never-in-the-instance)
-   - 11.10 [Retry at One Layer, and Only What Is Safe to Repeat](#1110-retry-at-one-layer-and-only-what-is-safe-to-repeat)
-   - 11.11 [Fail Fast with a Breaker, and Cap Heavy Work](#1111-fail-fast-with-a-breaker-and-cap-heavy-work)
-   - 11.12 [A Multi-Step Process Is Durable State, Not Memory](#1112-a-multi-step-process-is-durable-state-not-memory)
-12. [Observability](#12-observability) — **HIGH**
-   - 12.1 [Traces, Metrics, Request IDs and Alerts from Day One](#121-traces-metrics-request-ids-and-alerts-from-day-one)
+2. [Reliability & Async Flows](#2-reliability--async-flows) — **CRITICAL**
+   - 2.1 [Fail Fast with a Breaker, and Cap Heavy Work](#21-fail-fast-with-a-breaker-and-cap-heavy-work)
+   - 2.2 [No In-Memory Background Work, Timers or Dedupe](#22-no-in-memory-background-work-timers-or-dedupe)
+   - 2.3 [A Multi-Step Process Is Durable State, Not Memory](#23-a-multi-step-process-is-durable-state-not-memory)
+   - 2.4 [Unsafe Endpoints Take an Idempotency Key](#24-unsafe-endpoints-take-an-idempotency-key)
+   - 2.5 [Every Consumer Expects the Same Message Twice](#25-every-consumer-expects-the-same-message-twice)
+   - 2.6 [Never Do Slow or Unbounded Work Inside an HTTP Request](#26-never-do-slow-or-unbounded-work-inside-an-http-request)
+   - 2.7 [Never Call the Network Inside a Database Transaction](#27-never-call-the-network-inside-a-database-transaction)
+   - 2.8 [A Scheduled Job Runs on One Instance, and Does Not Overlap Itself](#28-a-scheduled-job-runs-on-one-instance-and-does-not-overlap-itself)
+   - 2.9 [Retry at One Layer, and Only What Is Safe to Repeat](#29-retry-at-one-layer-and-only-what-is-safe-to-repeat)
+   - 2.10 [Reliability State Lives in a Shared Store, Never in the Instance](#210-reliability-state-lives-in-a-shared-store-never-in-the-instance)
+   - 2.11 [Every Outbound Call, Query and Server Socket Has a Timeout](#211-every-outbound-call-query-and-server-socket-has-a-timeout)
+   - 2.12 [Side Effects Go Through a Transactional Outbox and a Durable Queue](#212-side-effects-go-through-a-transactional-outbox-and-a-durable-queue)
+3. [Dependency Injection](#3-dependency-injection) — **CRITICAL**
+   - 3.1 [Avoid Service Locator Anti-Pattern](#31-avoid-service-locator-anti-pattern)
+   - 3.2 [Apply Interface Segregation Principle](#32-apply-interface-segregation-principle)
+   - 3.3 [Honor Liskov Substitution Principle](#33-honor-liskov-substitution-principle)
+   - 3.4 [Prefer Constructor Injection](#34-prefer-constructor-injection)
+   - 3.5 [Understand Provider Scopes](#35-understand-provider-scopes)
+   - 3.6 [Use Injection Tokens for Interfaces](#36-use-injection-tokens-for-interfaces)
+4. [Error Handling](#4-error-handling) — **HIGH**
+   - 4.1 [Handle Async Errors Properly](#41-handle-async-errors-properly)
+   - 4.2 [Throw HTTP Exceptions from Services](#42-throw-http-exceptions-from-services)
+   - 4.3 [Use Exception Filters for Error Handling](#43-use-exception-filters-for-error-handling)
+5. [Security](#5-security) — **HIGH**
+   - 5.1 [Implement Secure JWT Authentication](#51-implement-secure-jwt-authentication)
+   - 5.2 [Implement Rate Limiting](#52-implement-rate-limiting)
+   - 5.3 [Sanitize Output to Prevent XSS](#53-sanitize-output-to-prevent-xss)
+   - 5.4 [Use Guards for Authentication and Authorization](#54-use-guards-for-authentication-and-authorization)
+   - 5.5 [Validate All Input with DTOs and Pipes](#55-validate-all-input-with-dtos-and-pipes)
+6. [Observability](#6-observability) — **HIGH**
+   - 6.1 [Traces, Metrics, Request IDs and Alerts from Day One](#61-traces-metrics-request-ids-and-alerts-from-day-one)
+7. [Performance](#7-performance) — **HIGH**
+   - 7.1 [Use Async Lifecycle Hooks Correctly](#71-use-async-lifecycle-hooks-correctly)
+   - 7.2 [Use Lazy Loading for Large Modules](#72-use-lazy-loading-for-large-modules)
+   - 7.3 [Optimize Database Queries](#73-optimize-database-queries)
+   - 7.4 [Use Caching Strategically](#74-use-caching-strategically)
+8. [Testing](#8-testing) — **MEDIUM-HIGH**
+   - 8.1 [Use Supertest for E2E Testing](#81-use-supertest-for-e2e-testing)
+   - 8.2 [Mock External Services in Tests](#82-mock-external-services-in-tests)
+   - 8.3 [Use Testing Module for Unit Tests](#83-use-testing-module-for-unit-tests)
+9. [Database & ORM](#9-database--orm) — **MEDIUM-HIGH**
+   - 9.1 [Avoid N+1 Query Problems](#91-avoid-n1-query-problems)
+   - 9.2 [Use Database Migrations](#92-use-database-migrations)
+   - 9.3 [Use Transactions for Multi-Step Operations](#93-use-transactions-for-multi-step-operations)
+10. [API Design](#10-api-design) — **MEDIUM**
+   - 10.1 [Use DTOs and Serialization for API Responses](#101-use-dtos-and-serialization-for-api-responses)
+   - 10.2 [Use Interceptors for Cross-Cutting Concerns](#102-use-interceptors-for-cross-cutting-concerns)
+   - 10.3 [Use Pipes for Input Transformation](#103-use-pipes-for-input-transformation)
+   - 10.4 [Use API Versioning for Breaking Changes](#104-use-api-versioning-for-breaking-changes)
+11. [Microservices](#11-microservices) — **MEDIUM**
+   - 11.1 [Implement Health Checks for Microservices](#111-implement-health-checks-for-microservices)
+   - 11.2 [Use Message and Event Patterns Correctly](#112-use-message-and-event-patterns-correctly)
+   - 11.3 [Use Message Queues for Background Jobs](#113-use-message-queues-for-background-jobs)
+12. [DevOps & Deployment](#12-devops--deployment) — **LOW-MEDIUM**
+   - 12.1 [Implement Graceful Shutdown](#121-implement-graceful-shutdown)
+   - 12.2 [Use ConfigModule for Environment Configuration](#122-use-configmodule-for-environment-configuration)
+   - 12.3 [Use Structured Logging](#123-use-structured-logging)
 
 ---
 
@@ -151,6 +151,10 @@ export class UsersService {
 
   async createUser(data: CreateUserDto) {
     const user = await this.userRepo.save(data);
+    // Breaks the cycle: UsersService no longer knows OrdersService.
+    // An in-memory emit can be lost on a crash. That is fine for a reaction that may be lost.
+    // A reaction that must happen is recorded in the same transaction instead (rel-transactional-outbox);
+    // the modules stay decoupled in the same way.
     this.eventEmitter.emit('user.created', user);
     return user;
   }
@@ -166,7 +170,7 @@ export class OrdersService {
 }
 ```
 
-Reference: [NestJS Circular Dependency](https://docs.nestjs.com/fundamentals/circular-dependency)
+Reference: [NestJS Circular Dependency](https://docs.nestjs.com/fundamentals/circular-dependency), [arch-use-events](rules/arch-use-events.md), [rel-transactional-outbox](rules/rel-transactional-outbox.md)
 
 ---
 
@@ -481,6 +485,10 @@ export class OrdersController {
 
   @Post()
   async create(@CurrentUser() user: User, @Body() dto: CreateOrderDto) {
+    // Shown inline to make the split of responsibilities visible.
+    // In production do not save, charge and email in a row: a crash between the steps loses one of them.
+    // The order is saved with an "order placed" message in one transaction, and the payment and
+    // notification services react to it after commit (rel-transactional-outbox).
     const order = await this.orders.create(user.id, dto);
     await this.payment.charge(order);
     await this.notifications.sendOrderConfirmation(order);
@@ -489,7 +497,7 @@ export class OrdersController {
 }
 ```
 
-Reference: [NestJS Providers](https://docs.nestjs.com/providers)
+Reference: [NestJS Providers](https://docs.nestjs.com/providers), [rel-transactional-outbox](rules/rel-transactional-outbox.md)
 
 ---
 
@@ -685,11 +693,731 @@ Reference: [Repository Pattern](https://martinfowler.com/eaaCatalog/repository.h
 
 ---
 
-## 2. Dependency Injection
+## 2. Reliability & Async Flows
 
 **Section Impact: CRITICAL**
 
-### 2.1 Avoid Service Locator Anti-Pattern
+### 2.1 Fail Fast with a Breaker, and Cap Heavy Work
+
+**Impact: HIGH** — Without them one slow dependency or one heavy route takes every request down with it
+
+A timeout limits how long one call waits. When a dependency is down, every call still waits that long. A **circuit breaker** stops calling it for a while and fails at once. A **bulkhead** caps how many runs of a heavy operation happen at the same time, so they cannot starve everything else. A **fallback** gives a useful answer in place of an error.
+
+**Incorrect (every request waits for a dependency that is known to be down):**
+
+```typescript
+@Get(':id/shipping-quotes')
+async quotes(@Param('id') id: string) {
+  return this.carrier.getQuotes(id); // 2 s per request, for as long as the carrier is down
+}
+
+@Get('export')
+async export() {
+  return this.orders.exportCsv();    // twenty at once slow the whole service
+}
+```
+
+**Correct (one breaker per dependency, a cap on the heavy route, a cheap fallback):**
+
+```typescript
+// One breaker object per dependency, shared by every caller of that dependency.
+async quotes(order: Order): Promise<ShippingQuote[]> {
+  try {
+    return await this.carrierBreaker.run((signal) => this.carrier.getQuotes(order, signal)); // has a timeout inside
+  } catch (error) {
+    if (error instanceof BreakerOpenError) return this.flatRateQuotes(order); // local data only
+    throw error;
+  }
+}
+
+async export() {
+  return this.exportSlots.run(() => this.orders.exportCsv()); // 2 at a time, a short queue, then 503
+}
+```
+
+Rules:
+- **One breaker per dependency**, shared by every route, handler and job that calls it. Not one per call site.
+- **A breaker needs a timeout.** It learns only from calls that finish. A call that hangs is never counted.
+- **Tune it to the dependency:** enough calls in the window that two errors at night do not open it, and an open time close to how long the dependency takes to recover. Client errors (4xx) are not failures.
+- **Open means 503**, with `Retry-After`. A full bulkhead is also a 503, not a 429: the server is at capacity for everyone.
+- **Fallbacks are cheap and independent.** A fallback never calls the dependency it stands in for. Use it only where a degraded answer is acceptable.
+- **State is per process.** With several instances each one has its own breaker and its own bulkhead limit. Size the limits per instance.
+- **Alert on transitions:** a breaker opening, and a bulkhead rejecting requests ([obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md)).
+
+One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) has these as decorators on controllers, resolvers, message handlers and gateways, for example `@Timeout('1.5s')`, `@Bulkhead({ maxConcurrent: 2, maxQueue: 3, queueTimeout: '10s' })` and `@Fallback('flatRateQuotes')`, with named presets per dependency. The same settings exist as policy objects for code inside services. A small wrapper of your own works too; either way it is one shared policy, not code per call site.
+
+Reference: [rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md), [rel-retry-one-layer](rules/rel-retry-one-layer.md)
+
+**How to check it:**
+- A test fails the fake dependency until the breaker opens, then asserts the dependency is no longer called and the route answers at once.
+- A test holds the heavy operation open and asserts the request over the limit gets a 503.
+- A test asserts the fallback runs without touching the dependency.
+
+---
+
+### 2.2 No In-Memory Background Work, Timers or Dedupe
+
+**Impact: CRITICAL** — In-process work vanishes on deploy and doubles with a second replica
+
+Work that outlives the request must survive a restart, and must run once when there are two replicas. In-process promises, `setTimeout` or `setInterval` schedulers, in-memory retry loops and in-memory "already running" sets fail both tests.
+- A deploy drops the work.
+- A second replica runs it again, and pays for it twice.
+
+**Incorrect:**
+
+```typescript
+void this.buildReport(reportId);                  // fire-and-forget: lost on restart
+const running = new Set<string>();                // dedupe per process only
+setTimeout(() => this.purgeCache(paths), 30_000); // retry held in memory
+setInterval(() => this.sendWeeklyStats(), WEEK);  // runs once per replica
+```
+
+**Correct (a durable queue; the calls below are pg-boss on Postgres, one option among several):**
+
+```typescript
+await this.queue.send('report.build', { reportId }, { singletonKey: `report:${reportId}` });
+await this.queue.send('cache.purge', { paths }, { retryLimit: 10, retryBackoff: true });
+await this.queue.schedule('stats.weekly', '0 7 * * MON', {}, { tz: 'UTC' });   // one run cluster-wide
+```
+
+Rules:
+- **No in-process background work:** no `void promise`, no un-awaited background calls, no in-memory retry loops in request or application code. Background work is a durable job.
+- **Schedules:** use the queue's cron, or a lease, so they run once across replicas ([rel-one-instance-jobs](rules/rel-one-instance-jobs.md)). Never `setInterval` or chained `setTimeout`. A plain `@Cron()` runs on every instance.
+- **Dedupe:** use the queue's singleton keys, a unique constraint, or a lease row. Never an in-memory Set or Map ([rel-shared-store-not-memory](rules/rel-shared-store-not-memory.md)).
+- **Processes with several steps** are durable state too ([rel-durable-process](rules/rel-durable-process.md)).
+- **Shutdown:** graceful shutdown stops taking new jobs and finishes or releases the current ones ([devops-graceful-shutdown](rules/devops-graceful-shutdown.md)).
+
+One way to do it: a queue that keeps its jobs in a shared store, for example pg-boss on Postgres (shown above) or BullMQ on Redis through [`@nestjs/bullmq`](https://docs.nestjs.com/application/queues). For schedules, the queue's own scheduler or a lease ([`@nestjs/locks`](https://docs.nestjs.com/reliability/locks) is the official package for it).
+
+**How to check it:**
+- A test restarts the worker in the middle of a job, and asserts the job is picked up again.
+- A test runs two workers on the same key, and asserts one run.
+- Lint: no `void` promise, `setInterval` or chained `setTimeout` in request or application code.
+
+---
+
+### 2.3 A Multi-Step Process Is Durable State, Not Memory
+
+**Impact: HIGH** — A process held in memory loses its place on every deploy, and repeats or skips its steps
+
+Some processes take hours or days and span several systems: charge, reserve, wait for a delivery, refund if it never comes. Such a process must survive deploys and crashes, run each side effect once, undo its finished steps when it fails, and show where it stands.
+
+Pick the tool by what the process needs:
+- **A job queue** for one unit of background work. A single delayed action ("cancel if not paid within an hour") is a delayed job plus a status column.
+- **An in-memory saga or event handler** (`@nestjs/cqrs` sagas, `@OnEvent`) only for a reaction you can afford to lose. They run in memory: an event published just before the process stops never reaches them, and a saga that waits for a second event forgets the first on a restart.
+- **A durable workflow** for several steps that wait for timers or outside events, must survive restarts, and must compensate.
+
+**Incorrect (the process lives in one call stack and one timer):**
+
+```typescript
+async fulfil(order: Order) {
+  await this.payments.charge(order);          // a crash here: charged, nothing reserved
+  await this.warehouse.reserve(order);
+  setTimeout(() => this.checkDelivered(order.id), THREE_DAYS); // gone on the next deploy
+}
+```
+
+**Correct (each step is recorded; a restart continues from the record):**
+
+```typescript
+// fulfilments: primary key (order_id); columns step, wake_at, updated_at
+// Started in the transaction that saves the order, so no order exists without its process.
+await this.db.transaction(async (tx) => {
+  await this.orders.insert(tx, order);
+  await this.fulfilments.start(tx, order.id);            // step = 'charge'
+});
+
+// A worker claims rows that are due, runs the current step, and records the next one.
+async advance(f: Fulfilment) {
+  switch (f.step) {
+    case 'charge':
+      await this.payments.charge(f.orderId, { idempotencyKey: `${f.orderId}:charge` });
+      return this.fulfilments.moveTo(f.orderId, 'reserve');
+    case 'reserve':
+      await this.warehouse.reserve(f.orderId, { idempotencyKey: `${f.orderId}:reserve` });
+      return this.fulfilments.moveTo(f.orderId, 'await-delivery', { wakeAt: inDays(3) });
+    case 'await-delivery':                               // woken by the timer: it never arrived
+      await this.warehouse.release(f.orderId, { idempotencyKey: `${f.orderId}:release` });
+      await this.payments.refund(f.orderId, { idempotencyKey: `${f.orderId}:refund` });
+      return this.fulfilments.moveTo(f.orderId, 'refunded');
+  }
+}
+```
+
+Rules:
+- **State in the database:** the current step, the wake-up time and the results live in rows. Any process on any host can pick the instance up.
+- **Start in the business transaction:** the process starts in the transaction that writes its business rows. Signals work the same way: a webhook updates the row and wakes the process in one transaction, and answers `2xx` only after that commit.
+- **Steps run at least once:** pass an idempotency key to every side effect, compensations included. Derive it from the instance and the step.
+- **Compensate:** every step that changes another system has an undo, and a failed or cancelled process runs the undos of the steps it finished.
+- **Step names are a contract:** an instance that is still running resumes against the code you deploy. Renaming, removing or inserting a step before one that a running instance has passed is a new version. Keep the old version registered until its instances have finished.
+- **Signals carry an id** when their sender can run twice, such as a webhook that is retried.
+- **Keep the history short:** a process that runs for good continues as a new instance from time to time.
+- **Protect what it stores:** the stored inputs and results hold business data. Encrypt them where that data is sensitive, and pick ids that say nothing sensitive.
+
+One way to do it: [`@nestjs/workflows`](https://docs.nestjs.com/reliability/workflows) runs such a process as one `async` method whose steps are journaled in your database. Its page says there is no workflow server to run (introduction). Its CQRS entry point lets events start and signal workflows, so [sagas become durable](https://docs.nestjs.com/recipes/cqrs#durable-sagas). The table and worker above need no package.
+
+Reference: [rel-transactional-outbox](rules/rel-transactional-outbox.md), [rel-idempotency-keys](rules/rel-idempotency-keys.md), [rel-durable-background-work](rules/rel-durable-background-work.md)
+
+**How to check it:**
+- A test stops the worker in the middle of a step, starts a new one, and asserts the process finishes with each side effect done once (the fake provider sees one key per step).
+- A test fails a late step and asserts the earlier steps were undone.
+- A test rolls back the business transaction and asserts no process was started.
+- Review: a change to a step name or to the order of steps ships as a new version.
+
+---
+
+### 2.4 Unsafe Endpoints Take an Idempotency Key
+
+**Impact: CRITICAL** — A client that retries after a lost response charges, creates or sends twice
+
+A client cannot tell a lost request from a lost response, so it retries. Without protection the retry either fails ("already paid") or runs the handler a second time while the first is still in flight.
+
+The client generates one key per attempt and sends it with every retry, in the `Idempotency-Key` header. The server runs the handler once per key, stores the result, and answers every retry with that result.
+
+**Incorrect (a state check alone; two concurrent retries both pass it):**
+
+```typescript
+@Post(':id/pay')
+async pay(@Param('id') id: string, @Body() dto: PayOrderDto) {
+  const order = await this.orders.findOne(id);
+  if (order.status !== 'pending') throw new ConflictException('Already paid');
+  return this.payments.charge(order, dto); // both requests reach this line
+}
+```
+
+**Correct (one run per key, kept in a shared table):**
+
+```typescript
+// idempotency_keys: primary key (scope, key); columns fingerprint, status, response, expires_at
+@Post(':id/pay')
+async pay(@Param('id') id: string, @Body() dto: PayOrderDto,
+          @Headers('idempotency-key') key: string, @CurrentUser() user: User) {
+  if (!key) throw new BadRequestException('Idempotency-Key header is required');
+
+  const claimed = await this.keys.claim({ scope: user.id, key, fingerprint: hash('POST', `/orders/${id}/pay`, dto) });
+  // claim() is INSERT ... ON CONFLICT DO NOTHING, then a read of the row that won
+  if (claimed.state === 'completed') return claimed.response;          // replay the stored result
+  if (claimed.state === 'in-flight') throw new ConflictException('Request in progress'); // with Retry-After
+  if (claimed.state === 'mismatch') throw new UnprocessableEntityException('Key reused for another request');
+
+  try {
+    const receipt = await this.payments.charge(id, dto, { idempotencyKey: `${user.id}:${key}` });
+    await this.keys.complete(user.id, key, receipt);
+    return receipt;
+  } catch (error) {
+    await this.keys.settle(user.id, key, error); // store a 4xx, release the key on a 5xx
+    throw error;
+  }
+}
+```
+
+In a real application this lives in one interceptor, not in each handler.
+
+Rules:
+- **Required where it matters:** every endpoint that moves money, or creates something a user would notice twice, rejects a request without a key.
+- **Scoped to the caller:** keys are namespaced per user or tenant. Without a scope, one user's key can replay another user's response.
+- **Shared store:** the records live in the database or in Redis, even for one instance. In memory they are lost on every deploy ([rel-shared-store-not-memory](rules/rel-shared-store-not-memory.md)).
+- **What is stored:** results below 500 are stored and replayed: the same request gets the same answer. A 5xx releases the key, so the client can try again with it.
+- **Lifetimes:** the record lives longer than the client keeps retrying. The in-flight lock only needs to cover a crash, and is renewed while the handler runs.
+- **Downstream:** pass the provider a key derived from the caller and the idempotency key. That covers a failure after the charge and before the record is written.
+- **Keep the state check:** a key deduplicates the retries of one attempt. Two taps make two keys. Keep the check in the service, ideally as a conditional update (`UPDATE ... WHERE status = 'pending'`).
+- **Sensitive responses:** encrypt stored responses that hold personal or payment data. Keep them small.
+- **Browsers:** for cross-origin clients, add `Idempotency-Key` to the CORS allowed headers, and expose `Retry-After` (from the docs page's production checklist: "Let browsers send the header").
+
+One way to do it: [`@nestjs/idempotency`](https://docs.nestjs.com/reliability/idempotency) does this with `@Idempotent({ required: true })` on the handler and a `scope` function on the module, for HTTP routes, GraphQL mutations and message handlers.
+
+Reference: [rel-idempotent-consumers](rules/rel-idempotent-consumers.md), [rel-retry-one-layer](rules/rel-retry-one-layer.md)
+
+**How to check it:**
+- An e2e test sends the same request twice with one key. It asserts one side effect and the same response.
+- A test sends it twice at the same time. One runs; the other gets a conflict or the replay.
+- A test without a key gets a 400. A test with another user's key runs the handler again.
+- Review: list the `POST`, `PUT`, `PATCH` and `DELETE` routes that move money or create records, and check each one.
+
+---
+
+### 2.5 Every Consumer Expects the Same Message Twice
+
+**Impact: CRITICAL** — Delivery is at least once; a consumer without a record of what it handled repeats the effect
+
+A relay that crashes after publishing sends the message again. A broker redelivers a message that was not acknowledged. A person requeues a dead letter. So a handler for a message, an event or a job runs at least once, and sometimes twice.
+
+Each consumer keeps an **inbox**: a record of the message ids it has processed. It writes that record in the same transaction as the effect, and skips a message it has already recorded.
+
+**Incorrect (the handler trusts that a message arrives once):**
+
+```typescript
+@EventPattern('order.paid')
+async onOrderPaid(@Payload() event: OrderPaidEvent) {
+  await this.shipments.createFor(event.orderId); // a redelivery books a second shipment
+}
+```
+
+**Correct (the record and the effect commit together):**
+
+```typescript
+@EventPattern('order.paid')
+async onOrderPaid(@Payload() event: OrderPaidEvent) {
+  await this.db.transaction(async (tx) => {
+    // inbox has a primary key on (consumer, message_id)
+    const first = await tx.query(
+      `INSERT INTO inbox (consumer, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      ['shipping', event.eventId],
+    );
+    if (first.rowCount === 0) return; // already handled: skip
+    await this.shipments.createFor(tx, event.orderId);
+  });
+}
+```
+
+Two deliveries that run at the same time meet at the primary key. The second waits for the first transaction, then skips.
+
+Rules:
+- **A stable id:** every delivery of a message carries the same id. Derive it from the data (for example `order-paid:<order id>`), or take the id the outbox gave the message. Never generate it per send.
+- **Per consumer:** the record is keyed by consumer and message id. Two handlers of one event each handle it once. Keep consumer names stable: a renamed consumer sees every past message as new.
+- **Same transaction:** when the effect is a database write, the record commits with it. When the effect is a call to another system, pass that system an idempotency key derived from the message id.
+- **In flight:** if the first delivery is still running, do not acknowledge the duplicate. Let the transport redeliver it later.
+- **Prune:** delete old records on a schedule. Keep them longer than any redelivery, requeues from the dead-letter table included.
+- **Requeue keeps the id:** a dead letter that is requeued keeps its id, so consumers that already handled it skip it.
+
+One way to do it: [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox) gives each `@OnOutboxMessage(topic, { consumer })` handler an inbox, and [`@nestjs/idempotency`](https://docs.nestjs.com/reliability/idempotency) puts `@Idempotent()` on an event handler. The table above needs no package.
+
+Reference: [rel-transactional-outbox](rules/rel-transactional-outbox.md), [rel-idempotency-keys](rules/rel-idempotency-keys.md), [micro-use-patterns](rules/micro-use-patterns.md)
+
+**How to check it:**
+- A test delivers the same message twice, and asserts one effect.
+- A test delivers it twice at the same time, against the real database, and asserts one effect.
+- Review: every `@EventPattern`, `@MessagePattern`, queue processor and outbox handler either writes an inbox record or names why a repeat is harmless.
+
+---
+
+### 2.6 Never Do Slow or Unbounded Work Inside an HTTP Request
+
+**Impact: CRITICAL** — Long requests time out at the proxy, keep running after the user leaves, and do not scale
+
+A request handler validates, records intent, enqueues a durable job and answers. It never waits for slow or unbounded work. That means:
+- a call to a slow external service, such as a report provider or a language model;
+- file processing: imports, exports, conversions;
+- fan-out to third parties;
+- anything that can take more than about a second, or whose duration you don't control.
+
+Proxies and load balancers cut requests at 30–60 s. The work keeps running, and may keep costing money. The user sees an error. One slow dependency then holds a connection per user.
+
+**The test:** if the handler awaits something whose duration depends on another system's speed or on input size, it belongs in a worker.
+
+**Incorrect (a large import runs while the request waits):**
+
+```typescript
+@Post(':id/imports')
+async import(@Param('id') id: string, @Body() dto: ImportDto) {
+  // Can run for minutes; the proxy returns 504 at 30 s while the import keeps going.
+  const result = await this.importer.run(id, dto.fileKey);
+  return result;
+}
+```
+
+**Correct (accept, enqueue in the same transaction, answer 202, report progress):**
+
+```typescript
+@Post(':id/imports')
+@HttpCode(202)
+async import(@Param('id') id: string, @Body() dto: ImportDto) {
+  const runId = await this.commandBus.execute(new StartImportCommand(id, dto.fileKey));
+  return { runId, status: 'queued' }; // the client polls GET /runs/:runId or listens on SSE
+}
+
+// Handler: one transaction writes the run row and enqueues the job (outbox or the queue's own table).
+// Worker: runs the import with a hard deadline, retries with backoff, writes the result, idempotent on runId.
+```
+
+Rules:
+- **Accept and answer:** the request answers within its budget (aim for under 1 s), with `202` and an id when work is queued.
+- **Progress:** the client gets progress through polling or SSE, never a held-open request.
+- **Workers:** slow calls and batch jobs run only in workers, with a deadline (`AbortSignal.timeout`), capped retries, validation of what comes back, and a log of what each run cost when the call is paid for.
+- **Failure:** a failed or timed-out job leaves a visible state ("failed, retry") and never hangs silently.
+
+One way to do it: a queue with workers ([micro-use-queues](rules/micro-use-queues.md)): for example BullMQ on Redis through `@nestjs/bullmq`, or pg-boss on Postgres. The job is enqueued through the outbox, or in the same transaction when the queue's table lives in the same database ([rel-transactional-outbox](rules/rel-transactional-outbox.md)).
+
+Reference: [rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md), [rel-transactional-outbox](rules/rel-transactional-outbox.md), [NestJS Queues](https://docs.nestjs.com/application/queues)
+
+**How to check it:**
+- An e2e test with a fake dependency that never answers asserts the endpoint still answers `202` within its budget.
+- A test follows the returned id to a final state, and to a visible failed state when the job fails.
+- Review: no handler awaits a port whose duration another system controls.
+
+---
+
+### 2.7 Never Call the Network Inside a Database Transaction
+
+**Impact: CRITICAL** — External effects can't roll back; the system ends up pointing at data that doesn't exist
+
+A transaction can roll back, but an upload, an email or a payment can't. If you call them inside a transaction and the commit then fails, the outside world holds a state the database never kept. Meanwhile the transaction holds row locks, and a pool connection, for as long as the slowest network call takes.
+
+**Incorrect (charge and upload, then commit):**
+
+```typescript
+await this.db.transaction(async (tx) => {
+  const order = await this.orders.create(tx, dto);
+  const invoice = await this.invoices.render(order);        // CPU-heavy work while holding locks
+  await this.fileStore.put(invoice);                        // network
+  await this.payments.charge(order.id, order.total);        // network: the customer is charged
+  await this.orders.markPaid(tx, order.id);
+}); // if this commit fails, the customer paid for an order that does not exist
+```
+
+**Correct (commit the decision and an outbox event; effects follow in idempotent jobs, last step last):**
+
+```typescript
+await this.db.transaction(async (tx) => {
+  const order = await this.orders.create(tx, dto, { state: 'awaiting-payment' });
+  await this.outbox.add(tx, new OrderPaymentRequested(order.id));
+});
+// Worker, retried with backoff:
+//   charge with an idempotency key derived from the order id, so a re-run does not charge twice;
+//   render and upload the invoice under a key per order, so a re-run overwrites the same object;
+//   mark the order paid in its own short transaction, or mark it failed and alert after the last retry.
+```
+
+Rules:
+- **Inside a transaction:** only database work. No HTTP, SDK, storage, mail, queue publish or `await` on another system, unless that system is the same database (for example a queue table written through the same transaction).
+- **After commit:** effects go through the outbox ([rel-transactional-outbox](rules/rel-transactional-outbox.md)). Order the steps so a partial failure leaves a state that still works: prepare first, and make the change visible last.
+- **Keep it short:** a transaction lasts milliseconds. Move CPU-heavy work (builds, image processing) out of it, and usually into a worker.
+- **Visible states:** the user sees the intermediate state ("awaiting payment") until the effect is done.
+
+One way to do it: an outbox table and a relay ([rel-transactional-outbox](rules/rel-transactional-outbox.md)), or the official [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox) package, whose `add()` takes your transaction. A queue whose table lives in the same database and joins your transaction (for example pg-boss on Postgres) works too.
+
+Reference: [rel-transactional-outbox](rules/rel-transactional-outbox.md), [db-use-transactions](rules/db-use-transactions.md)
+
+**How to check it:**
+- A test makes the commit fail, and asserts no external fake was called.
+- A test makes the external fake fail, and asserts the old state still works and the job is retried.
+- Lint: inside a transaction callback, no call on an injected client other than the database (HTTP, SDK, storage, mail, queue on another connection).
+
+---
+
+### 2.8 A Scheduled Job Runs on One Instance, and Does Not Overlap Itself
+
+**Impact: CRITICAL** — Every instance fires every cron job; three instances export, bill or email three times
+
+`@nestjs/schedule` runs every `@Cron()`, `@Interval()` and `@Timeout()` job in every process. With three instances a nightly job runs three times. And a job that takes longer than its interval starts again beside itself.
+
+The usual fixes have holes:
+- A `RUN_JOBS=true` instance works until a rolling deploy has two of them, or that instance is the one that dies.
+- A key set in Redis with a TTL works until its holder pauses for longer than the TTL. Another instance takes the key, and the first one wakes up and finishes its run.
+
+A job needs a **lease** that its holder keeps renewing in a store every instance shares, and a **fencing token** on the writes that cannot be undone.
+
+**Incorrect (runs once per instance, and overlaps itself):**
+
+```typescript
+@Cron('0 2 * * *')
+async exportInvoices() {
+  await this.accounting.send(await this.invoices.forYesterday()); // three instances, three exports
+}
+```
+
+**Correct (a lease row in the shared database; no package needed):**
+
+```typescript
+// job_leases: primary key (key); columns holder, token bigint, expires_at
+@Cron('0 2 * * *')
+async exportInvoices() {
+  const lease = await this.db.query(
+    `INSERT INTO job_leases (key, holder, token, expires_at)
+     VALUES ($1, $2, 1, now() + interval '30 seconds')
+     ON CONFLICT (key) DO UPDATE
+       SET holder = $2, token = job_leases.token + 1, expires_at = now() + interval '30 seconds'
+       WHERE job_leases.expires_at < now()
+     RETURNING token`,
+    ['invoices:nightly-export', this.instanceId],
+  );
+  if (lease.rowCount === 0) return;          // another instance holds it: skip this tick
+  const token = lease.rows[0].token;         // grows with every acquisition
+
+  // Renew every ttl / 3 while running. Abort the run when a renewal is refused.
+  await this.leases.whileHeld('invoices:nightly-export', this.instanceId, async (signal) => {
+    const invoices = await this.invoices.dueForExport(signal);   // what is due, not "yesterday"
+    await this.exports.write(invoices, token);                   // fenced: see below
+  });
+}
+```
+
+```sql
+-- A fenced write: a holder that paused past its lease cannot overwrite a newer run.
+UPDATE stock SET in_stock = $1, fencing_token = $2
+ WHERE product_id = $3 AND fencing_token <= $2;
+```
+
+Rules:
+- **One instance per tick:** the first instance to fire takes the lease. The others skip the tick. Nothing is queued.
+- **No overlap:** a tick that finds the previous run still going is skipped.
+- **A stable key:** name the lease yourself. A key derived from the class or method name changes on a rename, and during a rolling deploy the old and new instances each run the job.
+- **Renew, and listen:** the holder renews at a third of the TTL, and aborts the run when a renewal fails. Pass the abort signal to what the job calls.
+- **Fence what cannot be undone:** a lease cannot stop a holder that is paused. Write the token in the same statement as the data, and refuse a lower one.
+- **Do what is due:** missed ticks are not caught up. A crashed owner costs up to one TTL of ticks. Write the job so the next run picks up everything outstanding.
+- **Shutdown:** hand the lease back on shutdown, so the next tick anywhere takes it at once ([devops-graceful-shutdown](rules/devops-graceful-shutdown.md)).
+- **Know it ran:** a job that silently stops being scheduled raises no error. Alert when a named job has not reported within its expected window ([obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md)).
+
+One way to do it: [`@nestjs/locks`](https://docs.nestjs.com/reliability/locks) adds `@OnOneInstance({ key })` and `@WithoutOverlapping()` next to `@Cron()`, and gives the job its `fencingToken` and `signal` through `LocksContext`. A queue's own scheduler (BullMQ's `Queue#upsertJobScheduler()`, a Postgres queue's cron) is another way to get one run across instances.
+
+Reference: [Task scheduling: running on several instances](https://docs.nestjs.com/application/task-scheduling#running-on-several-instances), [rel-durable-background-work](rules/rel-durable-background-work.md)
+
+**How to check it:**
+- A test starts two application instances on one database, fires the same tick on both, and asserts one run.
+- A test holds a run open through the next tick, and asserts the tick is skipped.
+- A test pauses a holder past its lease, lets a second instance write, resumes the first, and asserts the stale write is refused.
+- Lint: no `@Cron`, `@Interval` or `@Timeout` method without a lease, in a service that can run more than one instance.
+
+---
+
+### 2.9 Retry at One Layer, and Only What Is Safe to Repeat
+
+**Impact: HIGH** — Retries at every layer multiply load on a dependency that is already failing, and repeat side effects
+
+A retry helps when the failure is short and the call is safe to run twice. It hurts when three layers each retry three times: one user action becomes 27 calls to a service that is already struggling. And a timeout does not mean the call failed. It may have gone through.
+
+**Incorrect (retries stacked, on a call that is not safe to repeat):**
+
+```typescript
+const client = new ProviderClient({ maxRetries: 3 });            // layer 1: the SDK
+
+async createShipment(order: Order) {
+  return retry(() => client.shipments.create(order), { attempts: 3 }); // layer 2: no key, so a timeout books twice
+}
+// layer 3: the queue runs this job with attempts: 5
+```
+
+**Correct (one layer owns the retry; the call carries a key):**
+
+```typescript
+const client = new ProviderClient({ maxRetries: 0, timeout: 2_000 }); // the SDK does not retry
+
+// The job queue (or the outbox) owns the retry: backoff with jitter, a cap, then a dead letter.
+async createShipment(order: Order, signal: AbortSignal) {
+  return client.shipments.create(
+    { reference: order.id, items: order.items }, // the provider deduplicates by reference
+    { signal },
+  );
+}
+```
+
+Rules:
+- **One layer:** retry at the entrypoint, in the service, or in the queue. Pick one, and turn off the retries in the SDKs and HTTP clients underneath.
+- **Safe by default:** retry reads freely. Retry a write only when running it twice is harmless: the downstream deduplicates by a key, or the write is a conditional update. Say so in the code.
+- **Messages too:** a message or event handler has no `GET` or `POST` to tell you. Treat it as unsafe until it is idempotent ([rel-idempotent-consumers](rules/rel-idempotent-consumers.md)).
+- **Backoff:** exponential, with jitter and a cap. Retries in lockstep arrive as a new spike.
+- **Do not retry what cannot succeed:** a validation error, a refused address or a missing record goes straight to a dead letter or back to the caller. Client errors are not outages.
+- **Fit the budget:** attempts × timeout, plus backoff, fits inside the caller's timeout ([rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md)).
+- **Honour `Retry-After`** when a server sends it.
+
+One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) retries only safe methods (`GET`, `HEAD`, `OPTIONS`, GraphQL queries) unless the handler says `@Retry({ idempotent: true })`. On message handlers only a `@Retry()` on the handler itself turns retries on.
+
+Reference: [rel-circuit-breaker-bulkhead](rules/rel-circuit-breaker-bulkhead.md), [rel-idempotency-keys](rules/rel-idempotency-keys.md)
+
+**How to check it:**
+- A test with a fake dependency that fails twice counts the calls: exactly the attempts of one layer.
+- A test with a fake that answers after the timeout asserts the write happened once downstream.
+- Lint or review: an SDK client is built with its retries off wherever a queue or a policy retries above it.
+
+---
+
+### 2.10 Reliability State Lives in a Shared Store, Never in the Instance
+
+**Impact: CRITICAL** — State kept in memory or on the container's disk disappears with the instance, and is invisible to the others
+
+Outbox messages, idempotency records, locks, process state and inbox records exist to survive a crash and to be seen by every instance. In memory they do neither. On the container's disk (a file, SQLite) they go away when the task is replaced.
+
+**Incorrect:**
+
+```typescript
+const seen = new Map<string, Receipt>();   // idempotency records: lost on deploy, one per instance
+const pending: OutboxMessage[] = [];       // unpublished messages: lost on a crash
+const locks = new Set<string>();           // every instance thinks it holds the lock
+```
+
+**Correct:**
+
+```typescript
+// Tables in the application's own database, created by its migrations:
+//   outbox, outbox_dead_letters, inbox, idempotency_keys, job_leases, process instances
+// The outbox and process tables must be in the same database as the business rows: they commit together.
+// Idempotency records and locks may live in Redis instead, when it is configured to keep them.
+```
+
+Rules:
+- **A database server, shared by all instances.** Even with one instance: a restart is enough to lose in-memory records.
+- **Same database for what commits together:** the outbox and the process state are written in the business transaction, so they live where the business rows live.
+- **Refuse to start without it:** in production, fail startup when the store is missing or in memory. An in-memory default is for tests and local runs.
+- **Migrate before the new version starts:** create these tables through the project's migrations ([db-use-migrations](rules/db-use-migrations.md)). In production the application does not migrate at startup: a schema that is behind fails it. CI checks the migration status.
+- **Redis, if used:** persistence on, and no eviction (`maxmemory-policy noeviction`). An evicted idempotency record is a double charge; an evicted lock is two holders. Give each service its own key prefix.
+- **Size the pool:** relays, renewals and claims each take a connection for a short statement. Count them next to the request load.
+- **Clocks:** leases compare times written by different hosts. Keep the hosts on NTP, and the lease well above any skew.
+- **Prune:** inbox and idempotency records are deleted on a schedule, after their window.
+- **Test the store itself:** run its tests concurrently, against the database engine and major version used in production.
+
+One way to do it: the NestJS packages for the [outbox](https://docs.nestjs.com/reliability/outbox), [idempotency](https://docs.nestjs.com/reliability/idempotency), [locks](https://docs.nestjs.com/reliability/locks) and [workflows](https://docs.nestjs.com/reliability/workflows) each take a store on your database, refuse an in-memory store in production unless told otherwise, and ship a contract test suite for a store of your own.
+
+Reference: [rel-durable-background-work](rules/rel-durable-background-work.md), [db-use-migrations](rules/db-use-migrations.md)
+
+**How to check it:**
+- A startup test with production settings and no store asserts the application refuses to start.
+- A CI step fails when a migration is pending.
+- A test writes a record through one application instance and reads it through a second.
+- Lint: no module-level `Map`, `Set` or array used as a queue, lock or dedupe record in application code.
+
+---
+
+### 2.11 Every Outbound Call, Query and Server Socket Has a Timeout
+
+**Impact: CRITICAL** — A missing timeout turns one slow dependency into an outage
+
+SDK defaults are minutes, or forever. One hung dependency then holds every request, connection and worker slot until the whole service stops. Set an explicit budget everywhere, and fail fast with a clear error.
+
+**Incorrect (defaults everywhere):**
+
+```typescript
+const mail = new MailClient({});                         // no request timeout
+const model = new ModelClient();                         // the SDK default is minutes
+const pool = new Pool({ connectionString });             // unbounded pool, no statement timeout
+await fetch(url);                                        // waits forever
+await app.listen(3000);                                  // Node default server timeouts
+```
+
+**Correct (explicit budgets, retries with backoff, breakers):**
+
+```typescript
+const mail = new MailClient({ connectTimeout: 2_000, requestTimeout: 5_000 });
+const model = new ModelClient({ timeout: 120_000, maxRetries: 0 });   // only called from workers; the job retries
+const pool = new Pool({ connectionString, max: 20, idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 5_000, statement_timeout: 10_000 });
+await fetch(url, { signal: AbortSignal.timeout(5_000) });
+
+const server = app.getHttpServer();
+server.requestTimeout = 30_000;
+server.headersTimeout = 35_000;
+server.keepAliveTimeout = 65_000;   // longer than the load balancer's idle timeout
+```
+
+Rules:
+- **Timeouts:**
+  - Every outbound client gets a connect timeout and a total timeout, set from config, never left to the SDK default: HTTP, SDKs, mail, storage, CDN, models, billing.
+  - The database pool has a `max`, and a connection and `statement_timeout`. Long reports run in workers, with their own higher limit.
+  - The HTTP server sets `requestTimeout`, `headersTimeout` and `keepAliveTimeout`. A global interceptor cuts handlers at the request budget.
+- **A time budget, end to end:** time per attempt, times the number of attempts, plus backoff, fits inside the caller's timeout and the load balancer's. Work it out per route, and write it down next to the setting.
+- **Cancel, don't just stop waiting:** every method that does I/O takes an `AbortSignal` and passes it on, to `fetch`, the database driver, the SDK. Without it the timed-out work keeps running in the background, and its result is dropped.
+- **Microservice calls:** every `client.send()` has a timeout (the RxJS `timeout` operator). It waits forever otherwise.
+- **A timeout is a 504**, not a 408. A 408 blames the client, and some clients and proxies repeat it automatically, even for a `POST`.
+- **Retries and breakers:**
+  - Retries are only for safe or idempotent calls, at one layer ([rel-retry-one-layer](rules/rel-retry-one-layer.md)).
+  - Calls a user waits on get a circuit breaker, so a down dependency fails in milliseconds, not seconds ([rel-circuit-breaker-bulkhead](rules/rel-circuit-breaker-bulkhead.md)).
+- **Errors:** a timeout produces a typed error the caller can act on, and a plain error the client can act on, and a log line with the dependency's name and the time it took.
+
+One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) puts a timeout on a handler with `@Timeout('1.5s')` and hands the handler the attempt's `AbortSignal`. `AbortSignal.timeout()` and the client's own timeout options, as above, need no package.
+
+Reference: [rel-no-long-work-in-requests](rules/rel-no-long-work-in-requests.md), [obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md), [Microservices: handling timeouts](https://docs.nestjs.com/microservices/basics#handling-timeouts)
+
+**How to check it:**
+- Each adapter's contract test proves the timeout against a fake that never answers, and asserts the fake saw the abort.
+- A test adds up the route's budget (attempts × timeout + backoff) and compares it with the configured caller timeout.
+- Lint: no `fetch(` without a `signal`, no `client.send(` without `timeout(`, no client constructed without a timeout option.
+
+---
+
+### 2.12 Side Effects Go Through a Transactional Outbox and a Durable Queue
+
+**Impact: CRITICAL** — Without it, effects are lost on crash, sent twice, or sent for data that rolled back
+
+Saving data and publishing an event are two writes to two systems. No transaction spans both. This is the dual-write problem:
+- **Save, then publish:** a crash between the two loses the event.
+- **Publish, then save:** a failed save leaves an event for data that does not exist.
+- **Retry the publish on error:** a timeout after a successful send looks like a failure, and the retry sends it twice.
+
+Anything that publishes from memory has this problem: `EventEmitter2`, `ClientProxy.emit()`, the CQRS `EventBus`, a call to a queue on its own connection.
+
+The fix is to turn the event into a row. Record the intent **in the same transaction** as the change. A relay then publishes committed rows, retries failures with backoff, and moves what never succeeds to a dead-letter table. Use it when a state change must cause something elsewhere:
+- an email or webhook;
+- a billing sync;
+- a cache purge or a search index update;
+- another module's or another service's reaction.
+
+This is eventual consistency done on purpose.
+
+**Incorrect (inline effect after commit; lost on crash, no retry):**
+
+```typescript
+await this.repo.save(account);                    // committed
+await this.billing.setQuantity(account.id, n);    // throws → logged, never retried → billing drifts
+this.eventEmitter.emit('account.changed', account); // a crash before this line loses the event
+```
+
+**Correct (a plain outbox table and a relay; no package needed):**
+
+```typescript
+// outbox: id uuid primary key, seq bigserial, topic, key, payload jsonb, attempts int,
+//         next_attempt_at, leased_until, lease_token, published_at
+await this.db.transaction(async (tx) => {
+  await this.accounts.save(tx, account);
+  await tx.query(
+    `INSERT INTO outbox (id, topic, key, payload) VALUES ($1, $2, $3, $4)`,
+    [randomUUID(), 'account.changed', account.id, { version: 1, accountId: account.id }],
+  );
+}); // the row commits with the account, or rolls back with it
+
+// Relay: a worker, on any number of instances. Claim with a lease, publish outside the transaction.
+const claimed = await this.db.query(
+  `UPDATE outbox SET leased_until = now() + interval '30 seconds', lease_token = $1
+    WHERE id IN (SELECT id FROM outbox
+                  WHERE published_at IS NULL AND next_attempt_at <= now()
+                    AND (leased_until IS NULL OR leased_until < now())
+                  ORDER BY seq LIMIT 50 FOR UPDATE SKIP LOCKED)
+   RETURNING id, topic, payload, attempts`,
+  [token],
+);
+for (const message of claimed.rows) {
+  try {
+    await this.publisher.publish(message, AbortSignal.timeout(10_000)); // shorter than the lease
+    await this.db.query(`UPDATE outbox SET published_at = now() WHERE id = $1 AND lease_token = $2`, [message.id, token]);
+  } catch (error) {
+    await this.outbox.rescheduleOrDeadLetter(message, token, error);    // backoff with jitter, then dead letter
+  }
+}
+```
+
+A queue whose table lives in the same database, and whose enqueue can run on your transaction, can be the outbox and the queue at once. A queue that enqueues on its own connection (Redis, or its own pool) cannot: that is the second write again. In that case keep the outbox, and let the relay add the job with the message id as the job id, so a republished message is not added twice.
+
+Rules:
+- **Same transaction:** every cross-system or cross-module effect is recorded in the transaction that made the change. Never "save, then call". Pass the transaction handle, never the root database handle: a row written in autocommit is the dual write again.
+- **Nothing is published inside the transaction.** The relay publishes after commit ([rel-no-network-in-transactions](rules/rel-no-network-in-transactions.md)).
+- **Payloads:** a payload is a snapshot taken when the row is written. Give it a version: a message written by the previous release can be delivered after a deploy.
+- **One message per destination.** The same event for two destinations is two rows in the same transaction.
+- **Order:** messages that share a key are published in the order they were added. Give each ordered stream its own key. A retrying message holds back the rest of its key.
+- **At least once:** the guarantee is at-least-once delivery. Every consumer is idempotent ([rel-idempotent-consumers](rules/rel-idempotent-consumers.md)). A handler reads the current state when it can, rather than trusting an old payload.
+- **Retries and dead letters:**
+  - Retries back off exponentially, with jitter and a cap. Size them to how long the downstream can be down.
+  - An error that cannot succeed later goes to the dead-letter table at once.
+  - Dead letters keep the error of each attempt, raise an alert ([obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md)), and can be requeued by a person, with the same id. Protect those routes: dead letters hold full payloads.
+- **Several instances:** relays claim with a lease and a token. A later write for a message must present the token, so a relay that stalled past its lease cannot overwrite the one that took over. Keep the publish timeout well below the lease.
+- **Watch the lag:** alert on the age of the oldest unpublished message, and on the count of dead letters.
+- **Shutdown:** the relay stops claiming, finishes its publishes and releases its leases ([devops-graceful-shutdown](rules/devops-graceful-shutdown.md)).
+- **Events between modules:** modules react to each other through these events, not by importing each other's internals.
+
+One way to do it: [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox) implements this: `outbox.add(tx, { topic, payload })` inside your transaction, `@OnOutboxMessage(topic, { consumer })` handlers with an inbox, a relay with leases, and a dead-letter service. Postgres queues such as pg-boss or Graphile Worker are another way, when the enqueue runs on your transaction.
+
+Reference: [rel-durable-background-work](rules/rel-durable-background-work.md), [rel-shared-store-not-memory](rules/rel-shared-store-not-memory.md), [arch-use-events](rules/arch-use-events.md), [micro-use-queues](rules/micro-use-queues.md)
+
+**How to check it:**
+- A test fails the transaction after the message was added, and asserts nothing is published.
+- A test stops the relay after it published and before it recorded that, restarts it, and asserts the consumer's effect happened once.
+- A test with a handler that always fails asserts the message reaches the dead-letter table, with an alert.
+- Lint: no `emit(`, `publish(` or queue `add(` on an in-memory or separate connection in a command handler, for an effect that must not be lost.
+
+---
+
+## 3. Dependency Injection
+
+**Section Impact: CRITICAL**
+
+### 3.1 Avoid Service Locator Anti-Pattern
 
 **Impact: HIGH** — Hides dependencies and breaks testability
 
@@ -791,7 +1519,7 @@ Reference: [NestJS Module Reference](https://docs.nestjs.com/fundamentals/module
 
 ---
 
-### 2.2 Apply Interface Segregation Principle
+### 3.2 Apply Interface Segregation Principle
 
 **Impact: HIGH** — Reduces coupling and improves testability by 30-50%
 
@@ -954,7 +1682,7 @@ Reference: [Interface Segregation Principle](https://en.wikipedia.org/wiki/Inter
 
 ---
 
-### 2.3 Honor Liskov Substitution Principle
+### 3.3 Honor Liskov Substitution Principle
 
 **Impact: HIGH** — Ensures implementations are truly interchangeable without breaking callers
 
@@ -1173,7 +1901,7 @@ Reference: [Liskov Substitution Principle](https://en.wikipedia.org/wiki/Liskov_
 
 ---
 
-### 2.4 Prefer Constructor Injection
+### 3.4 Prefer Constructor Injection
 
 **Impact: CRITICAL** — Required for proper DI and testing
 
@@ -1257,7 +1985,7 @@ Reference: [NestJS Providers](https://docs.nestjs.com/providers)
 
 ---
 
-### 2.5 Understand Provider Scopes
+### 3.5 Understand Provider Scopes
 
 **Impact: CRITICAL** — Prevents data leaks and performance issues
 
@@ -1349,7 +2077,7 @@ Reference: [NestJS Injection Scopes](https://docs.nestjs.com/fundamentals/inject
 
 ---
 
-### 2.6 Use Injection Tokens for Interfaces
+### 3.6 Use Injection Tokens for Interfaces
 
 **Impact: HIGH** — Enables interface-based DI at runtime
 
@@ -1448,11 +2176,11 @@ Reference: [NestJS Custom Providers](https://docs.nestjs.com/fundamentals/custom
 
 ---
 
-## 3. Error Handling
+## 4. Error Handling
 
 **Section Impact: HIGH**
 
-### 3.1 Handle Async Errors Properly
+### 4.1 Handle Async Errors Properly
 
 **Impact: HIGH** — Prevents process crashes from unhandled rejections
 
@@ -1501,55 +2229,81 @@ async dailyCleanup(): Promise<void> {
 **Correct (explicit async error handling):**
 
 ```typescript
-// Handle fire-and-forget with explicit catch
+// Fire-and-forget only for an effect you can afford to lose, and always with a catch
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
 
   async createUser(dto: CreateUserDto): Promise<User> {
-    const user = await this.repo.save(dto);
+    const user = await this.db.transaction(async (tx) => {
+      const saved = await this.users.insert(tx, dto);
+      // Must not be lost (the welcome email): recorded in the same transaction,
+      // sent after commit by a handler that is retried. See rel-transactional-outbox.
+      await this.outbox.add(tx, { topic: 'user.created', payload: { userId: saved.id } });
+      return saved;
+    });
 
-    // Explicitly catch and log errors
-    this.emailService.sendWelcome(user.email).catch((error) => {
-      this.logger.error('Failed to send welcome email', error.stack);
-      // Optionally queue for retry
+    // Can be lost (warming a cache): not awaited, so catch explicitly.
+    // A crash here drops it, and nothing retries it. That must be acceptable.
+    this.recommendations.warmCache(user.id).catch((error) => {
+      this.logger.error('Failed to warm the recommendations cache', error.stack);
     });
 
     return user;
   }
 }
 
-// Properly handle async event handlers
+// In-memory event handlers: catch, because nobody awaits them
 @Injectable()
-export class OrdersService {
-  private readonly logger = new Logger(OrdersService.name);
+export class AnalyticsListener {
+  private readonly logger = new Logger(AnalyticsListener.name);
 
   @OnEvent('order.created')
   async handleOrderCreated(event: OrderCreatedEvent): Promise<void> {
     try {
-      await this.processOrder(event);
+      await this.analytics.track('order_created', event);
     } catch (error) {
-      this.logger.error('Failed to process order', { event, error });
-      // Don't rethrow - would crash the process
-      await this.deadLetterQueue.add('order.created', event);
+      // An unhandled rejection here would reach the process-level handler.
+      // Logging is enough only because this reaction may be lost.
+      this.logger.error('Failed to track order', { event, error });
     }
   }
 }
 
-// Safe scheduled tasks
+// A reaction that must happen (reserve stock, send a confirmation) is not an in-memory handler.
+// It is an outbox handler: an error is rethrown so the relay retries with backoff,
+// and an error that can never succeed goes to the dead-letter table, with an alert.
+@Injectable()
+export class StockReservationHandler {
+  async reserve(message: OutboxMessage<OrderCreated>): Promise<void> {
+    try {
+      await this.inventory.reserve(message.id, message.payload.items); // idempotent on message.id
+    } catch (error) {
+      if (error instanceof OutOfStockError) throw new PermanentFailure(error.message); // dead letter now
+      throw error; // transient: let the relay retry
+    }
+  }
+}
+
+// Scheduled tasks: catch and report, and run on one instance
 @Injectable()
 export class CleanupService {
   private readonly logger = new Logger(CleanupService.name);
 
+  // A plain @Cron() fires on every instance of the application.
+  // Take a lease first, so one instance runs the tick: see rel-one-instance-jobs.
   @Cron('0 0 * * *')
   async dailyCleanup(): Promise<void> {
-    try {
-      await this.cleanupService.run();
-      this.logger.log('Daily cleanup completed');
-    } catch (error) {
-      this.logger.error('Daily cleanup failed', error.stack);
-      // Alert or retry logic
-    }
+    await this.leases.runOnOneInstance('cleanup:daily', async (signal) => {
+      try {
+        await this.cleanup.run(signal);
+        this.logger.log('Daily cleanup completed');
+      } catch (error) {
+        // The scheduler has no caller to tell: log, count and alert here
+        this.logger.error('Daily cleanup failed', error.stack);
+        this.metrics.counter('scheduled_job_failures_total').add(1, { job: 'cleanup:daily' });
+      }
+    });
   }
 }
 
@@ -1571,11 +2325,16 @@ async function bootstrap() {
 }
 ```
 
+Handling the error is not the same as keeping the effect. A `.catch()` that logs keeps the process alive, and the work is still lost. Choose per effect:
+- **It may be lost:** fire-and-forget with a catch, or an in-memory event handler with a try/catch.
+- **It must happen:** record it in the transaction and let a relay deliver it with retries ([rel-transactional-outbox](rules/rel-transactional-outbox.md)), to an idempotent handler ([rel-idempotent-consumers](rules/rel-idempotent-consumers.md)). No un-awaited promise for this work ([rel-durable-background-work](rules/rel-durable-background-work.md)).
+- **It runs on a schedule:** one instance per tick ([rel-one-instance-jobs](rules/rel-one-instance-jobs.md)).
+
 Reference: [Node.js Unhandled Rejections](https://nodejs.org/api/process.html#event-unhandledrejection)
 
 ---
 
-### 3.2 Throw HTTP Exceptions from Services
+### 4.2 Throw HTTP Exceptions from Services
 
 **Impact: HIGH** — Keeps controllers thin and simplifies error handling
 
@@ -1687,7 +2446,7 @@ Reference: [NestJS Exception Filters](https://docs.nestjs.com/exception-filters)
 
 ---
 
-### 3.3 Use Exception Filters for Error Handling
+### 4.3 Use Exception Filters for Error Handling
 
 **Impact: HIGH** — Consistent, centralized error handling
 
@@ -1825,11 +2584,11 @@ Reference: [NestJS Exception Filters](https://docs.nestjs.com/exception-filters)
 
 ---
 
-## 4. Security
+## 5. Security
 
 **Section Impact: HIGH**
 
-### 4.1 Implement Secure JWT Authentication
+### 5.1 Implement Secure JWT Authentication
 
 **Impact: CRITICAL** — Essential for secure APIs
 
@@ -1973,7 +2732,7 @@ Reference: [NestJS Authentication](https://docs.nestjs.com/security/authenticati
 
 ---
 
-### 4.2 Implement Rate Limiting
+### 5.2 Implement Rate Limiting
 
 **Impact: HIGH** — Protects against abuse and ensures fair resource usage
 
@@ -2096,7 +2855,7 @@ Reference: [NestJS Throttler](https://docs.nestjs.com/security/rate-limiting)
 
 ---
 
-### 4.3 Sanitize Output to Prevent XSS
+### 5.3 Sanitize Output to Prevent XSS
 
 **Impact: HIGH** — XSS vulnerabilities can compromise user sessions and data
 
@@ -2233,7 +2992,7 @@ Reference: [OWASP XSS Prevention](https://cheatsheetseries.owasp.org/cheatsheets
 
 ---
 
-### 4.4 Use Guards for Authentication and Authorization
+### 5.4 Use Guards for Authentication and Authorization
 
 **Impact: HIGH** — Enforces access control before handlers execute
 
@@ -2366,7 +3125,7 @@ Reference: [NestJS Guards](https://docs.nestjs.com/guards)
 
 ---
 
-### 4.5 Validate All Input with DTOs and Pipes
+### 5.5 Validate All Input with DTOs and Pipes
 
 **Impact: HIGH** — First line of defense against attacks
 
@@ -2514,11 +3273,74 @@ Reference: [NestJS Validation](https://docs.nestjs.com/application/validation)
 
 ---
 
-## 5. Performance
+## 6. Observability
 
 **Section Impact: HIGH**
 
-### 5.1 Use Async Lifecycle Hooks Correctly
+### 6.1 Traces, Metrics, Request IDs and Alerts from Day One
+
+**Impact: HIGH** — Failures nobody sees are failures nobody fixes
+
+Logs alone are not monitoring. Every service ships with:
+- structured logs that carry a request id;
+- distributed traces across HTTP, jobs and outbound calls;
+- metrics for rates, errors, durations and queue depth;
+- alerts on the events that mean money or data is at risk.
+
+Use OpenTelemetry (OTLP) so the backend can be swapped freely. Locally: a collector with Grafana, Tempo, Loki and Prometheus. In production: a hosted or self-run backend.
+
+**Incorrect:**
+
+```typescript
+this.logger.warn('job dead-lettered', jobId);   // a log line nobody watches
+// no request id, no trace, no metric, no alert; spend on paid calls unknown
+```
+
+**Correct:**
+
+```typescript
+// main.ts: OTel SDK started before Nest (auto-instrument http, pg, queue, fetch); off unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+// A global interceptor sets the request id (incoming header, else a new one), puts it on the response and in the log context,
+// and adds it to every job enqueued, so a job's logs and spans link back to the request.
+this.logger.error({ event: 'job_dead_lettered', queue, jobId, requestId, attempts });
+this.metrics.counter('jobs_dead_lettered_total').add(1, { queue });
+this.metrics.histogram('paid_call_cost').record(cost, { dependency, purpose });
+```
+
+Rules:
+- **Logs:** structured JSON (the built-in JSON logger in NestJS 11+, or pino) with `requestId`, `traceId`, a stable `event` name and the entity ids. Never secrets or personal data.
+- **Traces:** traces cover incoming requests, jobs, database queries and every outbound call. A trace continues from a request into the jobs it enqueued.
+- **Metrics:**
+  - request rate, errors and latency per route;
+  - job counts per queue and state, with the age of the oldest waiting job;
+  - outbound call latency and errors per dependency;
+  - the cost of each paid external call, with its duration, per dependency and purpose.
+- **Alerts** (as code, in the repo) fire on:
+  - dead-lettered jobs;
+  - a 5xx rate above its threshold;
+  - a queue backing up;
+  - a dependency's breaker opening;
+  - drift between two systems that should agree;
+  - spend above budget.
+  Every alert names the runbook step that resolves it.
+- **Health:** health endpoints check the database and the queue ([micro-use-health-checks](rules/micro-use-health-checks.md)).
+- **The local stack runs:** a failed job is visible on the dashboard, and opens its trace from its id.
+
+Reference: [devops-use-logging](rules/devops-use-logging.md), [rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md)
+
+**How to check it:**
+- A test runs a request that enqueues a job, and asserts the job's log lines and spans carry the request's id.
+- A test dead-letters a job, and asserts the counter moved and the error log has the stable event name.
+- A CI step validates the alert rules in the repo, and fails when an alert names no runbook step.
+- Review: every new dependency, queue and paid call adds its metric and, where money or data is at risk, its alert.
+
+---
+
+## 7. Performance
+
+**Section Impact: HIGH**
+
+### 7.1 Use Async Lifecycle Hooks Correctly
 
 **Impact: HIGH** — Improper async handling blocks application startup
 
@@ -2625,7 +3447,7 @@ Reference: [NestJS Lifecycle Events](https://docs.nestjs.com/fundamentals/lifecy
 
 ---
 
-### 5.2 Use Lazy Loading for Large Modules
+### 7.2 Use Lazy Loading for Large Modules
 
 **Impact: MEDIUM** — Improves startup time for large applications
 
@@ -2744,7 +3566,7 @@ Reference: [NestJS Lazy Loading Modules](https://docs.nestjs.com/fundamentals/la
 
 ---
 
-### 5.3 Optimize Database Queries
+### 7.3 Optimize Database Queries
 
 **Impact: HIGH** — Database queries are typically the largest source of latency
 
@@ -2873,7 +3695,7 @@ Reference: [TypeORM Query Builder](https://typeorm.io/select-query-builder)
 
 ---
 
-### 5.4 Use Caching Strategically
+### 7.4 Use Caching Strategically
 
 **Impact: HIGH** — Dramatically reduces database load and response times
 
@@ -2999,11 +3821,11 @@ Reference: [NestJS Caching](https://docs.nestjs.com/data/caching)
 
 ---
 
-## 6. Testing
+## 8. Testing
 
 **Section Impact: MEDIUM-HIGH**
 
-### 6.1 Use Supertest for E2E Testing
+### 8.1 Use Supertest for E2E Testing
 
 **Impact: HIGH** — Validates the full request/response cycle
 
@@ -3179,7 +4001,7 @@ Reference: [NestJS E2E Testing](https://docs.nestjs.com/fundamentals/testing#end
 
 ---
 
-### 6.2 Mock External Services in Tests
+### 8.2 Mock External Services in Tests
 
 **Impact: HIGH** — Ensures fast, reliable, deterministic tests
 
@@ -3356,7 +4178,7 @@ Reference: [Jest Mocking](https://jestjs.io/docs/mock-functions)
 
 ---
 
-### 6.3 Use Testing Module for Unit Tests
+### 8.3 Use Testing Module for Unit Tests
 
 **Impact: HIGH** — Enables proper isolated testing with mocked dependencies
 
@@ -3507,11 +4329,11 @@ Reference: [NestJS Testing](https://docs.nestjs.com/fundamentals/testing)
 
 ---
 
-## 7. Database & ORM
+## 9. Database & ORM
 
 **Section Impact: MEDIUM-HIGH**
 
-### 7.1 Avoid N+1 Query Problems
+### 9.1 Avoid N+1 Query Problems
 
 **Impact: HIGH** — N+1 queries are one of the most common performance killers
 
@@ -3648,7 +4470,7 @@ Reference: [TypeORM Relations](https://typeorm.io/relations)
 
 ---
 
-### 7.2 Use Database Migrations
+### 9.2 Use Database Migrations
 
 **Impact: HIGH** — Enables safe, repeatable database schema changes
 
@@ -3775,7 +4597,7 @@ Reference: [TypeORM Migrations](https://typeorm.io/migrations)
 
 ---
 
-### 7.3 Use Transactions for Multi-Step Operations
+### 9.3 Use Transactions for Multi-Step Operations
 
 **Impact: HIGH** — Ensures data consistency in multi-step operations
 
@@ -3920,11 +4742,11 @@ Reference: [TypeORM Transactions](https://typeorm.io/transactions), [rel-no-netw
 
 ---
 
-## 8. API Design
+## 10. API Design
 
 **Section Impact: MEDIUM**
 
-### 8.1 Use DTOs and Serialization for API Responses
+### 10.1 Use DTOs and Serialization for API Responses
 
 **Impact: MEDIUM** — Response DTOs prevent accidental data exposure and ensure consistency
 
@@ -4104,7 +4926,7 @@ Reference: [NestJS Serialization](https://docs.nestjs.com/application/serializat
 
 ---
 
-### 8.2 Use Interceptors for Cross-Cutting Concerns
+### 10.2 Use Interceptors for Cross-Cutting Concerns
 
 **Impact: MEDIUM-HIGH** — Interceptors provide clean separation for cross-cutting logic
 
@@ -4304,7 +5126,7 @@ Reference: [NestJS Interceptors](https://docs.nestjs.com/interceptors)
 
 ---
 
-### 8.3 Use Pipes for Input Transformation
+### 10.3 Use Pipes for Input Transformation
 
 **Impact: MEDIUM** — Pipes ensure clean, validated data reaches your handlers
 
@@ -4507,7 +5329,7 @@ Reference: [NestJS Pipes](https://docs.nestjs.com/pipes)
 
 ---
 
-### 8.4 Use API Versioning for Breaking Changes
+### 10.4 Use API Versioning for Breaking Changes
 
 **Impact: MEDIUM** — Versioning allows you to evolve APIs without breaking existing clients
 
@@ -4696,11 +5518,11 @@ Reference: [NestJS Versioning](https://docs.nestjs.com/http/versioning)
 
 ---
 
-## 9. Microservices
+## 11. Microservices
 
 **Section Impact: MEDIUM**
 
-### 9.1 Implement Health Checks for Microservices
+### 11.1 Implement Health Checks for Microservices
 
 **Impact: MEDIUM-HIGH** — Health checks enable orchestrators to manage service lifecycle
 
@@ -4877,7 +5699,7 @@ Reference: [NestJS Health checks](https://docs.nestjs.com/reliability/terminus),
 
 ---
 
-### 9.2 Use Message and Event Patterns Correctly
+### 11.2 Use Message and Event Patterns Correctly
 
 **Impact: MEDIUM** — Proper patterns ensure reliable microservice communication
 
@@ -5036,7 +5858,7 @@ Reference: [NestJS Microservices](https://docs.nestjs.com/microservices/basics),
 
 ---
 
-### 9.3 Use Message Queues for Background Jobs
+### 11.3 Use Message Queues for Background Jobs
 
 **Impact: MEDIUM-HIGH** — Queues enable reliable background processing
 
@@ -5263,11 +6085,11 @@ Reference: [NestJS Queues](https://docs.nestjs.com/application/queues), [NestJS 
 
 ---
 
-## 10. DevOps & Deployment
+## 12. DevOps & Deployment
 
 **Section Impact: LOW-MEDIUM**
 
-### 10.1 Implement Graceful Shutdown
+### 12.1 Implement Graceful Shutdown
 
 **Impact: MEDIUM-HIGH** — Proper shutdown handling ensures zero-downtime deployments
 
@@ -5308,31 +6130,13 @@ async function bootstrap() {
   // Enable shutdown hooks
   app.enableShutdownHooks();
 
-  // Optional: Add timeout for forced shutdown
-  const server = await app.listen(3000);
-  server.setTimeout(30000); // 30 second timeout
-
-  // Handle graceful shutdown
-  const signals = ['SIGTERM', 'SIGINT'];
-  signals.forEach((signal) => {
-    process.on(signal, async () => {
-      console.log(`Received ${signal}, starting graceful shutdown...`);
-
-      // Stop accepting new connections
-      server.close(async () => {
-        console.log('HTTP server closed');
-        await app.close();
-        process.exit(0);
-      });
-
-      // Force exit after timeout
-      setTimeout(() => {
-        console.error('Forced shutdown after timeout');
-        process.exit(1);
-      }, 30000);
-    });
-  });
+  // With the hooks on, Nest handles SIGTERM and SIGINT itself: app.close() runs,
+  // the HTTP server stops accepting connections, and the lifecycle hooks below run in order.
+  // Do not add your own process.on('SIGTERM') with server.close() and process.exit():
+  // it races the hooks and cuts them short.
+  await app.listen(3000);
 }
+// The orchestrator's grace period is the hard limit for a forced stop. Fit inside it (see Rules).
 
 // Lifecycle hooks for cleanup
 @Injectable()
@@ -5475,7 +6279,7 @@ Reference: [NestJS Lifecycle Events](https://docs.nestjs.com/fundamentals/lifecy
 
 ---
 
-### 10.2 Use ConfigModule for Environment Configuration
+### 12.2 Use ConfigModule for Environment Configuration
 
 **Impact: LOW-MEDIUM** — Proper configuration prevents deployment failures
 
@@ -5640,7 +6444,7 @@ Reference: [NestJS Configuration](https://docs.nestjs.com/application/configurat
 
 ---
 
-### 10.3 Use Structured Logging
+### 12.3 Use Structured Logging
 
 **Impact: MEDIUM-HIGH** — Structured logging enables effective debugging and monitoring
 
@@ -5870,778 +6674,6 @@ Reference: [NestJS Logger](https://docs.nestjs.com/application/logger)
 
 ---
 
-## 11. Reliability & Async Flows
-
-**Section Impact: CRITICAL**
-
-### 11.1 Never Do Slow or Unbounded Work Inside an HTTP Request
-
-**Impact: CRITICAL** — Long requests time out at the proxy, keep billing after the user leaves, and do not scale
-
-A request handler validates, records intent, enqueues a durable job and answers. It never waits for slow or unbounded work. That means:
-- a model or agent call;
-- file or PDF processing;
-- bundle builds;
-- fan-out to third parties;
-- anything that can take more than about a second, or whose duration you don't control.
-
-Proxies and CDNs cut requests at 30–60 s. The work keeps running and costs money. The user sees an error. One slow dependency then holds a connection per user.
-
-**The test:** if the handler awaits something whose duration depends on another system's speed or on input size, it belongs in a worker.
-
-**Incorrect (an AI agent runs while the request waits):**
-
-```typescript
-@Post(':id/instructions')
-async give(@Param('id') id: string, @Body() dto: InstructionDto) {
-  // Can run for minutes; the CDN returns 504 at 30 s while the model keeps billing.
-  const result = await this.agent.run(id, dto.text);
-  return result;
-}
-```
-
-**Correct (accept, enqueue in the same transaction, answer 202, report progress):**
-
-```typescript
-@Post(':id/instructions')
-@HttpCode(202)
-async give(@Param('id') id: string, @Body() dto: InstructionDto) {
-  const runId = await this.commandBus.execute(new GiveInstructionCommand(id, dto.text));
-  return { runId, status: 'queued' }; // the client polls GET /runs/:runId or listens on SSE
-}
-
-// Handler: one transaction writes the run row and enqueues the job (outbox or the queue's own table).
-// Worker: runs the agent with a hard deadline, retries with backoff, writes the result, idempotent on runId.
-```
-
-Rules:
-- **Accept and answer:** the request answers within its budget (aim for under 1 s), with `202` and an id when work is queued.
-- **Progress:** the client gets progress through polling or SSE, never a held-open request.
-- **Workers:** model calls, LLM agents and batch jobs run only in workers, with a deadline (`AbortSignal.timeout`), capped retries, structured-output validation, and per-run cost logging.
-- **Failure:** a failed or timed-out job leaves a visible state ("failed, retry") and never hangs silently.
-
-Reference: [rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md), [rel-transactional-outbox](rules/rel-transactional-outbox.md), [micro-use-queues](rules/micro-use-queues.md)
-
-**How to check it:**
-- An e2e test with a fake dependency that never answers asserts the endpoint still answers `202` within its budget.
-- A test follows the returned id to a final state, and to a visible failed state when the job fails.
-- Review: no handler awaits a port whose duration another system controls.
-
----
-
-### 11.2 Every Outbound Call, Query and Server Socket Has a Timeout
-
-**Impact: CRITICAL** — A missing timeout turns one slow dependency into an outage
-
-SDK defaults are minutes, or forever. One hung dependency then holds every request, connection and worker slot until the whole service stops. Set an explicit budget everywhere, and fail fast with a clear error.
-
-**Incorrect (defaults everywhere):**
-
-```typescript
-const mail = new MailClient({});                         // no request timeout
-const model = new ModelClient();                         // the SDK default is minutes
-const pool = new Pool({ connectionString });             // unbounded pool, no statement timeout
-await fetch(url);                                        // waits forever
-await app.listen(3000);                                  // Node default server timeouts
-```
-
-**Correct (explicit budgets, retries with backoff, breakers):**
-
-```typescript
-const mail = new MailClient({ connectTimeout: 2_000, requestTimeout: 5_000 });
-const model = new ModelClient({ timeout: 120_000, maxRetries: 0 });   // only called from workers; the job retries
-const pool = new Pool({ connectionString, max: 20, idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000, statement_timeout: 10_000 });
-await fetch(url, { signal: AbortSignal.timeout(5_000) });
-
-const server = app.getHttpServer();
-server.requestTimeout = 30_000;
-server.headersTimeout = 35_000;
-server.keepAliveTimeout = 65_000;   // longer than the load balancer's idle timeout
-```
-
-Rules:
-- **Timeouts:**
-  - Every outbound client gets a connect timeout and a total timeout, set from config, never left to the SDK default: HTTP, SDKs, mail, storage, CDN, models, billing.
-  - The database pool has a `max`, and a connection and `statement_timeout`. Long reports run in workers, with their own higher limit.
-  - The HTTP server sets `requestTimeout`, `headersTimeout` and `keepAliveTimeout`. A global interceptor cuts handlers at the request budget.
-- **A time budget, end to end:** time per attempt, times the number of attempts, plus backoff, fits inside the caller's timeout and the load balancer's. Work it out per route, and write it down next to the setting.
-- **Cancel, don't just stop waiting:** every method that does I/O takes an `AbortSignal` and passes it on, to `fetch`, the database driver, the SDK. Without it the timed-out work keeps running in the background, and its result is dropped.
-- **Microservice calls:** every `client.send()` has a timeout (the RxJS `timeout` operator). It waits forever otherwise.
-- **A timeout is a 504**, not a 408. A 408 blames the client, and some clients and proxies repeat it automatically, even for a `POST`.
-- **Retries and breakers:**
-  - Retries are only for safe or idempotent calls, at one layer ([rel-retry-one-layer](rules/rel-retry-one-layer.md)).
-  - Calls a user waits on get a circuit breaker, so a down dependency fails in milliseconds, not seconds ([rel-circuit-breaker-bulkhead](rules/rel-circuit-breaker-bulkhead.md)).
-- **Errors:** a timeout produces a typed error the caller can act on (`{code, message, fix}` for people), and a log line with the dependency's name and the time it took.
-
-One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) puts a timeout on a handler with `@Timeout('1.5s')` and hands the handler the attempt's `AbortSignal`. `AbortSignal.timeout()` and the client's own timeout options, as above, need no package.
-
-Reference: [rel-no-long-work-in-requests](rules/rel-no-long-work-in-requests.md), [obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md), [Microservices: handling timeouts](https://docs.nestjs.com/microservices/basics#handling-timeouts)
-
-**How to check it:**
-- Each adapter's contract test proves the timeout against a fake that never answers, and asserts the fake saw the abort.
-- A test adds up the route's budget (attempts × timeout + backoff) and compares it with the configured caller timeout.
-- Lint: no `fetch(` without a `signal`, no `client.send(` without `timeout(`, no client constructed without a timeout option.
-
----
-
-### 11.3 Never Call the Network Inside a Database Transaction
-
-**Impact: CRITICAL** — External effects can't roll back; the system ends up pointing at data that doesn't exist
-
-A transaction can roll back, but an upload, an email, a payment or a CDN change can't. If you call them inside a transaction and the commit then fails, the outside world points at a state the database never kept. Meanwhile the transaction holds row locks, and a pool connection, for as long as the slowest network call takes.
-
-**Incorrect (upload and switch pointers, then commit):**
-
-```typescript
-await this.db.transaction(async (tx) => {
-  const version = await this.versions.create(tx, documentId);
-  const bundle = await this.compiler.build(version);       // CPU-heavy work while holding locks
-  await this.storage.put(bundle);                          // network
-  await this.edge.setPointer(documentId, version.id);         // network: now live
-  await this.documents.markPublished(tx, documentId, version.id);
-}); // if this commit fails, the live pointer names a rolled-back version
-```
-
-**Correct (commit the decision and an outbox event; effects follow in idempotent jobs, last step last):**
-
-```typescript
-await this.db.transaction(async (tx) => {
-  const version = await this.versions.create(tx, documentId, { state: 'publishing' });
-  await this.outbox.add(tx, new DocumentPublishRequested(documentId, version.id));
-});
-// Worker, retried with backoff:
-//   build and upload the bundle, using a key per version so a re-run overwrites the same object;
-//   switch the pointer, only after the upload succeeded;
-//   mark the version live in its own short transaction, or mark it failed and alert after the last retry.
-```
-
-Rules:
-- **Inside a transaction:** only database work. No HTTP, SDK, storage, mail, queue publish or `await` on another system, unless that system is the same database (for example a queue table such as pg-boss's, written through the same transaction).
-- **After commit:** effects go through the outbox ([rel-transactional-outbox](rules/rel-transactional-outbox.md)). Order the steps so a partial failure leaves the old state working: upload, then switch the pointer, then mark live.
-- **Keep it short:** a transaction lasts milliseconds. Move CPU-heavy work (builds, image processing) out of it, and usually into a worker.
-- **Visible states:** the user sees the intermediate state ("publishing…") until the effect is done.
-
-Reference: [rel-transactional-outbox](rules/rel-transactional-outbox.md), [db-use-transactions](rules/db-use-transactions.md)
-
-**How to check it:**
-- A test makes the commit fail, and asserts no external fake was called.
-- A test makes the external fake fail, and asserts the old state still works and the job is retried.
-- Lint: inside a transaction callback, no call on an injected client other than the database (HTTP, SDK, storage, mail, queue on another connection).
-
----
-
-### 11.4 Side Effects Go Through a Transactional Outbox and a Durable Queue
-
-**Impact: CRITICAL** — Without it, effects are lost on crash, sent twice, or sent for data that rolled back
-
-Saving data and publishing an event are two writes to two systems. No transaction spans both. This is the dual-write problem:
-- **Save, then publish:** a crash between the two loses the event.
-- **Publish, then save:** a failed save leaves an event for data that does not exist.
-- **Retry the publish on error:** a timeout after a successful send looks like a failure, and the retry sends it twice.
-
-Anything that publishes from memory has this problem: `EventEmitter2`, `ClientProxy.emit()`, the CQRS `EventBus`, a call to a queue on its own connection.
-
-The fix is to turn the event into a row. Record the intent **in the same transaction** as the change. A relay then publishes committed rows, retries failures with backoff, and moves what never succeeds to a dead-letter table. Use it when a state change must cause something elsewhere:
-- an email or webhook;
-- a billing sync;
-- a cache purge or a search index update;
-- another module's or another service's reaction.
-
-This is eventual consistency done on purpose.
-
-**Incorrect (inline effect after commit; lost on crash, no retry):**
-
-```typescript
-await this.repo.save(account);                    // committed
-await this.billing.setQuantity(account.id, n);    // throws → logged, never retried → billing drifts
-this.eventEmitter.emit('account.changed', account); // a crash before this line loses the event
-```
-
-**Correct (a plain outbox table and a relay; no package needed):**
-
-```typescript
-// outbox: id uuid primary key, seq bigserial, topic, key, payload jsonb, attempts int,
-//         next_attempt_at, leased_until, lease_token, published_at
-await this.db.transaction(async (tx) => {
-  await this.accounts.save(tx, account);
-  await tx.query(
-    `INSERT INTO outbox (id, topic, key, payload) VALUES ($1, $2, $3, $4)`,
-    [randomUUID(), 'account.changed', account.id, { version: 1, accountId: account.id }],
-  );
-}); // the row commits with the account, or rolls back with it
-
-// Relay: a worker, on any number of instances. Claim with a lease, publish outside the transaction.
-const claimed = await this.db.query(
-  `UPDATE outbox SET leased_until = now() + interval '30 seconds', lease_token = $1
-    WHERE id IN (SELECT id FROM outbox
-                  WHERE published_at IS NULL AND next_attempt_at <= now()
-                    AND (leased_until IS NULL OR leased_until < now())
-                  ORDER BY seq LIMIT 50 FOR UPDATE SKIP LOCKED)
-   RETURNING id, topic, payload, attempts`,
-  [token],
-);
-for (const message of claimed.rows) {
-  try {
-    await this.publisher.publish(message, AbortSignal.timeout(10_000)); // shorter than the lease
-    await this.db.query(`UPDATE outbox SET published_at = now() WHERE id = $1 AND lease_token = $2`, [message.id, token]);
-  } catch (error) {
-    await this.outbox.rescheduleOrDeadLetter(message, token, error);    // backoff with jitter, then dead letter
-  }
-}
-```
-
-A queue whose table lives in the same database, and whose enqueue can run on your transaction, can be the outbox and the queue at once. A queue that enqueues on its own connection (Redis, or its own pool) cannot: that is the second write again. In that case keep the outbox, and let the relay add the job with the message id as the job id, so a republished message is not added twice.
-
-Rules:
-- **Same transaction:** every cross-system or cross-module effect is recorded in the transaction that made the change. Never "save, then call". Pass the transaction handle, never the root database handle: a row written in autocommit is the dual write again.
-- **Nothing is published inside the transaction.** The relay publishes after commit ([rel-no-network-in-transactions](rules/rel-no-network-in-transactions.md)).
-- **Payloads:** a payload is a snapshot taken when the row is written. Give it a version: a message written by the previous release can be delivered after a deploy.
-- **One message per destination.** The same event for two destinations is two rows in the same transaction.
-- **Order:** messages that share a key are published in the order they were added. Give each ordered stream its own key. A retrying message holds back the rest of its key.
-- **At least once:** the guarantee is at-least-once delivery. Every consumer is idempotent ([rel-idempotent-consumers](rules/rel-idempotent-consumers.md)). A handler reads the current state when it can, rather than trusting an old payload.
-- **Retries and dead letters:**
-  - Retries back off exponentially, with jitter and a cap. Size them to how long the downstream can be down.
-  - An error that cannot succeed later goes to the dead-letter table at once.
-  - Dead letters keep the error of each attempt, raise an alert ([obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md)), and can be requeued by a person, with the same id. Protect those routes: dead letters hold full payloads.
-- **Several instances:** relays claim with a lease and a token. A later write for a message must present the token, so a relay that stalled past its lease cannot overwrite the one that took over. Keep the publish timeout well below the lease.
-- **Watch the lag:** alert on the age of the oldest unpublished message, and on the count of dead letters.
-- **Shutdown:** the relay stops claiming, finishes its publishes and releases its leases ([devops-graceful-shutdown](rules/devops-graceful-shutdown.md)).
-- **Events between modules:** modules react to each other through these events, not by importing each other's internals.
-
-One way to do it: [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox) implements this: `outbox.add(tx, { topic, payload })` inside your transaction, `@OnOutboxMessage(topic, { consumer })` handlers with an inbox, a relay with leases, and a dead-letter service. Postgres queues such as pg-boss or Graphile Worker are another way, when the enqueue runs on your transaction.
-
-Reference: [rel-durable-background-work](rules/rel-durable-background-work.md), [rel-shared-store-not-memory](rules/rel-shared-store-not-memory.md), [arch-use-events](rules/arch-use-events.md), [micro-use-queues](rules/micro-use-queues.md)
-
-**How to check it:**
-- A test fails the transaction after the message was added, and asserts nothing is published.
-- A test stops the relay after it published and before it recorded that, restarts it, and asserts the consumer's effect happened once.
-- A test with a handler that always fails asserts the message reaches the dead-letter table, with an alert.
-- Lint: no `emit(`, `publish(` or queue `add(` on an in-memory or separate connection in a command handler, for an effect that must not be lost.
-
----
-
-### 11.5 No In-Memory Background Work, Timers or Dedupe
-
-**Impact: CRITICAL** — In-process work vanishes on deploy and doubles with a second replica
-
-Work that outlives the request must survive a restart, and must run once when there are two replicas. In-process promises, `setTimeout` or `setInterval` schedulers, in-memory retry loops and in-memory "already running" sets fail both tests.
-- A deploy drops the work.
-- A second replica runs it again, and pays for it twice.
-
-**Incorrect:**
-
-```typescript
-void this.buildReport(reportId);                  // fire-and-forget: lost on restart
-const running = new Set<string>();                // dedupe per process only
-setTimeout(() => this.purgeCache(paths), 30_000); // retry held in memory
-setInterval(() => this.sendWeeklyStats(), WEEK);  // runs once per replica
-```
-
-**Correct:**
-
-```typescript
-await this.queue.send('report.build', { reportId }, { singletonKey: `report:${reportId}` });
-await this.queue.send('cache.purge', { paths }, { retryLimit: 10, retryBackoff: true });
-await this.queue.schedule('stats.weekly', '0 7 * * MON', {}, { tz: 'UTC' });   // one run cluster-wide
-```
-
-Rules:
-- **No in-process background work:** no `void promise`, no un-awaited background calls, no in-memory retry loops in request or application code. Background work is a durable job.
-- **Schedules:** use the queue's cron, or a lease, so they run once across replicas ([rel-one-instance-jobs](rules/rel-one-instance-jobs.md)). Never `setInterval` or chained `setTimeout`. A plain `@Cron()` runs on every instance.
-- **Dedupe:** use the queue's singleton keys, a unique constraint, or a lease row. Never an in-memory Set or Map ([rel-shared-store-not-memory](rules/rel-shared-store-not-memory.md)).
-- **Processes with several steps** are durable state too ([rel-durable-process](rules/rel-durable-process.md)).
-- **Shutdown:** graceful shutdown stops taking new jobs and finishes or releases the current ones ([devops-graceful-shutdown](rules/devops-graceful-shutdown.md)).
-
-**How to check it:**
-- A test restarts the worker in the middle of a job, and asserts the job is picked up again.
-- A test runs two workers on the same key, and asserts one run.
-- Lint: no `void` promise, `setInterval` or chained `setTimeout` in request or application code.
-
----
-
-### 11.6 Every Consumer Expects the Same Message Twice
-
-**Impact: CRITICAL** — Delivery is at least once; a consumer without a record of what it handled repeats the effect
-
-A relay that crashes after publishing sends the message again. A broker redelivers a message that was not acknowledged. A person requeues a dead letter. So a handler for a message, an event or a job runs at least once, and sometimes twice.
-
-Each consumer keeps an **inbox**: a record of the message ids it has processed. It writes that record in the same transaction as the effect, and skips a message it has already recorded.
-
-**Incorrect (the handler trusts that a message arrives once):**
-
-```typescript
-@EventPattern('order.paid')
-async onOrderPaid(@Payload() event: OrderPaidEvent) {
-  await this.shipments.createFor(event.orderId); // a redelivery books a second shipment
-}
-```
-
-**Correct (the record and the effect commit together):**
-
-```typescript
-@EventPattern('order.paid')
-async onOrderPaid(@Payload() event: OrderPaidEvent) {
-  await this.db.transaction(async (tx) => {
-    // inbox has a primary key on (consumer, message_id)
-    const first = await tx.query(
-      `INSERT INTO inbox (consumer, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      ['shipping', event.eventId],
-    );
-    if (first.rowCount === 0) return; // already handled: skip
-    await this.shipments.createFor(tx, event.orderId);
-  });
-}
-```
-
-Two deliveries that run at the same time meet at the primary key. The second waits for the first transaction, then skips.
-
-Rules:
-- **A stable id:** every delivery of a message carries the same id. Derive it from the data (for example `order-paid:<order id>`), or take the id the outbox gave the message. Never generate it per send.
-- **Per consumer:** the record is keyed by consumer and message id. Two handlers of one event each handle it once. Keep consumer names stable: a renamed consumer sees every past message as new.
-- **Same transaction:** when the effect is a database write, the record commits with it. When the effect is a call to another system, pass that system an idempotency key derived from the message id.
-- **In flight:** if the first delivery is still running, do not acknowledge the duplicate. Let the transport redeliver it later.
-- **Prune:** delete old records on a schedule. Keep them longer than any redelivery, requeues from the dead-letter table included.
-- **Requeue keeps the id:** a dead letter that is requeued keeps its id, so consumers that already handled it skip it.
-
-One way to do it: [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox) gives each `@OnOutboxMessage(topic, { consumer })` handler an inbox, and [`@nestjs/idempotency`](https://docs.nestjs.com/reliability/idempotency) puts `@Idempotent()` on an event handler. The table above needs no package.
-
-Reference: [rel-transactional-outbox](rules/rel-transactional-outbox.md), [rel-idempotency-keys](rules/rel-idempotency-keys.md), [micro-use-patterns](rules/micro-use-patterns.md)
-
-**How to check it:**
-- A test delivers the same message twice, and asserts one effect.
-- A test delivers it twice at the same time, against the real database, and asserts one effect.
-- Review: every `@EventPattern`, `@MessagePattern`, queue processor and outbox handler either writes an inbox record or names why a repeat is harmless.
-
----
-
-### 11.7 Unsafe Endpoints Take an Idempotency Key
-
-**Impact: CRITICAL** — A client that retries after a lost response charges, creates or sends twice
-
-A client cannot tell a lost request from a lost response, so it retries. Without protection the retry either fails ("already paid") or runs the handler a second time while the first is still in flight.
-
-The client generates one key per attempt and sends it with every retry, in the `Idempotency-Key` header. The server runs the handler once per key, stores the result, and answers every retry with that result.
-
-**Incorrect (a state check alone; two concurrent retries both pass it):**
-
-```typescript
-@Post(':id/pay')
-async pay(@Param('id') id: string, @Body() dto: PayOrderDto) {
-  const order = await this.orders.findOne(id);
-  if (order.status !== 'pending') throw new ConflictException('Already paid');
-  return this.payments.charge(order, dto); // both requests reach this line
-}
-```
-
-**Correct (one run per key, kept in a shared table):**
-
-```typescript
-// idempotency_keys: primary key (scope, key); columns fingerprint, status, response, expires_at
-@Post(':id/pay')
-async pay(@Param('id') id: string, @Body() dto: PayOrderDto,
-          @Headers('idempotency-key') key: string, @CurrentUser() user: User) {
-  if (!key) throw new BadRequestException('Idempotency-Key header is required');
-
-  const claimed = await this.keys.claim({ scope: user.id, key, fingerprint: hash('POST', `/orders/${id}/pay`, dto) });
-  // claim() is INSERT ... ON CONFLICT DO NOTHING, then a read of the row that won
-  if (claimed.state === 'completed') return claimed.response;          // replay the stored result
-  if (claimed.state === 'in-flight') throw new ConflictException('Request in progress'); // with Retry-After
-  if (claimed.state === 'mismatch') throw new UnprocessableEntityException('Key reused for another request');
-
-  try {
-    const receipt = await this.payments.charge(id, dto, { idempotencyKey: `${user.id}:${key}` });
-    await this.keys.complete(user.id, key, receipt);
-    return receipt;
-  } catch (error) {
-    await this.keys.settle(user.id, key, error); // store a 4xx, release the key on a 5xx
-    throw error;
-  }
-}
-```
-
-In a real application this lives in one interceptor, not in each handler.
-
-Rules:
-- **Required where it matters:** every endpoint that moves money, or creates something a user would notice twice, rejects a request without a key.
-- **Scoped to the caller:** keys are namespaced per user or tenant. Without a scope, one user's key can replay another user's response.
-- **Shared store:** the records live in the database or in Redis, even for one instance. In memory they are lost on every deploy ([rel-shared-store-not-memory](rules/rel-shared-store-not-memory.md)).
-- **What is stored:** results below 500 are stored and replayed: the same request gets the same answer. A 5xx releases the key, so the client can try again with it.
-- **Lifetimes:** the record lives longer than the client keeps retrying. The in-flight lock only needs to cover a crash, and is renewed while the handler runs.
-- **Downstream:** pass the provider a key derived from the caller and the idempotency key. That covers a failure after the charge and before the record is written.
-- **Keep the state check:** a key deduplicates the retries of one attempt. Two taps make two keys. Keep the check in the service, ideally as a conditional update (`UPDATE ... WHERE status = 'pending'`).
-- **Sensitive responses:** encrypt stored responses that hold personal or payment data. Keep them small.
-- **Browsers:** allow the `Idempotency-Key` header in CORS.
-
-One way to do it: [`@nestjs/idempotency`](https://docs.nestjs.com/reliability/idempotency) does this with `@Idempotent({ required: true })` on the handler and a `scope` function on the module, for HTTP routes, GraphQL mutations and message handlers.
-
-Reference: [rel-idempotent-consumers](rules/rel-idempotent-consumers.md), [rel-retry-one-layer](rules/rel-retry-one-layer.md)
-
-**How to check it:**
-- An e2e test sends the same request twice with one key. It asserts one side effect and the same response.
-- A test sends it twice at the same time. One runs; the other gets a conflict or the replay.
-- A test without a key gets a 400. A test with another user's key runs the handler again.
-- Review: list the `POST`, `PUT`, `PATCH` and `DELETE` routes that move money or create records, and check each one.
-
----
-
-### 11.8 A Scheduled Job Runs on One Instance, and Does Not Overlap Itself
-
-**Impact: CRITICAL** — Every instance fires every cron job; three instances export, bill or email three times
-
-`@nestjs/schedule` runs every `@Cron()`, `@Interval()` and `@Timeout()` job in every process. With three instances a nightly job runs three times. And a job that takes longer than its interval starts again beside itself.
-
-The usual fixes have holes:
-- A `RUN_JOBS=true` instance works until a rolling deploy has two of them, or that instance is the one that dies.
-- A key set in Redis with a TTL works until its holder pauses for longer than the TTL. Another instance takes the key, and the first one wakes up and finishes its run.
-
-A job needs a **lease** that its holder keeps renewing in a store every instance shares, and a **fencing token** on the writes that cannot be undone.
-
-**Incorrect (runs once per instance, and overlaps itself):**
-
-```typescript
-@Cron('0 2 * * *')
-async exportInvoices() {
-  await this.accounting.send(await this.invoices.forYesterday()); // three instances, three exports
-}
-```
-
-**Correct (a lease row in the shared database; no package needed):**
-
-```typescript
-// job_leases: primary key (key); columns holder, token bigint, expires_at
-@Cron('0 2 * * *')
-async exportInvoices() {
-  const lease = await this.db.query(
-    `INSERT INTO job_leases (key, holder, token, expires_at)
-     VALUES ($1, $2, 1, now() + interval '30 seconds')
-     ON CONFLICT (key) DO UPDATE
-       SET holder = $2, token = job_leases.token + 1, expires_at = now() + interval '30 seconds'
-       WHERE job_leases.expires_at < now()
-     RETURNING token`,
-    ['invoices:nightly-export', this.instanceId],
-  );
-  if (lease.rowCount === 0) return;          // another instance holds it: skip this tick
-  const token = lease.rows[0].token;         // grows with every acquisition
-
-  // Renew every ttl / 3 while running. Abort the run when a renewal is refused.
-  await this.leases.whileHeld('invoices:nightly-export', this.instanceId, async (signal) => {
-    const invoices = await this.invoices.dueForExport(signal);   // what is due, not "yesterday"
-    await this.exports.write(invoices, token);                   // fenced: see below
-  });
-}
-```
-
-```sql
--- A fenced write: a holder that paused past its lease cannot overwrite a newer run.
-UPDATE stock SET in_stock = $1, fencing_token = $2
- WHERE product_id = $3 AND fencing_token <= $2;
-```
-
-Rules:
-- **One instance per tick:** the first instance to fire takes the lease. The others skip the tick. Nothing is queued.
-- **No overlap:** a tick that finds the previous run still going is skipped.
-- **A stable key:** name the lease yourself. A key derived from the class or method name changes on a rename, and during a rolling deploy the old and new instances each run the job.
-- **Renew, and listen:** the holder renews at a third of the TTL, and aborts the run when a renewal fails. Pass the abort signal to what the job calls.
-- **Fence what cannot be undone:** a lease cannot stop a holder that is paused. Write the token in the same statement as the data, and refuse a lower one.
-- **Do what is due:** missed ticks are not caught up. A crashed owner costs up to one TTL of ticks. Write the job so the next run picks up everything outstanding.
-- **Shutdown:** hand the lease back on shutdown, so the next tick anywhere takes it at once ([devops-graceful-shutdown](rules/devops-graceful-shutdown.md)).
-- **Know it ran:** a job that silently stops being scheduled raises no error. Alert when a named job has not reported within its expected window ([obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md)).
-
-One way to do it: [`@nestjs/locks`](https://docs.nestjs.com/reliability/locks) adds `@OnOneInstance({ key })` and `@WithoutOverlapping()` next to `@Cron()`, and gives the job its `fencingToken` and `signal` through `LocksContext`. A queue's own scheduler (BullMQ's `Queue#upsertJobScheduler()`, a Postgres queue's cron) is another way to get one run across instances.
-
-Reference: [Task scheduling: running on several instances](https://docs.nestjs.com/application/task-scheduling#running-on-several-instances), [rel-durable-background-work](rules/rel-durable-background-work.md)
-
-**How to check it:**
-- A test starts two application instances on one database, fires the same tick on both, and asserts one run.
-- A test holds a run open through the next tick, and asserts the tick is skipped.
-- A test pauses a holder past its lease, lets a second instance write, resumes the first, and asserts the stale write is refused.
-- Lint: no `@Cron`, `@Interval` or `@Timeout` method without a lease, in a service that can run more than one instance.
-
----
-
-### 11.9 Reliability State Lives in a Shared Store, Never in the Instance
-
-**Impact: CRITICAL** — State kept in memory or on the container's disk disappears with the instance, and is invisible to the others
-
-Outbox messages, idempotency records, locks, process state and inbox records exist to survive a crash and to be seen by every instance. In memory they do neither. On the container's disk (a file, SQLite) they go away when the task is replaced.
-
-**Incorrect:**
-
-```typescript
-const seen = new Map<string, Receipt>();   // idempotency records: lost on deploy, one per instance
-const pending: OutboxMessage[] = [];       // unpublished messages: lost on a crash
-const locks = new Set<string>();           // every instance thinks it holds the lock
-```
-
-**Correct:**
-
-```typescript
-// Tables in the application's own database, created by its migrations:
-//   outbox, outbox_dead_letters, inbox, idempotency_keys, job_leases, process instances
-// The outbox and process tables must be in the same database as the business rows: they commit together.
-// Idempotency records and locks may live in Redis instead, when it is configured to keep them.
-```
-
-Rules:
-- **A database server, shared by all instances.** Even with one instance: a restart is enough to lose in-memory records.
-- **Same database for what commits together:** the outbox and the process state are written in the business transaction, so they live where the business rows live.
-- **Refuse to start without it:** in production, fail startup when the store is missing or in memory. An in-memory default is for tests and local runs.
-- **Migrate before the new version starts:** create these tables through the project's migrations ([db-use-migrations](rules/db-use-migrations.md)). In production the application does not migrate at startup: a schema that is behind fails it. CI checks the migration status.
-- **Redis, if used:** persistence on, and no eviction (`maxmemory-policy noeviction`). An evicted idempotency record is a double charge; an evicted lock is two holders. Give each service its own key prefix.
-- **Size the pool:** relays, renewals and claims each take a connection for a short statement. Count them next to the request load.
-- **Clocks:** leases compare times written by different hosts. Keep the hosts on NTP, and the lease well above any skew.
-- **Prune:** inbox and idempotency records are deleted on a schedule, after their window.
-- **Test the store itself:** run its tests concurrently, against the database engine and major version used in production.
-
-One way to do it: the NestJS packages for the [outbox](https://docs.nestjs.com/reliability/outbox), [idempotency](https://docs.nestjs.com/reliability/idempotency), [locks](https://docs.nestjs.com/reliability/locks) and [workflows](https://docs.nestjs.com/reliability/workflows) each take a store on your database, refuse an in-memory store in production unless told otherwise, and ship a contract test suite for a store of your own.
-
-Reference: [rel-durable-background-work](rules/rel-durable-background-work.md), [db-use-migrations](rules/db-use-migrations.md)
-
-**How to check it:**
-- A startup test with production settings and no store asserts the application refuses to start.
-- A CI step fails when a migration is pending.
-- A test writes a record through one application instance and reads it through a second.
-- Lint: no module-level `Map`, `Set` or array used as a queue, lock or dedupe record in application code.
-
----
-
-### 11.10 Retry at One Layer, and Only What Is Safe to Repeat
-
-**Impact: HIGH** — Retries at every layer multiply load on a dependency that is already failing, and repeat side effects
-
-A retry helps when the failure is short and the call is safe to run twice. It hurts when three layers each retry three times: one user action becomes 27 calls to a service that is already struggling. And a timeout does not mean the call failed. It may have gone through.
-
-**Incorrect (retries stacked, on a call that is not safe to repeat):**
-
-```typescript
-const client = new ProviderClient({ maxRetries: 3 });            // layer 1: the SDK
-
-async createShipment(order: Order) {
-  return retry(() => client.shipments.create(order), { attempts: 3 }); // layer 2: no key, so a timeout books twice
-}
-// layer 3: the queue runs this job with attempts: 5
-```
-
-**Correct (one layer owns the retry; the call carries a key):**
-
-```typescript
-const client = new ProviderClient({ maxRetries: 0, timeout: 2_000 }); // the SDK does not retry
-
-// The job queue (or the outbox) owns the retry: backoff with jitter, a cap, then a dead letter.
-async createShipment(order: Order, signal: AbortSignal) {
-  return client.shipments.create(
-    { reference: order.id, items: order.items }, // the provider deduplicates by reference
-    { signal },
-  );
-}
-```
-
-Rules:
-- **One layer:** retry at the entrypoint, in the service, or in the queue. Pick one, and turn off the retries in the SDKs and HTTP clients underneath.
-- **Safe by default:** retry reads freely. Retry a write only when running it twice is harmless: the downstream deduplicates by a key, or the write is a conditional update. Say so in the code.
-- **Messages too:** a message or event handler has no `GET` or `POST` to tell you. Treat it as unsafe until it is idempotent ([rel-idempotent-consumers](rules/rel-idempotent-consumers.md)).
-- **Backoff:** exponential, with jitter and a cap. Retries in lockstep arrive as a new spike.
-- **Do not retry what cannot succeed:** a validation error, a refused address or a missing record goes straight to a dead letter or back to the caller. Client errors are not outages.
-- **Fit the budget:** attempts × timeout, plus backoff, fits inside the caller's timeout ([rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md)).
-- **Honour `Retry-After`** when a server sends it.
-
-One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) retries only safe methods (`GET`, `HEAD`, `OPTIONS`, GraphQL queries) unless the handler says `@Retry({ idempotent: true })`. On message handlers only a `@Retry()` on the handler itself turns retries on.
-
-Reference: [rel-circuit-breaker-bulkhead](rules/rel-circuit-breaker-bulkhead.md), [rel-idempotency-keys](rules/rel-idempotency-keys.md)
-
-**How to check it:**
-- A test with a fake dependency that fails twice counts the calls: exactly the attempts of one layer.
-- A test with a fake that answers after the timeout asserts the write happened once downstream.
-- Lint or review: an SDK client is built with its retries off wherever a queue or a policy retries above it.
-
----
-
-### 11.11 Fail Fast with a Breaker, and Cap Heavy Work
-
-**Impact: HIGH** — Without them one slow dependency or one heavy route takes every request down with it
-
-A timeout limits how long one call waits. When a dependency is down, every call still waits that long. A **circuit breaker** stops calling it for a while and fails at once. A **bulkhead** caps how many runs of a heavy operation happen at the same time, so they cannot starve everything else. A **fallback** gives a useful answer in place of an error.
-
-**Incorrect (every request waits for a dependency that is known to be down):**
-
-```typescript
-@Get(':id/shipping-quotes')
-async quotes(@Param('id') id: string) {
-  return this.carrier.getQuotes(id); // 2 s per request, for as long as the carrier is down
-}
-
-@Get('export')
-async export() {
-  return this.orders.exportCsv();    // twenty at once slow the whole service
-}
-```
-
-**Correct (one breaker per dependency, a cap on the heavy route, a cheap fallback):**
-
-```typescript
-// One breaker object per dependency, shared by every caller of that dependency.
-async quotes(order: Order): Promise<ShippingQuote[]> {
-  try {
-    return await this.carrierBreaker.run((signal) => this.carrier.getQuotes(order, signal)); // has a timeout inside
-  } catch (error) {
-    if (error instanceof BreakerOpenError) return this.flatRateQuotes(order); // local data only
-    throw error;
-  }
-}
-
-async export() {
-  return this.exportSlots.run(() => this.orders.exportCsv()); // 2 at a time, a short queue, then 503
-}
-```
-
-Rules:
-- **One breaker per dependency**, shared by every route, handler and job that calls it. Not one per call site.
-- **A breaker needs a timeout.** It learns only from calls that finish. A call that hangs is never counted.
-- **Tune it to the dependency:** enough calls in the window that two errors at night do not open it, and an open time close to how long the dependency takes to recover. Client errors (4xx) are not failures.
-- **Open means 503**, with `Retry-After`. A full bulkhead is also a 503, not a 429: the server is at capacity for everyone.
-- **Fallbacks are cheap and independent.** A fallback never calls the dependency it stands in for. Use it only where a degraded answer is acceptable.
-- **State is per process.** With several instances each one has its own breaker and its own bulkhead limit. Size the limits per instance.
-- **Alert on transitions:** a breaker opening, and a bulkhead rejecting requests ([obs-traces-metrics-alerts](rules/obs-traces-metrics-alerts.md)).
-
-One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) has these as decorators on controllers, resolvers, message handlers and gateways, for example `@Timeout('1.5s')`, `@Bulkhead({ maxConcurrent: 2, maxQueue: 3, queueTimeout: '10s' })` and `@Fallback('flatRateQuotes')`, with named presets per dependency. The same settings exist as policy objects for code inside services. A small wrapper of your own works too; either way it is one shared policy, not code per call site.
-
-Reference: [rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md), [rel-retry-one-layer](rules/rel-retry-one-layer.md)
-
-**How to check it:**
-- A test fails the fake dependency until the breaker opens, then asserts the dependency is no longer called and the route answers at once.
-- A test holds the heavy operation open and asserts the request over the limit gets a 503.
-- A test asserts the fallback runs without touching the dependency.
-
----
-
-### 11.12 A Multi-Step Process Is Durable State, Not Memory
-
-**Impact: HIGH** — A process held in memory loses its place on every deploy, and repeats or skips its steps
-
-Some processes take hours or days and span several systems: charge, reserve, wait for a delivery, refund if it never comes. Such a process must survive deploys and crashes, run each side effect once, undo its finished steps when it fails, and show where it stands.
-
-Pick the tool by what the process needs:
-- **A job queue** for one unit of background work. A single delayed action ("cancel if not paid within an hour") is a delayed job plus a status column.
-- **An in-memory saga or event handler** (`@nestjs/cqrs` sagas, `@OnEvent`) only for a reaction you can afford to lose. They run in memory: an event published just before the process stops never reaches them, and a saga that waits for a second event forgets the first on a restart.
-- **A durable workflow** for several steps that wait for timers or outside events, must survive restarts, and must compensate.
-
-**Incorrect (the process lives in one call stack and one timer):**
-
-```typescript
-async fulfil(order: Order) {
-  await this.payments.charge(order);          // a crash here: charged, nothing reserved
-  await this.warehouse.reserve(order);
-  setTimeout(() => this.checkDelivered(order.id), THREE_DAYS); // gone on the next deploy
-}
-```
-
-**Correct (each step is recorded; a restart continues from the record):**
-
-```typescript
-// fulfilments: primary key (order_id); columns step, wake_at, updated_at
-// Started in the transaction that saves the order, so no order exists without its process.
-await this.db.transaction(async (tx) => {
-  await this.orders.insert(tx, order);
-  await this.fulfilments.start(tx, order.id);            // step = 'charge'
-});
-
-// A worker claims rows that are due, runs the current step, and records the next one.
-async advance(f: Fulfilment) {
-  switch (f.step) {
-    case 'charge':
-      await this.payments.charge(f.orderId, { idempotencyKey: `${f.orderId}:charge` });
-      return this.fulfilments.moveTo(f.orderId, 'reserve');
-    case 'reserve':
-      await this.warehouse.reserve(f.orderId, { idempotencyKey: `${f.orderId}:reserve` });
-      return this.fulfilments.moveTo(f.orderId, 'await-delivery', { wakeAt: inDays(3) });
-    case 'await-delivery':                               // woken by the timer: it never arrived
-      await this.warehouse.release(f.orderId, { idempotencyKey: `${f.orderId}:release` });
-      await this.payments.refund(f.orderId, { idempotencyKey: `${f.orderId}:refund` });
-      return this.fulfilments.moveTo(f.orderId, 'refunded');
-  }
-}
-```
-
-Rules:
-- **State in the database:** the current step, the wake-up time and the results live in rows. Any process on any host can pick the instance up.
-- **Start in the business transaction:** the process starts in the transaction that writes its business rows. Signals work the same way: a webhook updates the row and wakes the process in one transaction, and answers `2xx` only after that commit.
-- **Steps run at least once:** pass an idempotency key to every side effect, compensations included. Derive it from the instance and the step.
-- **Compensate:** every step that changes another system has an undo, and a failed or cancelled process runs the undos of the steps it finished.
-- **Step names are a contract:** an instance that is still running resumes against the code you deploy. Renaming, removing or inserting a step before one that a running instance has passed is a new version. Keep the old version registered until its instances have finished.
-- **Signals carry an id** when their sender can run twice, such as a webhook that is retried.
-- **Keep the history short:** a process that runs for good continues as a new instance from time to time.
-- **Protect what it stores:** the stored inputs and results hold business data. Encrypt them where that data is sensitive, and pick ids that say nothing sensitive.
-
-One way to do it: [`@nestjs/workflows`](https://docs.nestjs.com/reliability/workflows) runs such a process as one `async` method whose steps are journaled in your database, with no workflow server. Its CQRS entry point lets events start and signal workflows, so [sagas become durable](https://docs.nestjs.com/recipes/cqrs#durable-sagas). The table and worker above need no package.
-
-Reference: [rel-transactional-outbox](rules/rel-transactional-outbox.md), [rel-idempotency-keys](rules/rel-idempotency-keys.md), [rel-durable-background-work](rules/rel-durable-background-work.md)
-
-**How to check it:**
-- A test stops the worker in the middle of a step, starts a new one, and asserts the process finishes with each side effect done once (the fake provider sees one key per step).
-- A test fails a late step and asserts the earlier steps were undone.
-- A test rolls back the business transaction and asserts no process was started.
-- Review: a change to a step name or to the order of steps ships as a new version.
-
----
-
-## 12. Observability
-
-**Section Impact: HIGH**
-
-### 12.1 Traces, Metrics, Request IDs and Alerts from Day One
-
-**Impact: HIGH** — Failures nobody sees are failures nobody fixes
-
-Logs alone are not monitoring. Every service ships with:
-- structured logs that carry a request id;
-- distributed traces across HTTP, jobs and outbound calls;
-- metrics for rates, errors, durations and queue depth;
-- alerts on the events that mean money or data is at risk.
-
-Use OpenTelemetry (OTLP) so the backend can be swapped freely. Locally: a collector with Grafana, Tempo, Loki and Prometheus. In production: a hosted or self-run backend.
-
-**Incorrect:**
-
-```typescript
-this.logger.warn('job dead-lettered', jobId);   // a log line nobody watches
-// no request id, no trace, no metric, no alert; AI spend unknown
-```
-
-**Correct:**
-
-```typescript
-// main.ts: OTel SDK started before Nest (auto-instrument http, pg, queue, fetch); off unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
-// A global interceptor sets the request id (incoming header, else a new one), puts it on the response and in the log context,
-// and adds it to every job enqueued, so a job's logs and spans link back to the request.
-this.logger.error({ event: 'job_dead_lettered', queue, jobId, requestId, attempts });
-this.metrics.counter('jobs_dead_lettered_total').add(1, { queue });
-this.metrics.histogram('model_call_cost_usd').record(cost, { model, purpose });
-```
-
-Rules:
-- **Logs:** structured JSON (the built-in JSON logger in NestJS 11+, or pino) with `requestId`, `traceId`, a stable `event` name and the entity ids. Never secrets or personal data.
-- **Traces:** traces cover incoming requests, jobs, database queries and every outbound call. A trace continues from a request into the jobs it enqueued.
-- **Metrics:**
-  - request rate, errors and latency per route;
-  - job counts per queue and state, with the age of the oldest waiting job;
-  - outbound call latency and errors per dependency;
-  - for AI: model calls with tokens, cost and duration per purpose.
-- **Alerts** (as code, in the repo) fire on:
-  - dead-lettered jobs;
-  - a 5xx rate above its threshold;
-  - a queue backing up;
-  - a dependency's breaker opening;
-  - billing or sync drift events;
-  - AI spend above its daily budget.
-  Every alert names the runbook step that resolves it.
-- **Health:** health endpoints check the database and the queue ([micro-use-health-checks](rules/micro-use-health-checks.md)).
-- **The local stack runs:** a failed job is visible on the dashboard, and opens its trace from its id.
-
-Reference: [devops-use-logging](rules/devops-use-logging.md), [rel-timeouts-everywhere](rules/rel-timeouts-everywhere.md)
-
----
-
 ## References
 
 - https://docs.nestjs.com
@@ -6652,4 +6684,4 @@ Reference: [devops-use-logging](rules/devops-use-logging.md), [rel-timeouts-ever
 
 ---
 
-*Generated by build-agents.ts on 2026-01-16*
+*Generated by scripts/build-agents.ts from SKILL.md and rules/ (version 1.2.0, December 2026)*

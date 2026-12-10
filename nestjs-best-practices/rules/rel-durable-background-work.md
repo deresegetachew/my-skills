@@ -20,7 +20,7 @@ setTimeout(() => this.purgeCache(paths), 30_000); // retry held in memory
 setInterval(() => this.sendWeeklyStats(), WEEK);  // runs once per replica
 ```
 
-**Correct:**
+**Correct (a durable queue; the calls below are pg-boss on Postgres, one option among several):**
 
 ```typescript
 await this.queue.send('report.build', { reportId }, { singletonKey: `report:${reportId}` });
@@ -34,6 +34,8 @@ Rules:
 - **Dedupe:** use the queue's singleton keys, a unique constraint, or a lease row. Never an in-memory Set or Map ([rel-shared-store-not-memory](rel-shared-store-not-memory.md)).
 - **Processes with several steps** are durable state too ([rel-durable-process](rel-durable-process.md)).
 - **Shutdown:** graceful shutdown stops taking new jobs and finishes or releases the current ones ([devops-graceful-shutdown](devops-graceful-shutdown.md)).
+
+One way to do it: a queue that keeps its jobs in a shared store, for example pg-boss on Postgres (shown above) or BullMQ on Redis through [`@nestjs/bullmq`](https://docs.nestjs.com/application/queues). For schedules, the queue's own scheduler or a lease ([`@nestjs/locks`](https://docs.nestjs.com/reliability/locks) is the official package for it).
 
 **How to check it:**
 - A test restarts the worker in the middle of a job, and asserts the job is picked up again.

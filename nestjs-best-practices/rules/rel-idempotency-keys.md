@@ -59,7 +59,7 @@ Rules:
 - **Downstream:** pass the provider a key derived from the caller and the idempotency key. That covers a failure after the charge and before the record is written.
 - **Keep the state check:** a key deduplicates the retries of one attempt. Two taps make two keys. Keep the check in the service, ideally as a conditional update (`UPDATE ... WHERE status = 'pending'`).
 - **Sensitive responses:** encrypt stored responses that hold personal or payment data. Keep them small.
-- **Browsers:** allow the `Idempotency-Key` header in CORS.
+- **Browsers:** for cross-origin clients, add `Idempotency-Key` to the CORS allowed headers, and expose `Retry-After` (from the docs page's production checklist: "Let browsers send the header").
 
 One way to do it: [`@nestjs/idempotency`](https://docs.nestjs.com/reliability/idempotency) does this with `@Idempotent({ required: true })` on the handler and a `scope` function on the module, for HTTP routes, GraphQL mutations and message handlers.
 

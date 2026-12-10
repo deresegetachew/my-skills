@@ -7,38 +7,40 @@ tags: reliability, transactions, consistency, outbox
 
 ## Never Call the Network Inside a Database Transaction
 
-A transaction can roll back, but an upload, an email, a payment or a CDN change can't. If you call them inside a transaction and the commit then fails, the outside world points at a state the database never kept. Meanwhile the transaction holds row locks, and a pool connection, for as long as the slowest network call takes.
+A transaction can roll back, but an upload, an email or a payment can't. If you call them inside a transaction and the commit then fails, the outside world holds a state the database never kept. Meanwhile the transaction holds row locks, and a pool connection, for as long as the slowest network call takes.
 
-**Incorrect (upload and switch pointers, then commit):**
+**Incorrect (charge and upload, then commit):**
 
 ```typescript
 await this.db.transaction(async (tx) => {
-  const version = await this.versions.create(tx, documentId);
-  const bundle = await this.compiler.build(version);       // CPU-heavy work while holding locks
-  await this.storage.put(bundle);                          // network
-  await this.edge.setPointer(documentId, version.id);         // network: now live
-  await this.documents.markPublished(tx, documentId, version.id);
-}); // if this commit fails, the live pointer names a rolled-back version
+  const order = await this.orders.create(tx, dto);
+  const invoice = await this.invoices.render(order);        // CPU-heavy work while holding locks
+  await this.fileStore.put(invoice);                        // network
+  await this.payments.charge(order.id, order.total);        // network: the customer is charged
+  await this.orders.markPaid(tx, order.id);
+}); // if this commit fails, the customer paid for an order that does not exist
 ```
 
 **Correct (commit the decision and an outbox event; effects follow in idempotent jobs, last step last):**
 
 ```typescript
 await this.db.transaction(async (tx) => {
-  const version = await this.versions.create(tx, documentId, { state: 'publishing' });
-  await this.outbox.add(tx, new DocumentPublishRequested(documentId, version.id));
+  const order = await this.orders.create(tx, dto, { state: 'awaiting-payment' });
+  await this.outbox.add(tx, new OrderPaymentRequested(order.id));
 });
 // Worker, retried with backoff:
-//   build and upload the bundle, using a key per version so a re-run overwrites the same object;
-//   switch the pointer, only after the upload succeeded;
-//   mark the version live in its own short transaction, or mark it failed and alert after the last retry.
+//   charge with an idempotency key derived from the order id, so a re-run does not charge twice;
+//   render and upload the invoice under a key per order, so a re-run overwrites the same object;
+//   mark the order paid in its own short transaction, or mark it failed and alert after the last retry.
 ```
 
 Rules:
-- **Inside a transaction:** only database work. No HTTP, SDK, storage, mail, queue publish or `await` on another system, unless that system is the same database (for example a queue table such as pg-boss's, written through the same transaction).
-- **After commit:** effects go through the outbox ([rel-transactional-outbox](rel-transactional-outbox.md)). Order the steps so a partial failure leaves the old state working: upload, then switch the pointer, then mark live.
+- **Inside a transaction:** only database work. No HTTP, SDK, storage, mail, queue publish or `await` on another system, unless that system is the same database (for example a queue table written through the same transaction).
+- **After commit:** effects go through the outbox ([rel-transactional-outbox](rel-transactional-outbox.md)). Order the steps so a partial failure leaves a state that still works: prepare first, and make the change visible last.
 - **Keep it short:** a transaction lasts milliseconds. Move CPU-heavy work (builds, image processing) out of it, and usually into a worker.
-- **Visible states:** the user sees the intermediate state ("publishing…") until the effect is done.
+- **Visible states:** the user sees the intermediate state ("awaiting payment") until the effect is done.
+
+One way to do it: an outbox table and a relay ([rel-transactional-outbox](rel-transactional-outbox.md)), or the official [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox) package, whose `add()` takes your transaction. A queue whose table lives in the same database and joins your transaction (for example pg-boss on Postgres) works too.
 
 Reference: [rel-transactional-outbox](rel-transactional-outbox.md), [db-use-transactions](db-use-transactions.md)
 

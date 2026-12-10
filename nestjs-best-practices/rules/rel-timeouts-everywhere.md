@@ -46,7 +46,7 @@ Rules:
 - **Retries and breakers:**
   - Retries are only for safe or idempotent calls, at one layer ([rel-retry-one-layer](rel-retry-one-layer.md)).
   - Calls a user waits on get a circuit breaker, so a down dependency fails in milliseconds, not seconds ([rel-circuit-breaker-bulkhead](rel-circuit-breaker-bulkhead.md)).
-- **Errors:** a timeout produces a typed error the caller can act on (`{code, message, fix}` for people), and a log line with the dependency's name and the time it took.
+- **Errors:** a timeout produces a typed error the caller can act on, and a plain error the client can act on, and a log line with the dependency's name and the time it took.
 
 One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) puts a timeout on a handler with `@Timeout('1.5s')` and hands the handler the attempt's `AbortSignal`. `AbortSignal.timeout()` and the client's own timeout options, as above, need no package.
 
