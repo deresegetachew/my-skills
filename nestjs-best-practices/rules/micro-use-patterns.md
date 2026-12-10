@@ -7,7 +7,9 @@ tags: microservices, message-pattern, event-pattern, communication
 
 ## Use Message and Event Patterns Correctly
 
-NestJS microservices support two communication patterns: request-response (MessagePattern) and event-based (EventPattern). Use MessagePattern when you need a response, and EventPattern for fire-and-forget notifications. Understanding the difference prevents communication bugs.
+NestJS microservices support two communication patterns: request-response (MessagePattern) and event-based (EventPattern). Use MessagePattern when you need a response, and EventPattern for notifications. Understanding the difference prevents communication bugs.
+
+`client.emit()` publishes from memory. A crash or a broker outage between the save and the emit loses the event. So a bare `emit()` after a save is only for effects you can afford to lose (a cache hint, a live counter). An event that must arrive goes through the outbox ([rel-transactional-outbox](rel-transactional-outbox.md)), and every consumer expects to see it twice ([rel-idempotent-consumers](rel-idempotent-consumers.md)).
 
 **Incorrect (using wrong pattern for use case):**
 
@@ -66,11 +68,14 @@ export class InventoryController {
 export class OrdersService {
   async createOrder(dto: CreateOrderDto): Promise<Order> {
     // Check inventory - we NEED this response to proceed
+    // Every send() has a timeout: without one it waits forever for a service that is down
     const inventory = await firstValueFrom(
-      this.inventoryClient.send<InventoryResult>(
-        { cmd: 'check_inventory' },
-        { productId: dto.productId, quantity: dto.quantity },
-      ),
+      this.inventoryClient
+        .send<InventoryResult>(
+          { cmd: 'check_inventory' },
+          { productId: dto.productId, quantity: dto.quantity },
+        )
+        .pipe(timeout(5000)),
     );
 
     if (!inventory.available) {
@@ -81,64 +86,51 @@ export class OrdersService {
   }
 }
 
-// EventPattern: Fire-and-Forget (for notifications, side effects)
+// EventPattern: no reply (for notifications, side effects)
 @Controller()
 export class NotificationsController {
   @EventPattern('user.created')
   async handleUserCreated(data: UserCreatedEvent): Promise<void> {
     // No return value needed - just process the event
-    await this.emailService.sendWelcome(data.email);
-    await this.analyticsService.track('user_signup', data);
-    // If this fails, it doesn't affect the sender
+    // The same event can arrive twice: skip an eventId this consumer already handled
+    await this.welcomeEmails.sendOnce(data.eventId, data.email);
   }
 }
 
-// Client emits event without waiting
+// An effect you can afford to lose: emit from memory, after the save
 @Injectable()
 export class UsersService {
-  async createUser(dto: CreateUserDto): Promise<User> {
-    const user = await this.repo.save(dto);
+  async updateProfile(id: string, dto: UpdateProfileDto): Promise<User> {
+    const user = await this.repo.save({ id, ...dto });
 
-    // Fire and forget - doesn't block, doesn't wait
-    this.eventClient.emit('user.created', {
-      userId: user.id,
-      email: user.email,
-      timestamp: new Date(),
-    });
+    // Doesn't block, doesn't wait. If the process stops here, the hint is lost. That is acceptable.
+    this.eventClient.emit('user.profile.updated', { userId: user.id });
 
-    return user; // User creation succeeds regardless of event handling
+    return user;
   }
 }
 
-// Hybrid pattern for critical events
+// An event that must arrive: record it in the transaction, publish it after commit
 @Injectable()
 export class OrdersService {
   async createOrder(dto: CreateOrderDto): Promise<Order> {
-    const order = await this.repo.save(dto);
+    return this.db.transaction(async (tx) => {
+      const order = await this.orders.insert(tx, { ...dto, status: 'pending' });
 
-    // Critical: inventory reservation (use MessagePattern)
-    const reserved = await firstValueFrom(
-      this.inventoryClient.send({ cmd: 'reserve_inventory' }, {
-        orderId: order.id,
-        items: dto.items,
-      }),
-    );
+      // The outbox row commits with the order. A relay publishes it with client.emit(), with retries.
+      // The inventory service reserves the stock and answers with its own event;
+      // a handler here then marks the order confirmed or cancelled.
+      await this.outbox.add(tx, {
+        topic: 'order.created',
+        payload: { orderId: order.id, userId: dto.userId, items: dto.items },
+      });
 
-    if (!reserved.success) {
-      await this.repo.delete(order.id);
-      throw new BadRequestException('Could not reserve inventory');
-    }
-
-    // Non-critical: notifications (use EventPattern)
-    this.eventClient.emit('order.created', {
-      orderId: order.id,
-      userId: dto.userId,
-      total: dto.total,
+      return order;
     });
-
-    return order;
   }
 }
+// Never: save, call another service, and delete the row when the call fails.
+// A crash between the steps leaves an order with no reservation, or a reservation with no order.
 
 // Error handling patterns
 // MessagePattern errors propagate to caller
@@ -151,17 +143,19 @@ async getUser(userId: string): Promise<User> {
   return user;
 }
 
-// EventPattern errors should be handled locally
+// EventPattern errors have no caller to go to
 @EventPattern('order.created')
 async handleOrderCreated(data: OrderCreatedEvent): Promise<void> {
   try {
     await this.processOrder(data);
   } catch (error) {
-    // Log and potentially retry - don't throw
     this.logger.error('Failed to process order event', error);
-    await this.deadLetterQueue.add(data);
+    // An error that can succeed later: rethrow, and do not acknowledge, so the transport redelivers.
+    // An error that never can: record it as a dead letter, with an alert, and acknowledge.
+    if (!isPermanent(error)) throw error;
+    await this.deadLetters.add(data, error);
   }
 }
 ```
 
-Reference: [NestJS Microservices](https://docs.nestjs.com/microservices/basics)
+Reference: [NestJS Microservices](https://docs.nestjs.com/microservices/basics), [rel-transactional-outbox](rel-transactional-outbox.md), [rel-idempotent-consumers](rel-idempotent-consumers.md), [rel-timeouts-everywhere](rel-timeouts-everywhere.md)

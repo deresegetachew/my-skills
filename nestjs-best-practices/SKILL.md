@@ -5,7 +5,7 @@ description: NestJS best practices and architecture patterns for building produc
 
 # NestJS Best Practices
 
-Comprehensive best practices guide for NestJS applications. Contains 46 rules across 12 categories, prioritized by impact to guide automated refactoring and code generation.
+Comprehensive best practices guide for NestJS applications. Contains 53 rules across 12 categories, prioritized by impact to guide automated refactoring and code generation.
 
 ## When to Apply
 
@@ -51,10 +51,17 @@ Reference these guidelines when:
 A reviewer blocks a change that breaks one of these, even if every test passes.
 
 - `rel-no-long-work-in-requests` - Requests accept, enqueue and answer; model calls, file processing and other slow work run in workers
-- `rel-timeouts-everywhere` - Every outbound call, DB query and server socket has an explicit timeout; retries back off; breakers on hot paths
+- `rel-timeouts-everywhere` - Every outbound call, DB query and server socket has an explicit timeout and takes an abort signal; the budget fits the caller's
 - `rel-no-network-in-transactions` - Only DB work inside a transaction; effects after commit, last step last
-- `rel-transactional-outbox` - Cross-system effects enqueued in the same transaction; idempotent handlers; dead letters alert
+- `rel-transactional-outbox` - Cross-system effects recorded in the same transaction; a relay publishes with retries; dead letters alert
+- `rel-idempotent-consumers` - Delivery is at least once; each consumer records the message ids it handled
+- `rel-idempotency-keys` - Endpoints that move money or create things take an idempotency key, scoped to the caller
 - `rel-durable-background-work` - No fire-and-forget promises, setTimeout/setInterval schedulers or in-memory dedupe
+- `rel-one-instance-jobs` - A scheduled job runs on one instance per tick, does not overlap itself, and fences its writes
+- `rel-shared-store-not-memory` - Outbox, keys, locks and process state live in a shared database, migrated before deploy
+- `rel-retry-one-layer` (HIGH) - Retry at one layer, with backoff, and only what is safe to repeat
+- `rel-circuit-breaker-bulkhead` (HIGH) - One breaker per dependency, a cap on heavy work, cheap fallbacks
+- `rel-durable-process` (HIGH) - A multi-step process is durable state with compensation, not an in-memory saga
 
 ### Observability (HIGH)
 
@@ -130,6 +137,10 @@ Each rule file contains:
 - Incorrect code example with explanation
 - Correct code example with explanation
 - Additional context and references
+- For the reliability rules, "How to check it": the test or lint that proves the rule holds
+
+The reliability rules state the principle first, with an example that needs no extra package. Where NestJS has an
+official package for it, the rule names it as one way to do it.
 
 ## Use together with
 

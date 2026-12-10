@@ -24,7 +24,7 @@ Proxies and CDNs cut requests at 30–60 s. The work keeps running and costs mon
 @Post(':id/instructions')
 async give(@Param('id') id: string, @Body() dto: InstructionDto) {
   // Can run for minutes; the CDN returns 504 at 30 s while the model keeps billing.
-  const result = await this.ownerAgent.run(id, dto.text);
+  const result = await this.agent.run(id, dto.text);
   return result;
 }
 ```
@@ -50,3 +50,8 @@ Rules:
 - **Failure:** a failed or timed-out job leaves a visible state ("failed, retry") and never hangs silently.
 
 Reference: [rel-timeouts-everywhere](rel-timeouts-everywhere.md), [rel-transactional-outbox](rel-transactional-outbox.md), [micro-use-queues](micro-use-queues.md)
+
+**How to check it:**
+- An e2e test with a fake dependency that never answers asserts the endpoint still answers `202` within its budget.
+- A test follows the returned id to a final state, and to a visible failed state when the job fails.
+- Review: no handler awaits a port whose duration another system controls.

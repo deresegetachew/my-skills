@@ -229,4 +229,4 @@ export class UsersService {
 }
 ```
 
-Reference: [NestJS Logger](https://docs.nestjs.com/techniques/logger)
+Reference: [NestJS Logger](https://docs.nestjs.com/application/logger)

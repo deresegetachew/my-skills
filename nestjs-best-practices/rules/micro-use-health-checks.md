@@ -35,152 +35,100 @@ export class HealthController {
 }
 ```
 
-**Correct (use @nestjs/terminus for comprehensive health checks):**
+**Incorrect (liveness checks a dependency, and a check has no timeout):**
 
 ```typescript
-// Use @nestjs/terminus for comprehensive health checks
+@Get('live')
+@HealthCheck()
+liveness() {
+  // The database is down, so the orchestrator restarts every container.
+  // A restart does not repair a database.
+  return this.health.check([() => this.db.pingCheck('database')]);
+}
+```
+
+**Correct (liveness says the process is alive; readiness checks what the application can't work without):**
+
+```typescript
 import {
-  HealthCheckService,
-  HttpHealthIndicator,
-  TypeOrmHealthIndicator,
   HealthCheck,
-  DiskHealthIndicator,
+  HealthCheckService,
+  HealthIndicatorService,
   MemoryHealthIndicator,
+  TypeOrmHealthIndicator,
 } from '@nestjs/terminus';
 
 @Controller('health')
 export class HealthController {
   constructor(
     private health: HealthCheckService,
-    private http: HttpHealthIndicator,
     private db: TypeOrmHealthIndicator,
-    private disk: DiskHealthIndicator,
     private memory: MemoryHealthIndicator,
+    private queueHealth: QueueHealthIndicator,
   ) {}
 
-  // Liveness probe - is the service alive?
+  // Liveness probe - is the process broken? No dependencies here.
+  // An answer shows the process is alive. Indicators that look only at the process itself are fine.
   @Get('live')
   @HealthCheck()
   liveness() {
     return this.health.check([
-      // Basic checks only
-      () => this.memory.checkHeap('memory_heap', 200 * 1024 * 1024), // 200MB
+      () => this.memory.checkHeap('memory_heap', '150mb'),
     ]);
   }
 
-  // Readiness probe - can the service handle traffic?
+  // Readiness probe - can it serve requests right now?
+  // Every check has a timeout. An expensive check is cached between probes.
   @Get('ready')
   @HealthCheck()
   readiness() {
     return this.health.check([
-      () => this.db.pingCheck('database'),
-      () =>
-        this.http.pingCheck('redis', 'http://redis:6379', { timeout: 1000 }),
-      () =>
-        this.disk.checkStorage('disk', { path: '/', thresholdPercent: 0.9 }),
-    ]);
-  }
-
-  // Deep health check for debugging
-  @Get('deep')
-  @HealthCheck()
-  deepCheck() {
-    return this.health.check([
-      () => this.db.pingCheck('database'),
-      () => this.memory.checkHeap('memory_heap', 200 * 1024 * 1024),
-      () => this.memory.checkRSS('memory_rss', 300 * 1024 * 1024),
-      () =>
-        this.disk.checkStorage('disk', { path: '/', thresholdPercent: 0.9 }),
-      () =>
-        this.http.pingCheck('external-api', 'https://api.example.com/health'),
+      // Slow is 'degraded', not 'down'; no answer within 1 s is 'down'
+      () => this.db.pingCheck('database').degradedAfter('200ms').withTimeout('1s'),
+      () => this.queueHealth.isHealthy('queue').cacheFor('5s'),
     ]);
   }
 }
 
-// Custom indicator for business-specific health
+// Custom indicator: HealthIndicatorService runs the operation and marks it up or down
 @Injectable()
-export class QueueHealthIndicator extends HealthIndicator {
-  constructor(private queueService: QueueService) {
-    super();
-  }
+export class QueueHealthIndicator {
+  constructor(
+    private readonly healthIndicatorService: HealthIndicatorService,
+    @InjectQueue('emails') private readonly queue: Queue,
+  ) {}
 
-  async isHealthy(key: string): Promise<HealthIndicatorResult> {
-    const queueStats = await this.queueService.getStats();
-
-    const isHealthy = queueStats.failedCount < 100;
-    const result = this.getStatus(key, isHealthy, {
-      waiting: queueStats.waitingCount,
-      active: queueStats.activeCount,
-      failed: queueStats.failedCount,
-    });
-
-    if (!isHealthy) {
-      throw new HealthCheckError('Queue unhealthy', result);
-    }
-
-    return result;
+  isHealthy(key: string) {
+    return this.healthIndicatorService
+      .check(key)
+      .attempt(() => this.queue.getWaitingCount())
+      .withSuccessData((waiting) => ({ waiting }))
+      .withTimeout('1s');
   }
 }
 
-// Redis health indicator
-@Injectable()
-export class RedisHealthIndicator extends HealthIndicator {
-  constructor(@InjectRedis() private redis: Redis) {
-    super();
-  }
-
-  async isHealthy(key: string): Promise<HealthIndicatorResult> {
-    try {
-      const pong = await this.redis.ping();
-      return this.getStatus(key, pong === 'PONG');
-    } catch (error) {
-      throw new HealthCheckError('Redis check failed', this.getStatus(key, false));
-    }
-  }
-}
-
-// Use custom indicators
-@Get('ready')
-@HealthCheck()
-readiness() {
-  return this.health.check([
-    () => this.db.pingCheck('database'),
-    () => this.redis.isHealthy('redis'),
-    () => this.queue.isHealthy('job-queue'),
-  ]);
-}
-
-// Graceful shutdown handling
-@Injectable()
-export class GracefulShutdownService implements OnApplicationShutdown {
-  private isShuttingDown = false;
-
-  isShutdown(): boolean {
-    return this.isShuttingDown;
-  }
-
-  async onApplicationShutdown(signal: string): Promise<void> {
-    this.isShuttingDown = true;
-    console.log(`Shutting down on ${signal}`);
-
-    // Wait for in-flight requests
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-  }
-}
-
-// Health check respects shutdown state
-@Get('ready')
-@HealthCheck()
-readiness() {
-  if (this.shutdownService.isShutdown()) {
-    throw new ServiceUnavailableException('Shutting down');
-  }
-
-  return this.health.check([
-    () => this.db.pingCheck('database'),
-  ]);
-}
+// Shutdown: Terminus reports 'shutting_down' with a 503 as soon as SIGTERM arrives,
+// and delays the shutdown so the orchestrator stops routing traffic first.
+// Set the delay slightly longer than the readiness probe interval.
+// It needs shutdown hooks: app.enableShutdownHooks() in main.ts.
+@Module({
+  imports: [
+    TerminusModule.forRoot({
+      gracefulShutdownTimeoutMs: 6000,
+    }),
+  ],
+  controllers: [HealthController],
+  providers: [QueueHealthIndicator],
+})
+export class HealthModule {}
 ```
+
+Rules:
+- **Liveness has no dependency checks.** If it fails, the container is restarted, and a restart does not repair a database or another service.
+- **Readiness checks only what the application can't work without.** A dependency with a fallback or a circuit breaker is not a reason to take the instance out of rotation.
+- **Every check has a timeout** (`.withTimeout()`), shorter than the probe's own timeout. Pass the check's `signal` to the operation, so it is cancelled too. The `timeout` option of the built-in indicators and `HttpHealthIndicator` are deprecated: chain `.withTimeout()`, and use `FetchHealthIndicator` for HTTP.
+- **Cache expensive checks** (`.cacheFor()`): probes arrive every few seconds.
+- **Keep probes out of the request metrics**, and remember that a passing check does not show that anything is being served. Alert on silence and on error rates as well ([obs-traces-metrics-alerts](obs-traces-metrics-alerts.md)).
 
 ### Kubernetes Configuration
 
@@ -223,4 +171,9 @@ spec:
             failureThreshold: 30
 ```
 
-Reference: [NestJS Terminus](https://docs.nestjs.com/recipes/terminus)
+Reference: [NestJS Health checks](https://docs.nestjs.com/reliability/terminus), [devops-graceful-shutdown](devops-graceful-shutdown.md)
+
+**How to check it:**
+- An e2e test stops the fake database: `/health/live` answers 200 and `/health/ready` answers 503.
+- A test with a dependency that never answers asserts `/health/ready` answers within the check's timeout.
+- A test sends SIGTERM and asserts `/health/ready` answers 503 while in-flight requests finish.

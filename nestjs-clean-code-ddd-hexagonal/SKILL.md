@@ -132,6 +132,8 @@ Rules:
 - Emitted by aggregates
 - Contain only necessary data
 - Do not trigger infrastructure directly
+- Are collected by the aggregate and leave through the application layer: the use case hands them to an outbox port
+  inside its unit of work (`app-reliable-side-effects`). The domain never publishes.
 
 ---
 
@@ -191,7 +193,8 @@ Rules:
 - One class per use case
 - Coordinates domain objects
 - Handles transactions
-- Emits domain events
+- Emits domain events: it takes them from the aggregate and records them through an outbox port, inside the same
+  unit of work that saves the aggregate. It never publishes them from memory after the save (`app-reliable-side-effects`).
 
 Must NOT:
 - Contain business rules
@@ -241,6 +244,38 @@ See nestjs-best-practices `rel-no-long-work-in-requests`.
   internals.
 
 See nestjs-best-practices `rel-no-network-in-transactions`, `rel-transactional-outbox`, `rel-durable-background-work`.
+
+---
+
+### `app-reliable-side-effects` (CRITICAL)
+Where the reliability mechanisms sit in the layers. This is an architecture mapping of the nestjs-best-practices
+`rel-` rules onto ports and adapters; the rules themselves say why each mechanism is needed.
+
+- **Outbox port.** The application layer defines an outbox port: "record this event in the current unit of work".
+  A use case saves the aggregate and records its events through that port in one transaction. The adapter writes the
+  row; a relay in infrastructure publishes it after commit. An in-memory bus or emitter (`EventBus.publish`,
+  `EventEmitter2.emit`, `ClientProxy.emit`) called from a use case is only for a reaction that may be lost.
+- **Handlers are use cases too.** The consumer of an event is a handler in the application layer. It is idempotent:
+  it records the message id through an inbox port in the same unit of work as its effect
+  (`rel-idempotent-consumers`).
+- **Idempotency keys belong to the interface layer.** The key, its scope and the replay are handled by an interceptor
+  around the controller, backed by an idempotency-store port. The use case still guards its own state with a
+  conditional update (`rel-idempotency-keys`).
+- **Locks and leases are ports.** A scheduled job asks a lock port for a lease and a fencing token. The repository
+  takes the token as a parameter and writes it in the same statement as the data (`rel-one-instance-jobs`).
+- **A process with several steps** is an aggregate or a workflow with durable state, started in the unit of work that
+  writes its business rows. A saga held in memory is only for reactions that may be lost (`rel-durable-process`).
+- **Mail, storage, billing and other effects** are ports called by handlers after commit. Each call carries an
+  idempotency key and an abort signal. Adapters own timeouts, the single retry layer and the breaker
+  (`rel-timeouts-everywhere`, `rel-retry-one-layer`, `rel-circuit-breaker-bulkhead`).
+- **Stores are adapters on the shared database**, created by migrations, never in memory
+  (`rel-shared-store-not-memory`). Each has a contract test (`test-contracts-for-ports`), run concurrently.
+
+How to check it:
+- A use-case test fails the unit of work after the event was recorded, and asserts the outbox adapter kept nothing.
+- A handler test delivers the same message twice and asserts one effect.
+- A structure check, in review or as a lint: files under `application/` import no event bus, emitter or message
+  client, only ports. `scripts/check_structure.py` does not check this yet.
 
 ---
 
@@ -420,6 +455,8 @@ Every port must have:
 - No network call inside a database transaction; cross-system effects go through an outbox and a durable queue
 - No outbound call without an explicit timeout; no unbounded DB pool or query
 - No fire-and-forget promises, in-memory retries, `setInterval` schedulers or in-memory dedupe for background work
+- No event that must arrive published from memory; no consumer that cannot take the same message twice
+- No scheduled job that runs once per instance; no outbox, key, lock or process state kept in memory
 
 ---
 
@@ -440,6 +477,10 @@ Before marking work complete:
       handlers, with retries, a dead letter and an alert.
 - [ ] Every new outbound call, through its adapter, has a timeout, and a test that proves it.
 - [ ] Background work and schedules are durable and run once across replicas: no in-process timers or Sets.
+- [ ] Events that must arrive are recorded through the outbox port in the unit of work, and every handler is
+      idempotent, with a test that delivers the message twice.
+- [ ] Endpoints that move money or create something a user would notice twice require an idempotency key.
+- [ ] Retries happen at one layer only, and only for calls that are safe to repeat.
 - [ ] New flows emit a request id, traces and metrics, and failures that cost money or data raise an alert.
 
 ---

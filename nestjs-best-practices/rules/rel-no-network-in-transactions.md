@@ -13,11 +13,11 @@ A transaction can roll back, but an upload, an email, a payment or a CDN change 
 
 ```typescript
 await this.db.transaction(async (tx) => {
-  const version = await this.versions.create(tx, guideId);
+  const version = await this.versions.create(tx, documentId);
   const bundle = await this.compiler.build(version);       // CPU-heavy work while holding locks
   await this.storage.put(bundle);                          // network
-  await this.edge.setPointer(guideId, version.id);         // network: now live
-  await this.guides.markPublished(tx, guideId, version.id);
+  await this.edge.setPointer(documentId, version.id);         // network: now live
+  await this.documents.markPublished(tx, documentId, version.id);
 }); // if this commit fails, the live pointer names a rolled-back version
 ```
 
@@ -25,8 +25,8 @@ await this.db.transaction(async (tx) => {
 
 ```typescript
 await this.db.transaction(async (tx) => {
-  const version = await this.versions.create(tx, guideId, { state: 'publishing' });
-  await this.outbox.add(tx, new GuidePublishRequested(guideId, version.id));
+  const version = await this.versions.create(tx, documentId, { state: 'publishing' });
+  await this.outbox.add(tx, new DocumentPublishRequested(documentId, version.id));
 });
 // Worker, retried with backoff:
 //   build and upload the bundle, using a key per version so a re-run overwrites the same object;
@@ -39,3 +39,10 @@ Rules:
 - **After commit:** effects go through the outbox ([rel-transactional-outbox](rel-transactional-outbox.md)). Order the steps so a partial failure leaves the old state working: upload, then switch the pointer, then mark live.
 - **Keep it short:** a transaction lasts milliseconds. Move CPU-heavy work (builds, image processing) out of it, and usually into a worker.
 - **Visible states:** the user sees the intermediate state ("publishing…") until the effect is done.
+
+Reference: [rel-transactional-outbox](rel-transactional-outbox.md), [db-use-transactions](db-use-transactions.md)
+
+**How to check it:**
+- A test makes the commit fail, and asserts no external fake was called.
+- A test makes the external fake fail, and asserts the old state still works and the job is retried.
+- Lint: inside a transaction callback, no call on an injected client other than the database (HTTP, SDK, storage, mail, queue on another connection).

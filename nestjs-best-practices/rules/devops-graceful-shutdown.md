@@ -124,53 +124,31 @@ export class EventsGateway implements OnApplicationShutdown {
   }
 }
 
-// Health check integration
+// Health check integration: let Terminus do it.
+// On SIGTERM the health check reports 'shutting_down' with a 503, and the shutdown is delayed,
+// so the orchestrator stops sending traffic before the server closes.
+// Set the delay slightly longer than the readiness probe interval.
+@Module({
+  imports: [
+    TerminusModule.forRoot({
+      gracefulShutdownTimeoutMs: 6000,
+    }),
+  ],
+})
+export class HealthModule {}
+
+// Background work drains too
 @Injectable()
-export class ShutdownService {
-  private isShuttingDown = false;
-
-  startShutdown(): void {
-    this.isShuttingDown = true;
-  }
-
-  isShutdown(): boolean {
-    return this.isShuttingDown;
+export class RelayService implements OnModuleDestroy {
+  async onModuleDestroy(): Promise<void> {
+    // Stop claiming new messages and jobs.
+    // Wait for the ones in flight, each for at most its own timeout.
+    // Release the leases on what was claimed but not started, and hand job leases back,
+    // so another instance takes them at once instead of waiting for them to expire.
+    await this.relay.drain();
   }
 }
-
-@Controller('health')
-export class HealthController {
-  constructor(private shutdownService: ShutdownService) {}
-
-  @Get('ready')
-  @HealthCheck()
-  readiness(): Promise<HealthCheckResult> {
-    // Return 503 during shutdown - k8s stops sending traffic
-    if (this.shutdownService.isShutdown()) {
-      throw new ServiceUnavailableException('Shutting down');
-    }
-
-    return this.health.check([
-      () => this.db.pingCheck('database'),
-    ]);
-  }
-}
-
-// Integrate with shutdown
-@Injectable()
-export class AppShutdownService implements OnApplicationShutdown {
-  constructor(private shutdownService: ShutdownService) {}
-
-  async onApplicationShutdown(): Promise<void> {
-    // Mark as unhealthy first
-    this.shutdownService.startShutdown();
-
-    // Wait for k8s to update endpoints
-    await this.sleep(5000);
-
-    // Then proceed with cleanup
-  }
-}
+// Order matters: drain in onModuleDestroy(), close pools and clients in onApplicationShutdown().
 
 // Request tracking for in-flight requests
 @Injectable()
@@ -219,4 +197,14 @@ export class RequestTracker implements NestMiddleware, OnApplicationShutdown {
 }
 ```
 
-Reference: [NestJS Lifecycle Events](https://docs.nestjs.com/fundamentals/lifecycle-events)
+Rules:
+- **Call `app.enableShutdownHooks()`.** Without it nothing below runs, and a deploy leaves messages leased, jobs half done and locks to expire on their own.
+- **Fit the platform's grace period.** The whole shutdown (the readiness delay, in-flight requests, the drain) finishes before the orchestrator kills the process (30 seconds by default on Kubernetes). Set each timeout below it.
+- **Drain, then close.** Relays, queue workers, schedulers and lock holders stop taking work and hand back what they hold, before the database pool and the clients close.
+- **Pass an abort signal to long work**, so a shutdown can stop it at a safe point.
+
+Reference: [NestJS Lifecycle Events](https://docs.nestjs.com/fundamentals/lifecycle-events), [Health checks: graceful shutdown timeout](https://docs.nestjs.com/reliability/terminus#graceful-shutdown-timeout), [micro-use-health-checks](micro-use-health-checks.md)
+
+**How to check it:**
+- A test sends SIGTERM during a slow request, and asserts the request completes and the process exits 0 within the grace period.
+- A test sends SIGTERM to a worker holding a lease, and asserts a second instance takes the work over at once.

@@ -9,6 +9,8 @@ tags: architecture, events, decoupling
 
 Use `@nestjs/event-emitter` for intra-service events and message brokers for inter-service communication. Events allow modules to react to changes without direct dependencies, improving modularity and enabling async processing.
 
+`EventEmitter2` publishes from memory: a crash between the save and the emit loses the event, and a listener that throws is not retried. So an in-memory event after a save is only for reactions you can afford to lose, such as analytics or a cache refresh. A reaction that must happen (reserve stock, send a confirmation, charge) is recorded in the same transaction as the change, and delivered by a relay: see [rel-transactional-outbox](rel-transactional-outbox.md).
+
 **Incorrect (direct service coupling):**
 
 ```typescript
@@ -64,9 +66,14 @@ export class OrdersService {
   ) {}
 
   async createOrder(dto: CreateOrderDto): Promise<Order> {
-    const order = await this.repo.save(dto);
+    const order = await this.db.transaction(async (tx) => {
+      const saved = await this.orders.insert(tx, dto);
+      // Must not be lost: stock and the confirmation email react to this row, after commit
+      await this.outbox.add(tx, { topic: 'order.created', payload: { orderId: saved.id, items: saved.items } });
+      return saved;
+    });
 
-    // Emit event - no knowledge of consumers
+    // Can be lost: emit from memory - no knowledge of consumers
     this.eventEmitter.emit(
       'order.created',
       new OrderCreatedEvent(order.id, order.userId, order.items, order.total),
@@ -76,23 +83,7 @@ export class OrdersService {
   }
 }
 
-// Listeners in separate modules
-@Injectable()
-export class InventoryListener {
-  @OnEvent('order.created')
-  async handleOrderCreated(event: OrderCreatedEvent): Promise<void> {
-    await this.inventoryService.reserve(event.items);
-  }
-}
-
-@Injectable()
-export class EmailListener {
-  @OnEvent('order.created')
-  async handleOrderCreated(event: OrderCreatedEvent): Promise<void> {
-    await this.emailService.sendConfirmation(event.orderId);
-  }
-}
-
+// In-memory listeners in separate modules: only what can be lost
 @Injectable()
 export class AnalyticsListener {
   @OnEvent('order.created')
@@ -105,4 +96,4 @@ export class AnalyticsListener {
 }
 ```
 
-Reference: [NestJS Events](https://docs.nestjs.com/techniques/events)
+Reference: [NestJS Events](https://docs.nestjs.com/application/events), [rel-transactional-outbox](rel-transactional-outbox.md), [rel-idempotent-consumers](rel-idempotent-consumers.md)

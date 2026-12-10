@@ -14,25 +14,28 @@ Work that outlives the request must survive a restart, and must run once when th
 **Incorrect:**
 
 ```typescript
-void this.translatePack(packId);                  // fire-and-forget: lost on restart
+void this.buildReport(reportId);                  // fire-and-forget: lost on restart
 const running = new Set<string>();                // dedupe per process only
-setTimeout(() => this.purgeCdn(paths), 30_000);   // retry held in memory
+setTimeout(() => this.purgeCache(paths), 30_000); // retry held in memory
 setInterval(() => this.sendWeeklyStats(), WEEK);  // runs once per replica
 ```
 
 **Correct:**
 
 ```typescript
-await this.queue.send('translate.pack', { packId }, { singletonKey: `pack:${packId}` });
-await this.queue.send('cdn.purge', { paths }, { retryLimit: 10, retryBackoff: true });
+await this.queue.send('report.build', { reportId }, { singletonKey: `report:${reportId}` });
+await this.queue.send('cache.purge', { paths }, { retryLimit: 10, retryBackoff: true });
 await this.queue.schedule('stats.weekly', '0 7 * * MON', {}, { tz: 'UTC' });   // one run cluster-wide
 ```
 
 Rules:
 - **No in-process background work:** no `void promise`, no un-awaited background calls, no in-memory retry loops in request or application code. Background work is a durable job.
-- **Schedules:** use the queue's cron, or a lock, so they run once across replicas. Never `setInterval` or chained `setTimeout`.
-- **Dedupe:** use the queue's singleton keys, a unique constraint, or an advisory lock. Never an in-memory Set or Map.
+- **Schedules:** use the queue's cron, or a lease, so they run once across replicas ([rel-one-instance-jobs](rel-one-instance-jobs.md)). Never `setInterval` or chained `setTimeout`. A plain `@Cron()` runs on every instance.
+- **Dedupe:** use the queue's singleton keys, a unique constraint, or a lease row. Never an in-memory Set or Map ([rel-shared-store-not-memory](rel-shared-store-not-memory.md)).
+- **Processes with several steps** are durable state too ([rel-durable-process](rel-durable-process.md)).
 - **Shutdown:** graceful shutdown stops taking new jobs and finishes or releases the current ones ([devops-graceful-shutdown](devops-graceful-shutdown.md)).
-- **Tests:**
-  - A restart in the middle of a job leaves it to be picked up again.
-  - Two workers on the same key run it once.
+
+**How to check it:**
+- A test restarts the worker in the middle of a job, and asserts the job is picked up again.
+- A test runs two workers on the same key, and asserts one run.
+- Lint: no `void` promise, `setInterval` or chained `setTimeout` in request or application code.

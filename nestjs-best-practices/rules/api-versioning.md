@@ -188,4 +188,4 @@ export class DeprecationInterceptor implements NestInterceptor {
 }
 ```
 
-Reference: [NestJS Versioning](https://docs.nestjs.com/techniques/versioning)
+Reference: [NestJS Versioning](https://docs.nestjs.com/http/versioning)

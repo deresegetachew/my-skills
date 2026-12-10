@@ -179,4 +179,4 @@ export class UsersController {
 }
 ```
 
-Reference: [NestJS Serialization](https://docs.nestjs.com/techniques/serialization)
+Reference: [NestJS Serialization](https://docs.nestjs.com/application/serialization)

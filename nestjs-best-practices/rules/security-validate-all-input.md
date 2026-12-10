@@ -147,4 +147,4 @@ export class UsersController {
 }
 ```
 
-Reference: [NestJS Validation](https://docs.nestjs.com/techniques/validation)
+Reference: [NestJS Validation](https://docs.nestjs.com/application/validation)

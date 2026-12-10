@@ -12,8 +12,8 @@ SDK defaults are minutes, or forever. One hung dependency then holds every reque
 **Incorrect (defaults everywhere):**
 
 ```typescript
-const ses = new SESv2Client({});                         // no request timeout
-const anthropic = new Anthropic();                       // 10-minute default
+const mail = new MailClient({});                         // no request timeout
+const model = new ModelClient();                         // the SDK default is minutes
 const pool = new Pool({ connectionString });             // unbounded pool, no statement timeout
 await fetch(url);                                        // waits forever
 await app.listen(3000);                                  // Node default server timeouts
@@ -22,8 +22,8 @@ await app.listen(3000);                                  // Node default server 
 **Correct (explicit budgets, retries with backoff, breakers):**
 
 ```typescript
-const ses = new SESv2Client({ requestHandler: new NodeHttpHandler({ connectionTimeout: 2_000, requestTimeout: 5_000 }) });
-const anthropic = new Anthropic({ timeout: 120_000, maxRetries: 2 });   // only ever called from workers
+const mail = new MailClient({ connectTimeout: 2_000, requestTimeout: 5_000 });
+const model = new ModelClient({ timeout: 120_000, maxRetries: 0 });   // only called from workers; the job retries
 const pool = new Pool({ connectionString, max: 20, idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000, statement_timeout: 10_000 });
 await fetch(url, { signal: AbortSignal.timeout(5_000) });
@@ -39,10 +39,20 @@ Rules:
   - Every outbound client gets a connect timeout and a total timeout, set from config, never left to the SDK default: HTTP, SDKs, mail, storage, CDN, models, billing.
   - The database pool has a `max`, and a connection and `statement_timeout`. Long reports run in workers, with their own higher limit.
   - The HTTP server sets `requestTimeout`, `headersTimeout` and `keepAliveTimeout`. A global interceptor cuts handlers at the request budget.
+- **A time budget, end to end:** time per attempt, times the number of attempts, plus backoff, fits inside the caller's timeout and the load balancer's. Work it out per route, and write it down next to the setting.
+- **Cancel, don't just stop waiting:** every method that does I/O takes an `AbortSignal` and passes it on, to `fetch`, the database driver, the SDK. Without it the timed-out work keeps running in the background, and its result is dropped.
+- **Microservice calls:** every `client.send()` has a timeout (the RxJS `timeout` operator). It waits forever otherwise.
+- **A timeout is a 504**, not a 408. A 408 blames the client, and some clients and proxies repeat it automatically, even for a `POST`.
 - **Retries and breakers:**
-  - Retries are only for safe or idempotent calls: exponential backoff with jitter and a cap.
-  - Calls a user waits on get a circuit breaker, so a down dependency fails in milliseconds, not seconds. Use a library such as `@nestjs/resilience`, or a small wrapper; either way it's one shared policy, not ad hoc code per call site.
+  - Retries are only for safe or idempotent calls, at one layer ([rel-retry-one-layer](rel-retry-one-layer.md)).
+  - Calls a user waits on get a circuit breaker, so a down dependency fails in milliseconds, not seconds ([rel-circuit-breaker-bulkhead](rel-circuit-breaker-bulkhead.md)).
 - **Errors:** a timeout produces a typed error the caller can act on (`{code, message, fix}` for people), and a log line with the dependency's name and the time it took.
-- **Tests:** each adapter's contract test proves the timeout against a fake that never answers.
 
-Reference: [rel-no-long-work-in-requests](rel-no-long-work-in-requests.md), [obs-traces-metrics-alerts](obs-traces-metrics-alerts.md)
+One way to do it: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience) puts a timeout on a handler with `@Timeout('1.5s')` and hands the handler the attempt's `AbortSignal`. `AbortSignal.timeout()` and the client's own timeout options, as above, need no package.
+
+Reference: [rel-no-long-work-in-requests](rel-no-long-work-in-requests.md), [obs-traces-metrics-alerts](obs-traces-metrics-alerts.md), [Microservices: handling timeouts](https://docs.nestjs.com/microservices/basics#handling-timeouts)
+
+**How to check it:**
+- Each adapter's contract test proves the timeout against a fake that never answers, and asserts the fake saw the abort.
+- A test adds up the route's budget (attempts × timeout + backoff) and compares it with the configured caller timeout.
+- Lint: no `fetch(` without a `signal`, no `client.send(` without `timeout(`, no client constructed without a timeout option.
