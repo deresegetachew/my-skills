@@ -20,6 +20,7 @@ writeFileSync(join(dir, 'answers.json'), JSON.stringify(answers));
 writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
 n="\${2##*/}"
 [ "$n" = 404 ] && { echo "HTTP 404: Not Found" >&2; exit 1; }
+[ "$n" = 401 ] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }
 bun -e "process.stdout.write(JSON.stringify(require('${join(dir, 'answers.json')}')[process.argv[1]]))" "$n"
 `);
 chmodSync(join(bin, 'gh'), 0o755);
@@ -69,7 +70,7 @@ test('nothing due says so and exits 0 even with --check', () => {
 });
 
 test('a GitHub error stops with a fix, and a missing repo shows the usage', () => {
-  writeFileSync(join(dir, 'missing.html'), '<tr id="a" data-status="gap"><td>#404</td></tr>');
+  writeFileSync(join(dir, 'missing.html'), '<tr id="a" data-status="gap"><td>#401</td></tr>');
   const r = run('--repo', 'o/r', join(dir, 'missing.html'));
   expect(r.code).toBe(2);
   expect(r.err).toContain('github_unavailable');
@@ -110,4 +111,60 @@ test('the hook names a missing page file instead of failing', () => {
   const r = hook('gh pr merge 3 --repo o/r', config);
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out).hookSpecificOutput.additionalContext).toContain('missing page files');
+});
+
+test('a hex colour, an in-page anchor, an entity or a link to another repo is not read as an issue', () => {
+  writeFileSync(join(dir, 'noise.html'), `<tr id="n--1" class="case" data-status="gap" style="color:#333">`
+    + `<td><a href="#1-foo">jump</a> &amp;#39; <a href="https://github.com/x/y/issues/5">#5 elsewhere</a></td></tr>`);
+  const r = run('--repo', 'o/r', join(dir, 'noise.html'));
+  expect(r.code).toBe(0);
+  expect(r.out).toContain('Nothing to follow up: 0 open items checked');
+});
+
+test('the row id is its own id, not a data-id, and a status is read in any case', () => {
+  writeFileSync(join(dir, 'ids.html'), '<tr data-id="wrong" id="right--1" data-status="GAP"><td>#5</td></tr>');
+  const r = run('--repo', 'o/r', join(dir, 'ids.html'));
+  expect(r.out).toContain('right--1 (gap): #5 closed');
+  expect(r.out).not.toContain('wrong');
+});
+
+test('an issue that does not exist is skipped with a note, and the rest is still listed', () => {
+  writeFileSync(join(dir, 'mixed.html'), '<tr id="a" data-status="gap"><td>#404</td></tr><tr id="b" data-status="gap"><td>#5</td></tr>');
+  const r = run('--repo', 'o/r', join(dir, 'mixed.html'));
+  expect(r.code).toBe(0);
+  expect(r.out).toContain('b (gap): #5 closed');
+  expect(r.err).toContain('#404 was not found');
+});
+
+test('a flow file case with an issue object is read', () => {
+  writeFileSync(join(dir, 'flow.json'), JSON.stringify({ group: 'g', flows: [{ id: 'f', cases: [{ id: 'f--1', status: 'gap', issue: { number: 5, severity: 'high' } }] }] }));
+  expect(run('--repo', 'o/r', join(dir, 'flow.json')).out).toContain('f--1 (gap): #5 closed');
+});
+
+test('the hook ignores commands that only mention a merge, and auto-merge that has not merged yet', () => {
+  const config = join(dir, 'config3.json');
+  writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'flows.html')] }]));
+  expect(hook('echo gh pr merge 12 -R o/r', config).out).toBe('');
+  expect(hook('git commit -m "gh pr merge 12 -R o/r"', config).out).toBe('');
+  expect(hook('gh pr merge 12 -R o/r --auto --squash', config).out).toBe('');
+  expect(hook('cd /x && gh pr merge 12 -R O/R --squash', config).out).toContain('retry--8');
+});
+
+test('the hook takes the repo from a gh api merge path and skips other repos', () => {
+  const config = join(dir, 'config4.json');
+  writeFileSync(config, JSON.stringify([
+    { repo: 'o/r', files: [join(dir, 'flows.html')] },
+    { repo: 'o/other', files: [join(dir, 'gone.html')] },
+  ]));
+  const out = hook('gh api -X PUT repos/o/r/pulls/12/merge', config).out;
+  expect(out).toContain('retry--8');
+  expect(out).not.toContain('o/other');
+});
+
+test('the hook says a config that is not a list of repos and files is wrong, and does not fail', () => {
+  const config = join(dir, 'config5.json');
+  writeFileSync(config, JSON.stringify({ repo: 'o/r' }));
+  const r = hook('gh pr merge 3 --repo o/r', config);
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out).hookSpecificOutput.additionalContext).toContain('is not a list');
 });

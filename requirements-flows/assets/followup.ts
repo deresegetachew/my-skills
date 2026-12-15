@@ -16,28 +16,35 @@ function fail(code: string, message: string, fix: string): never {
   process.exit(2);
 }
 
-function refsIn(text: string): number[] {
+// An issue or pull request is a GitHub link to this repo, or a "#n" in the text (not in a tag, an entity, a colour or
+// an anchor). Links to other repos are left out: their numbers are not this repo's.
+function refsIn(text: string, repo: string): number[] {
   const found = new Set<number>();
-  for (const m of text.matchAll(/(?:issues|pull)\/(\d+)|(?<!&)#(\d+)\b/g)) found.add(Number(m[1] ?? m[2]));
+  for (const m of text.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/g)) {
+    if (m[1]?.toLowerCase() === repo.toLowerCase()) found.add(Number(m[2]));
+  }
+  // A GitHub link's own text is covered by its href above; drop it so "#5" pointing elsewhere is not read as ours.
+  const plain = text.replace(/<a\b[^>]*github\.com[^>]*>[\s\S]*?<\/a>/g, " ").replace(/<[^>]*>/g, " ");
+  for (const m of plain.matchAll(/(?:^|[\s(\[,])#(\d+)\b/g)) found.add(Number(m[1]));
   return [...found];
 }
 
-function fromHtml(file: string, html: string): Item[] {
+function fromHtml(file: string, html: string, repo: string): Item[] {
   const items: Item[] = [];
   for (const m of html.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/g)) {
     const attrs = m[1] ?? '';
-    const status = /data-status="([^"]+)"/.exec(attrs)?.[1] ?? '';
+    const status = (/data-status="([^"]+)"/.exec(attrs)?.[1] ?? '').toLowerCase();
     if (!OPEN.has(status)) continue;
-    const id = /\bid="([^"]+)"/.exec(attrs)?.[1] ?? '(row without id)';
-    const refs = refsIn(m[2] ?? '');
+    const id = /(?:^|\s)id="([^"]+)"/.exec(attrs)?.[1] ?? '(row without id)';
+    const refs = refsIn(m[2] ?? '', repo);
     if (refs.length) items.push({ file, id, status, refs });
   }
   return items;
 }
 
-function fromJson(file: string, value: unknown, items: Item[] = []): Item[] {
+function fromJson(file: string, value: unknown, repo: string, items: Item[] = []): Item[] {
   if (Array.isArray(value)) {
-    for (const v of value) fromJson(file, v, items);
+    for (const v of value) fromJson(file, v, repo, items);
     return items;
   }
   if (value === null || typeof value !== 'object') return items;
@@ -46,25 +53,27 @@ function fromJson(file: string, value: unknown, items: Item[] = []): Item[] {
   if (OPEN.has(status)) {
     const refs = new Set<number>();
     if (typeof o.issue === 'number') refs.add(o.issue);
-    for (const v of Object.values(o)) if (typeof v === 'string') for (const n of refsIn(v)) refs.add(n);
+    const issueNumber = typeof o.issue === 'object' && o.issue !== null ? (o.issue as Record<string, unknown>).number : undefined;
+    if (typeof issueNumber === 'number') refs.add(issueNumber);
+    for (const v of Object.values(o)) if (typeof v === 'string') for (const n of refsIn(v, repo)) refs.add(n);
     const label = [o.id, o.step, o.case].find(v => typeof v === 'string' || typeof v === 'number');
     if (refs.size) items.push({ file, id: String(label ?? '(item without id)'), status, refs: [...refs] });
   }
-  for (const v of Object.values(o)) if (typeof v === 'object') fromJson(file, v, items);
+  for (const v of Object.values(o)) if (typeof v === 'object') fromJson(file, v, repo, items);
   return items;
 }
 
-function readItems(file: string): Item[] {
+function readItems(file: string, repo: string): Item[] {
   let text: string;
   try {
     text = readFileSync(file, 'utf8');
   } catch {
     fail('file_unreadable', `Cannot read ${file}.`, 'Pass the path of the built flows page (.html) or a flow or results file (.json).');
   }
-  if (file.endsWith('.html')) return fromHtml(basename(file), text);
+  if (file.endsWith('.html')) return fromHtml(basename(file), text, repo);
   if (file.endsWith('.json')) {
     try {
-      return fromJson(basename(file), JSON.parse(text));
+      return fromJson(basename(file), JSON.parse(text), repo);
     } catch {
       fail('bad_json', `${file} is not valid JSON.`, `Check the file, for example with: bun -e 'JSON.parse(await Bun.file("${file}").text())'`);
     }
@@ -72,8 +81,13 @@ function readItems(file: string): Item[] {
   fail('unknown_file', `${file} is neither .html nor .json.`, 'Pass the built flows page (.html), flow files or a journeys results export (.json).');
 }
 
-function lookUp(repo: string, n: number): Ref {
+// Null when the number is not an issue or pull request in this repo: that ref is skipped with a note, not fatal.
+function lookUp(repo: string, n: number): Ref | null {
   const run = Bun.spawnSync(['gh', 'api', `repos/${repo}/issues/${n}`], { stdout: 'pipe', stderr: 'pipe' });
+  if (run.exitCode !== 0 && /HTTP 404|HTTP 410/.test(run.stderr.toString())) {
+    process.stderr.write(`${repo}#${n} was not found; check the link on the page.\n`);
+    return null;
+  }
   if (run.exitCode !== 0) {
     fail('github_unavailable', `gh could not read ${repo}#${n}: ${run.stderr.toString().trim()}`,
       'Run `gh auth status`, then try again.');
@@ -106,11 +120,12 @@ function main(argv: string[]): void {
   }
   if (since && Number.isNaN(Date.parse(since))) fail('bad_date', `--since ${since} is not a date.`, 'Use YYYY-MM-DD, for example --since 2026-12-01.');
 
-  const items = files.flatMap(readItems);
-  const cache = new Map<number, Ref>();
+  const items = files.flatMap(f => readItems(f, repo));
+  const cache = new Map<number, Ref | null>();
   const due: string[] = [];
   for (const item of items) {
-    const done = item.refs.map(n => cache.get(n) ?? cache.set(n, lookUp(repo, n)).get(n) as Ref)
+    const done = item.refs.map(n => (cache.has(n) ? cache.get(n) : cache.set(n, lookUp(repo, n)).get(n)) ?? null)
+      .filter((r): r is Ref => r !== null)
       .filter(r => r.state === 'merged' || (r.kind === 'issue' && r.state === 'closed'))
       .filter(r => !since || Date.parse(r.closedAt) >= Date.parse(since));
     for (const r of done) {
