@@ -18,8 +18,10 @@ function say(text: string): void {
 // pulls/N/merge path, anywhere outside quotes, so a shell keyword, wrapper, subshell, $( ) or path before `gh` still
 // counts. The command is split on && || ; | & and newlines outside quotes; in each part quoted text (a commit message,
 // an echo, a --body) is blanked for finding `gh`, so a merge only mentioned in it never counts, and kept for reading the
-// api path. An echo or printf part never counts. A false alarm only costs an extra check; a miss leaves the pages
-// stale without a word, so the match is loose on purpose. Which repo was merged is not worked out either: every configured repo is checked.
+// api path, except that `sh -c "..."` and a $( ) or backticks inside double quotes are read as commands too. An echo
+// or printf part, and a # comment, never count. A false alarm only costs an extra check; a miss leaves the pages
+// stale without a word, so the match is loose on purpose. Which repo was merged is not worked out either: every
+// configured repo is checked.
 const API_MERGE = /\brepos\/[\w.{}-]+\/[\w.{}-]+\/pulls\/\d+\/merge\b/;
 type Part = { bare: string; raw: string };
 
@@ -32,17 +34,28 @@ function splitCommand(command: string): Part[] {
     bare = "";
     raw = "";
   };
+  const nested: Part[] = [];
   for (let i = 0; i < command.length; i++) {
     const c = command[i] ?? "";
-    if (c === "\\") {
+    if (c === "\\" && command[i + 1] === "\n") {
+      bare += " ";
+      raw += " ";
+      i++;
+    } else if (c === "\\") {
       bare += command.slice(i, i + 2);
       raw += command.slice(i, i + 2);
       i++;
+    } else if (c === "#" && /(?:^|\s)$/.test(bare)) {
+      while (i + 1 < command.length && command[i + 1] !== "\n") i++;
     } else if (c === "\"" || c === "'") {
       let j = i + 1;
       while (j < command.length && command[j] !== c) j += c === "\"" && command[j] === "\\" ? 2 : 1;
+      const inner = command.slice(i + 1, j);
+      // `sh -c "..."` runs the quoted text, and so does a $( ) or backticks inside double quotes.
+      if (/(?:^|[\s/])(?:ba|z|da)?sh\s+(?:-\w+\s+)*-c\s*$/.test(bare)) nested.push(...splitCommand(inner));
+      else if (c === "\"") for (const m of inner.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) nested.push(...splitCommand(m[1] ?? m[2] ?? ""));
       bare += "''";
-      raw += " " + command.slice(i + 1, j) + " ";
+      raw += " " + inner + " ";
       i = j;
     } else if (/^(?:&&|\|\|)/.test(command.slice(i, i + 2))) {
       flush();
@@ -55,12 +68,13 @@ function splitCommand(command: string): Part[] {
     }
   }
   flush();
-  return out;
+  return [...out, ...nested];
 }
 
 function merges(command: string): boolean {
   return splitCommand(command).filter(({ bare }) => !/^(?:echo|printf)\b/.test(bare)).some(({ bare, raw }) =>
-    (/(?:^|[^\w.-])gh\s+pr\s+merge\b/.test(bare) && !/(?:^|\s)--auto(?:\s|\)|$)/.test(bare))
+    (/(?:^|[^\w.-])gh\s+pr\s+(?:(?:-R|--repo)(?:\s+|=)\S+\s+)?merge\b/.test(bare)
+      && !/(?:^|\s)--auto(?:=true)?(?:\s|\)|$)/.test(bare))
     || (/(?:^|[^\w.-])gh\s+api\b/.test(bare) && API_MERGE.test(raw)));
 }
 

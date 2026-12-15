@@ -263,10 +263,17 @@ test('a merge behind a shell keyword, wrapper, subshell, path or background & st
     'out=$(gh pr merge 5)',
     'sleep 1 & gh pr merge 5',
     'gh pr merge 5 -R o/r --auto=false',
+    'out="$(gh pr merge 5 --squash)"',
+    'echo "$(gh pr merge 5)"',
+    'gh pr -R o/r merge 5',
+    'gh pr --repo o/r merge 5 --squash',
+    'gh \\\n pr merge 5',
+    'bash -c "gh pr merge 5"',
+    'gh pr merge 5 # --auto',
   ]) {
     expect(hook(c, config).out).toContain('retry--8');
   }
-  for (const c of ['gh pr merge 5 --auto', 'gh api repos/o/r/pulls/5', 'echo "gh api repos/o/r/pulls/5/merge"', 'gh pr view 5']) {
+  for (const c of ['gh pr merge 5 --auto=true', '# gh pr merge 5', 'gh pr merge 5 --auto', 'gh api repos/o/r/pulls/5', 'echo "gh api repos/o/r/pulls/5/merge"', 'gh pr view 5']) {
     expect(hook(c, config).out).toBe('');
   }
 }, 30000);
