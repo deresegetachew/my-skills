@@ -83,7 +83,12 @@ function readItems(file: string, repo: string): Item[] {
 
 // Null when the number is not an issue or pull request in this repo: that ref is skipped with a note, not fatal.
 function lookUp(repo: string, n: number): Ref | null {
-  const run = Bun.spawnSync(['gh', 'api', `repos/${repo}/issues/${n}`], { stdout: 'pipe', stderr: 'pipe' });
+  let run: { exitCode: number | null; stdout: Buffer; stderr: Buffer };
+  try {
+    run = Bun.spawnSync(['gh', 'api', `repos/${repo}/issues/${n}`], { stdout: 'pipe', stderr: 'pipe' });
+  } catch {
+    fail('github_unavailable', 'gh is not installed or not on PATH.', 'Install the GitHub CLI and run `gh auth login`, then try again.');
+  }
   if (run.exitCode !== 0 && /HTTP 404|HTTP 410/.test(run.stderr.toString())) {
     process.stderr.write(`${repo}#${n} was not found; check the link on the page.\n`);
     return null;
@@ -92,10 +97,17 @@ function lookUp(repo: string, n: number): Ref | null {
     fail('github_unavailable', `gh could not read ${repo}#${n}: ${run.stderr.toString().trim()}`,
       'Run `gh auth status`, then try again.');
   }
-  const j = JSON.parse(run.stdout.toString()) as {
+  type Issue = {
     state: string; closed_at: string | null; state_reason: string | null; title: string;
     pull_request?: { merged_at: string | null };
   };
+  let j: Issue;
+  try {
+    j = JSON.parse(run.stdout.toString()) as Issue;
+  } catch {
+    fail('github_unavailable', `gh gave a reply for ${repo}#${n} that is not JSON: ${run.stdout.toString().slice(0, 80)}`,
+      'Run `gh auth status` and `gh api rate_limit`, then try again.');
+  }
   if (j.pull_request) {
     const merged = j.pull_request.merged_at;
     return { n, kind: 'pr', state: merged ? 'merged' : j.state, closedAt: merged ?? j.closed_at ?? '', reason: '', title: j.title };

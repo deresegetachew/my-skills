@@ -19,7 +19,9 @@ Bun.spawnSync(['mkdir', bin]);
 writeFileSync(join(dir, 'answers.json'), JSON.stringify(answers));
 writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
 n="\${2##*/}"
+[ "$1" = repo ] && { echo o/r; exit 0; }
 [ "$n" = 404 ] && { echo "HTTP 404: Not Found" >&2; exit 1; }
+[ "$n" = 402 ] && { echo "<html>busy</html>"; exit 0; }
 [ "$n" = 401 ] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }
 bun -e "process.stdout.write(JSON.stringify(require('${join(dir, 'answers.json')}')[process.argv[1]]))" "$n"
 `);
@@ -167,4 +169,57 @@ test('the hook says a config that is not a list of repos and files is wrong, and
   const r = hook('gh pr merge 3 --repo o/r', config);
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out).hookSpecificOutput.additionalContext).toContain('is not a list');
+});
+
+test('gh missing or a reply that is not JSON stops with exit 2, never 1', () => {
+  writeFileSync(join(dir, 'html.html'), '<tr id="a" data-status="gap"><td>#402</td></tr>');
+  const bad = run('--repo', 'o/r', '--check', join(dir, 'html.html'));
+  expect(bad.code).toBe(2);
+  expect(bad.err).toContain('github_unavailable');
+  const empty = join(dir, 'empty-bin');
+  Bun.spawnSync(['mkdir', '-p', empty]);
+  const r = Bun.spawnSync([process.execPath, join(import.meta.dir, 'followup.ts'), '--repo', 'o/r', '--check', join(dir, 'flows.html')], {
+    env: { ...process.env, PATH: empty }, stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(r.exitCode).toBe(2);
+  expect(r.stderr.toString()).toContain('github_unavailable');
+});
+
+function hookWith(input: object, config: string, path?: string) {
+  const r = Bun.spawnSync([process.execPath, join(import.meta.dir, 'followup-hook.ts')], {
+    env: { ...process.env, PATH: path ?? `${bin}:${process.env.PATH}`, REQUIREMENTS_FLOWS_CONFIG: config },
+    stdin: Buffer.from(JSON.stringify(input)), stdout: 'pipe', stderr: 'pipe',
+  });
+  return { code: r.exitCode, out: r.stdout.toString() };
+}
+
+test('the hook never fails: no gh on PATH, or a folder that does not exist', () => {
+  const config = join(dir, 'config6.json');
+  writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'flows.html')] }]));
+  const noGh = hookWith({ tool_input: { command: 'gh pr merge 12' } }, config, join(dir, 'empty-bin'));
+  expect(noGh.code).toBe(0);
+  const badCwd = hookWith({ cwd: '/nope/x', tool_input: { command: 'gh pr merge 12' } }, config);
+  expect(badCwd.code).toBe(0);
+});
+
+test('the hook finds the repo in a pull request URL, GH_REPO, a timeout prefix or gh api placeholders', () => {
+  const config = join(dir, 'config7.json');
+  writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'flows.html')] }]));
+  for (const c of ['gh pr merge https://github.com/o/r/pull/12 --squash', 'GH_REPO=o/r gh pr merge 12', 'timeout 60 gh pr merge 12 -R o/r',
+    'gh api -X PUT repos/{owner}/{repo}/pulls/12/merge']) {
+    expect(hookWith({ tool_input: { command: c } }, config).out).toContain('retry--8');
+  }
+});
+
+test('a merge line inside a quoted multi-line message does not set off the hook', () => {
+  const config = join(dir, 'config8.json');
+  writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'flows.html')] }]));
+  expect(hook('git commit -m "fix\ngh pr merge 12 -R o/r"', config).out).toBe('');
+});
+
+test('the hook passes on a not-found note even when nothing is due', () => {
+  const config = join(dir, 'config9.json');
+  writeFileSync(join(dir, 'only404.html'), '<tr id="a" data-status="gap"><td>#404</td></tr>');
+  writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'only404.html')] }]));
+  expect(JSON.parse(hook('gh pr merge 3 -R o/r', config).out).hookSpecificOutput.additionalContext).toContain('#404 was not found');
 });

@@ -121,7 +121,8 @@ question case, a failing, blocked or open step) whose linked issue has closed or
     bun assets/followup.ts --repo owner/name [--since 2026-12-01] [--check] flows.html journey-results.json
 
 It reads the built flows page, flow JSON files and a journeys results export (any JSON with a status and an issue
-number or link). For each line: re-check the case in the code on main, retest the journey steps, write the result
+number or link). A bare `#n` in an open row is read as an issue of that repo, so write other numbers without the
+`#` ("step 3", not "step #3"). For each line: re-check the case in the code on main, retest the journey steps, write the result
 with the date and republish. "not planned" means the item stays open with a new issue.
 
 Run it automatically in two places:
