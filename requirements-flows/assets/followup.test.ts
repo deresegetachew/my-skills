@@ -19,7 +19,7 @@ Bun.spawnSync(['mkdir', bin]);
 writeFileSync(join(dir, 'answers.json'), JSON.stringify(answers));
 writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
 n="\${2##*/}"
-[ "$1" = repo ] && { echo o/r; exit 0; }
+[ "$1" = repo ] && { case "$PWD" in *other*) echo other/repo;; *) echo o/r;; esac; exit 0; }
 [ "$n" = 404 ] && { echo "HTTP 404: Not Found" >&2; exit 1; }
 [ "$n" = 402 ] && { echo "<html>busy</html>"; exit 0; }
 [ "$n" = 401 ] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }
@@ -222,4 +222,16 @@ test('the hook passes on a not-found note even when nothing is due', () => {
   writeFileSync(join(dir, 'only404.html'), '<tr id="a" data-status="gap"><td>#404</td></tr>');
   writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'only404.html')] }]));
   expect(JSON.parse(hook('gh pr merge 3 -R o/r', config).out).hookSpecificOutput.additionalContext).toContain('#404 was not found');
+});
+
+test('a quoted repo or pull request URL, or a cd into the repo, is still the merged repo', () => {
+  const config = join(dir, 'config10.json');
+  writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'flows.html')] }]));
+  const other = join(dir, 'other');
+  const mine = join(dir, 'mine');
+  Bun.spawnSync(['mkdir', '-p', other, mine]);
+  for (const c of ['gh pr merge 5 --repo "o/r" --squash', 'gh pr merge "https://github.com/o/r/pull/5" --squash', `cd ${mine} && gh pr merge 5 --squash`]) {
+    expect(hookWith({ cwd: other, tool_input: { command: c } }, config).out).toContain('retry--8');
+  }
+  expect(hookWith({ cwd: other, tool_input: { command: 'gh pr merge 5 --squash' } }, config).out).toBe('');
 });

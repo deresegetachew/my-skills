@@ -6,7 +6,7 @@
 // Never blocks the merge and never fails the tool call: on any problem it says so in the context and exits 0.
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 type Entry = { repo: string; files: string[] };
 
@@ -20,16 +20,55 @@ function say(text: string): void {
 // with VAR=value assignments or `timeout N`.
 const PREFIX = String.raw`^(?:[A-Z_][A-Z0-9_]*=\S*\s+|timeout\s+\S+\s+)*`;
 const API_MERGE = /\brepos\/([\w.{}-]+\/[\w.{}-]+)\/pulls\/\d+\/merge\b/;
-function mergeParts(command: string): string[] {
-  const bare = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "''");
-  return bare.split(/&&|\|\||;|\n|\|/).map(p => p.trim()).filter(p =>
-    (new RegExp(PREFIX + String.raw`gh\s+pr\s+merge\b`).test(p) && !/\s--auto\b/.test(p))
-    || (new RegExp(PREFIX + String.raw`gh\s+api\b`).test(p) && API_MERGE.test(p)));
+type Part = { text: string; cwd: string };
+
+// Splits on && || ; | and newlines outside quotes. Each part keeps its text with the quote marks removed, and the
+// folder it runs in after any earlier `cd` in the same command.
+function splitCommand(command: string, cwd: string): { bare: string; part: Part }[] {
+  const out: { bare: string; part: Part }[] = [];
+  let bare = '';
+  let text = '';
+  let here = cwd;
+  const flush = (): void => {
+    const b = bare.trim();
+    const t = text.trim();
+    const cd = /^cd\s+(\S+)$/.exec(t)?.[1];
+    if (cd) here = resolve(here || process.cwd(), cd.replace(/^~(?=\/|$)/, homedir()));
+    else if (b) out.push({ bare: b, part: { text: t, cwd: here } });
+    bare = '';
+    text = '';
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i] ?? '';
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < command.length && command[j] !== c) j += c === '"' && command[j] === '\\' ? 2 : 1;
+      text += command.slice(i + 1, j);
+      bare += "''";
+      i = j;
+    } else if (/^(?:&&|\|\|)/.test(command.slice(i, i + 2))) {
+      flush();
+      i++;
+    } else if (c === ';' || c === '|' || c === '\n') {
+      flush();
+    } else {
+      bare += c;
+      text += c;
+    }
+  }
+  flush();
+  return out;
+}
+
+function mergeParts(command: string, cwd: string): Part[] {
+  return splitCommand(command, cwd).filter(({ bare }) =>
+    (new RegExp(PREFIX + String.raw`gh\s+pr\s+merge\b`).test(bare) && !/\s--auto\b/.test(bare))
+    || (new RegExp(PREFIX + String.raw`gh\s+api\b`).test(bare) && API_MERGE.test(bare))).map(p => p.part);
 }
 
 // The merged repo: -R/--repo, a pull request URL, GH_REPO, the gh api path, else the repo of the folder the command ran
 // in. Empty when unknown (then every configured repo is checked).
-function repoOf(part: string, cwd: string): string {
+function repoOf({ text: part, cwd }: Part): string {
   const api = API_MERGE.exec(part)?.[1];
   const named = /(?:-R|--repo)[\s=]+([\w.-]+\/[\w.-]+)/.exec(part)?.[1]
     ?? /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/.exec(part)?.[1]
@@ -60,7 +99,7 @@ function main(): void {
   } catch {
     return;
   }
-  const merges = mergeParts(command);
+  const merges = mergeParts(command, cwd);
   if (!merges.length) return;
   const path = process.env.REQUIREMENTS_FLOWS_CONFIG ?? join(homedir(), '.claude', 'requirements-flows.json');
   if (!existsSync(path)) return;
@@ -75,7 +114,7 @@ function main(): void {
     say(`requirements-flows follow-up: ${path} is not a list of {"repo": "owner/name", "files": ["/abs/path"]}, so the pages were not checked. Fix the file.`);
     return;
   }
-  const merged = new Set(merges.map(p => repoOf(p, cwd).toLowerCase()));
+  const merged = new Set(merges.map(p => repoOf(p).toLowerCase()));
   const parts: string[] = [];
   for (const e of entries) {
     if (!merged.has('') && !merged.has(e.repo.toLowerCase())) continue;
