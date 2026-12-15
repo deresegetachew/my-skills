@@ -113,6 +113,26 @@ Publish it as an artifact with the `db` and `user` capabilities so review marks 
 without any setup. Mermaid renders natively in artifacts. Read the marks back (the artifact's `marks` collection), turn
 each Wrong/Ask into a fix in the flows and each confirmed gap into an issue, and republish to the same URL.
 
+## After every merge: the follow-up sweep
+
+Step 7 only happens if something reminds you. `assets/followup.ts` lists every open item on the pages (a gap or
+question case, a failing, blocked or open step) whose linked issue has closed or whose linked pull request has merged:
+
+    bun assets/followup.ts --repo owner/name [--since 2026-12-01] [--check] flows.html journey-results.json
+
+It reads the built flows page, flow JSON files and a journeys results export (any JSON with a status and an issue
+number or link). For each line: re-check the case in the code on main, retest the journey steps, write the result
+with the date and republish. "not planned" means the item stays open with a new issue.
+
+Run it automatically in two places:
+- **A Claude Code hook.** `assets/followup-hook.ts` is a PostToolUse hook on Bash: after `gh pr merge` it runs the
+  sweep for that repo and hands the list back to Claude as context. Add it to `~/.claude/settings.json` under
+  `hooks.PostToolUse`, matcher `Bash`, command `bun <skill folder>/assets/followup-hook.ts`, timeout 120. List the
+  pages in `~/.claude/requirements-flows.json`: `[{"repo": "owner/name", "files": ["/abs/path/flows.html"]}]`. Keep
+  the page sources in a lasting folder, not a temp one.
+- **Every loop tick.** A merge by auto-merge or by someone else doesn't pass through the hook, so a long-running
+  session also runs the sweep with `--check` on each wakeup.
+
 ## Done when
 
 - every kind of person has journeys with numbered steps, and every step has a result no older than the last fix
