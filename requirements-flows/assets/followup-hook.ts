@@ -6,7 +6,7 @@
 // Never blocks the merge and never fails the tool call: on any problem it says so in the context and exits 0.
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 type Entry = { repo: string; files: string[] };
 
@@ -14,73 +14,46 @@ function say(text: string): void {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }));
 }
 
-// The command parts that merge now: a part that starts with `gh pr merge` (not --auto, which only queues it), or a
-// `gh api` call on a pulls/N/merge path. A merge only mentioned in a message or an echo does not count.
-// Quoted text (a commit message, an echo) is blanked first, so a merge written inside it never counts. A part may start
-// with VAR=value assignments or `timeout N`.
+// True when a part of the command merges now: a part that starts with `gh pr merge` (not --auto, which only queues
+// it), or a `gh api` call on a pulls/N/merge path. A part may start with VAR=value assignments or `timeout N`. Parts
+// are split on && || ; | and newlines outside quotes, and quoted text (a commit message, an echo, a --body) is blanked,
+// so a merge only mentioned in it never counts. Which repo was merged is not worked out: every configured repo is
+// checked, because a wrong guess would miss the follow-up without a word, and an extra check only costs a few gh calls.
 const PREFIX = String.raw`^(?:[A-Z_][A-Z0-9_]*=\S*\s+|timeout\s+\S+\s+)*`;
-const API_MERGE = /\brepos\/([\w.{}-]+\/[\w.{}-]+)\/pulls\/\d+\/merge\b/;
-type Part = { text: string; cwd: string };
+const API_MERGE = /\brepos\/[\w.{}-]+\/[\w.{}-]+\/pulls\/\d+\/merge\b/;
 
-// Splits on && || ; | and newlines outside quotes. Each part keeps its text with the quote marks removed, and the
-// folder it runs in after any earlier `cd` in the same command.
-function splitCommand(command: string, cwd: string): { bare: string; part: Part }[] {
-  const out: { bare: string; part: Part }[] = [];
-  let bare = '';
-  let text = '';
-  let here = cwd;
-  const flush = (): void => {
-    const b = bare.trim();
-    const t = text.trim();
-    const cd = /^cd\s+(\S+)$/.exec(t)?.[1];
-    if (cd) here = resolve(here || process.cwd(), cd.replace(/^~(?=\/|$)/, homedir()));
-    else if (b) out.push({ bare: b, part: { text: t, cwd: here } });
-    bare = '';
-    text = '';
-  };
+function splitCommand(command: string): string[] {
+  const out: string[] = [];
+  let part = "";
   for (let i = 0; i < command.length; i++) {
-    const c = command[i] ?? '';
-    if (c === '"' || c === "'") {
+    const c = command[i] ?? "";
+    if (c === "\\") {
+      part += command.slice(i, i + 2);
+      i++;
+    } else if (c === "\"" || c === "'") {
       let j = i + 1;
-      while (j < command.length && command[j] !== c) j += c === '"' && command[j] === '\\' ? 2 : 1;
-      text += command.slice(i + 1, j);
-      bare += "''";
+      while (j < command.length && command[j] !== c) j += c === "\"" && command[j] === "\\" ? 2 : 1;
+      part += "''";
       i = j;
     } else if (/^(?:&&|\|\|)/.test(command.slice(i, i + 2))) {
-      flush();
+      out.push(part.trim());
+      part = "";
       i++;
-    } else if (c === ';' || c === '|' || c === '\n') {
-      flush();
+    } else if (c === ";" || c === "|" || c === "\n") {
+      out.push(part.trim());
+      part = "";
     } else {
-      bare += c;
-      text += c;
+      part += c;
     }
   }
-  flush();
-  return out;
+  out.push(part.trim());
+  return out.filter(Boolean);
 }
 
-function mergeParts(command: string, cwd: string): Part[] {
-  return splitCommand(command, cwd).filter(({ bare }) =>
-    (new RegExp(PREFIX + String.raw`gh\s+pr\s+merge\b`).test(bare) && !/\s--auto\b/.test(bare))
-    || (new RegExp(PREFIX + String.raw`gh\s+api\b`).test(bare) && API_MERGE.test(bare))).map(p => p.part);
-}
-
-// The merged repo: -R/--repo, a pull request URL, GH_REPO, the gh api path, else the repo of the folder the command ran
-// in. Empty when unknown (then every configured repo is checked).
-function repoOf({ text: part, cwd }: Part): string {
-  const api = API_MERGE.exec(part)?.[1];
-  const named = /(?:-R|--repo)[\s=]+([\w.-]+\/[\w.-]+)/.exec(part)?.[1]
-    ?? /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/.exec(part)?.[1]
-    ?? /\bGH_REPO=([\w.-]+\/[\w.-]+)/.exec(part)?.[1]
-    ?? (api && !api.includes('{') ? api : undefined);
-  if (named) return named;
-  try {
-    const run = Bun.spawnSync(['gh', 'repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { cwd: cwd || undefined, stdout: 'pipe', stderr: 'pipe' });
-    return run.exitCode === 0 ? run.stdout.toString().trim() : '';
-  } catch {
-    return '';
-  }
+function merges(command: string): boolean {
+  return splitCommand(command).some(p =>
+    (new RegExp(PREFIX + String.raw`gh\s+pr\s+merge\b`).test(p) && !/\s--auto\b/.test(p))
+    || (new RegExp(PREFIX + String.raw`gh\s+api\b`).test(p) && API_MERGE.test(p)));
 }
 
 function isEntries(value: unknown): value is Entry[] {
@@ -91,16 +64,13 @@ function isEntries(value: unknown): value is Entry[] {
 
 function main(): void {
   let command = '';
-  let cwd = '';
   try {
-    const input = JSON.parse(readFileSync(0, 'utf8')) as { cwd?: unknown; tool_input?: { command?: unknown } };
+    const input = JSON.parse(readFileSync(0, 'utf8')) as { tool_input?: { command?: unknown } };
     command = typeof input.tool_input?.command === 'string' ? input.tool_input.command : '';
-    cwd = typeof input.cwd === 'string' ? input.cwd : '';
   } catch {
     return;
   }
-  const merges = mergeParts(command, cwd);
-  if (!merges.length) return;
+  if (!merges(command)) return;
   const path = process.env.REQUIREMENTS_FLOWS_CONFIG ?? join(homedir(), '.claude', 'requirements-flows.json');
   if (!existsSync(path)) return;
   let entries: unknown;
@@ -114,10 +84,8 @@ function main(): void {
     say(`requirements-flows follow-up: ${path} is not a list of {"repo": "owner/name", "files": ["/abs/path"]}, so the pages were not checked. Fix the file.`);
     return;
   }
-  const merged = new Set(merges.map(p => repoOf(p).toLowerCase()));
   const parts: string[] = [];
   for (const e of entries) {
-    if (!merged.has('') && !merged.has(e.repo.toLowerCase())) continue;
     const files = e.files.filter(f => existsSync(f));
     const missing = e.files.filter(f => !existsSync(f));
     if (missing.length) parts.push(`${e.repo}: missing page files ${missing.join(', ')}; update ${path}.`);

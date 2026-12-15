@@ -90,7 +90,7 @@ function hook(command: string, config: string) {
   return { code: r.exitCode, out: r.stdout.toString() };
 }
 
-test('the hook hands the list to Claude after a merge, for the merged repo only, and stays quiet otherwise', () => {
+test('the hook hands the list to Claude after a merge, for every configured repo, and stays quiet otherwise', () => {
   const config = join(dir, 'config.json');
   writeFileSync(config, JSON.stringify([
     { repo: 'o/r', files: [join(dir, 'flows.html')] },
@@ -102,7 +102,7 @@ test('the hook hands the list to Claude after a merge, for the merged repo only,
   expect(ctx.hookEventName).toBe('PostToolUse');
   expect(ctx.additionalContext).toContain('o/r:');
   expect(ctx.additionalContext).toContain('retry--8 (gap): #5 closed');
-  expect(ctx.additionalContext).not.toContain('o/other:');
+  expect(ctx.additionalContext).toContain('o/other:');
   expect(hook('gh pr view 12 -R o/r', config).out).toBe('');
   expect(hook('gh pr merge 12', join(dir, 'no-config.json')).out).toBe('');
 });
@@ -152,7 +152,7 @@ test('the hook ignores commands that only mention a merge, and auto-merge that h
   expect(hook('cd /x && gh pr merge 12 -R O/R --squash', config).out).toContain('retry--8');
 });
 
-test('the hook takes the repo from a gh api merge path and skips other repos', () => {
+test('a gh api merge counts, and every configured repo is checked', () => {
   const config = join(dir, 'config4.json');
   writeFileSync(config, JSON.stringify([
     { repo: 'o/r', files: [join(dir, 'flows.html')] },
@@ -160,7 +160,8 @@ test('the hook takes the repo from a gh api merge path and skips other repos', (
   ]));
   const out = hook('gh api -X PUT repos/o/r/pulls/12/merge', config).out;
   expect(out).toContain('retry--8');
-  expect(out).not.toContain('o/other');
+  expect(out).toContain('o/other: missing page files');
+  expect(hook('gh api repos/o/r/pulls/12', config).out).toBe('');
 });
 
 test('the hook says a config that is not a list of repos and files is wrong, and does not fail', () => {
@@ -224,14 +225,22 @@ test('the hook passes on a not-found note even when nothing is due', () => {
   expect(JSON.parse(hook('gh pr merge 3 -R o/r', config).out).hookSpecificOutput.additionalContext).toContain('#404 was not found');
 });
 
-test('a quoted repo or pull request URL, or a cd into the repo, is still the merged repo', () => {
+test('a merge is caught whatever the repo looks like in the command; a merge inside quoted text or after an escaped quote is handled', () => {
   const config = join(dir, 'config10.json');
   writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'flows.html')] }]));
   const other = join(dir, 'other');
-  const mine = join(dir, 'mine');
-  Bun.spawnSync(['mkdir', '-p', other, mine]);
-  for (const c of ['gh pr merge 5 --repo "o/r" --squash', 'gh pr merge "https://github.com/o/r/pull/5" --squash', `cd ${mine} && gh pr merge 5 --squash`]) {
+  Bun.spawnSync(['mkdir', '-p', other]);
+  for (const c of [
+    'gh pr merge 5 --repo "o/r" --squash',
+    'gh pr merge "https://github.com/o/r/pull/5" --squash',
+    'cd "/tmp/my dir" && gh pr merge 5 --squash',
+    'gh pr merge 5 --squash --body "Follows https://github.com/x/y/pull/4 and -R x/y"',
+    'gh pr merge 5 -R x/y',
+    "echo it\\'s; gh pr merge 5",
+  ]) {
     expect(hookWith({ cwd: other, tool_input: { command: c } }, config).out).toContain('retry--8');
   }
-  expect(hookWith({ cwd: other, tool_input: { command: 'gh pr merge 5 --squash' } }, config).out).toBe('');
+  for (const c of ['echo "a; gh pr merge 5"', "git commit -m 'x\n\ngh pr merge 5'", 'gh pr merge 5 --auto']) {
+    expect(hookWith({ cwd: other, tool_input: { command: c } }, config).out).toBe('');
+  }
 });
