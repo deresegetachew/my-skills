@@ -19,10 +19,11 @@ function say(text: string): void {
 // counts. The command is split on && || ; | & and newlines outside quotes; in each part quoted text (a commit message,
 // an echo, a --body) is blanked for finding `gh`, so a merge only mentioned in it never counts, and kept for reading the
 // api path, except that `sh -c "..."` and a $( ) or backticks inside double quotes are read as commands too. An echo
-// or printf part, and a # comment, never count. A false alarm only costs an extra check; a miss leaves the pages
-// stale without a word, so the match is loose on purpose. Which repo was merged is not worked out either: every
+// or printf part, a # comment and a heredoc's body never count. A false alarm only costs an extra check; a miss
+// leaves the pages stale without a word, so the match is loose on purpose. Which repo was merged is not worked out either: every
 // configured repo is checked.
-const API_MERGE = /\brepos\/[\w.{}-]+\/[\w.{}-]+\/pulls\/\d+\/merge\b/;
+// The owner, repo and number may be placeholders or shell variables ({owner}, $REPO, ${REPO} for owner/name, $n).
+const API_MERGE = /\brepos\/[\w.{}$-]+(?:\/[\w.{}$-]+)?\/pulls\/[\w{}$]+\/merge\b/;
 type Part = { bare: string; raw: string };
 
 function splitCommand(command: string): Part[] {
@@ -35,9 +36,29 @@ function splitCommand(command: string): Part[] {
     raw = "";
   };
   const nested: Part[] = [];
+  const heredocs: string[] = [];
   for (let i = 0; i < command.length; i++) {
     const c = command[i] ?? "";
-    if (c === "\\" && command[i + 1] === "\n") {
+    const doc = c === "<" ? /^<<(-?)\s*(['"]?)(\w+)\2/.exec(command.slice(i)) : null;
+    if (doc) {
+      // A heredoc's body is text, not commands: skip it after the line ends, so an apostrophe in it changes nothing.
+      heredocs.push(doc[3] ?? "");
+      bare += "<< ''";
+      raw += "<< ''";
+      i += doc[0].length - 1;
+    } else if (c === "\n" && heredocs.length) {
+      let at = i + 1;
+      for (const word of heredocs.splice(0)) {
+        while (at < command.length) {
+          const end = command.indexOf("\n", at);
+          const line = command.slice(at, end < 0 ? command.length : end);
+          at = end < 0 ? command.length : end + 1;
+          if (line.replace(/^\t+/, "") === word) break;
+        }
+      }
+      flush();
+      i = at - 1;
+    } else if (c === "\\" && command[i + 1] === "\n") {
       bare += " ";
       raw += " ";
       i++;
@@ -52,7 +73,7 @@ function splitCommand(command: string): Part[] {
       while (j < command.length && command[j] !== c) j += c === "\"" && command[j] === "\\" ? 2 : 1;
       const inner = command.slice(i + 1, j);
       // `sh -c "..."` runs the quoted text, and so does a $( ) or backticks inside double quotes.
-      if (/(?:^|[\s/])(?:ba|z|da)?sh\s+(?:-\w+\s+)*-c\s*$/.test(bare)) nested.push(...splitCommand(inner));
+      if (/(?:^|[\s/])(?:ba|z|da)?sh\s+(?:-\w+\s+)*-[a-z]*c[a-z]*\s*$/.test(bare)) nested.push(...splitCommand(inner));
       else if (c === "\"") for (const m of inner.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) nested.push(...splitCommand(m[1] ?? m[2] ?? ""));
       bare += "''";
       raw += " " + inner + " ";

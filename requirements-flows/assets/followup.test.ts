@@ -270,10 +270,17 @@ test('a merge behind a shell keyword, wrapper, subshell, path or background & st
     'gh \\\n pr merge 5',
     'bash -c "gh pr merge 5"',
     'gh pr merge 5 # --auto',
+    "cat > /tmp/b.md <<'EOF'\nThe user's fix\nEOF\ngh pr merge 5 --squash --body-file /tmp/b.md",
+    "gh pr comment 5 --body-file - <<EOF\nI've checked it\nEOF\ngh pr merge 5 --squash",
+    'for n in 701 702; do gh api -X PUT repos/o/r/pulls/$n/merge; done',
+    'gh api -X PUT repos/$OWNER/$REPO/pulls/$N/merge',
+    'gh api -X PUT "repos/${REPO}/pulls/5/merge"',
+    "bash -lc 'gh pr merge 5 --squash'",
   ]) {
     expect(hook(c, config).out).toContain('retry--8');
   }
-  for (const c of ['gh pr merge 5 --auto=true', '# gh pr merge 5', 'gh pr merge 5 --auto', 'gh api repos/o/r/pulls/5', 'echo "gh api repos/o/r/pulls/5/merge"', 'gh pr view 5']) {
+  for (const c of ['gh pr merge 5 --auto=true', '# gh pr merge 5', 'gh pr merge 5 --auto', 'gh api repos/o/r/pulls/5', 'echo "gh api repos/o/r/pulls/5/merge"', 'gh pr view 5',
+    "gh pr comment 5 --body-file - <<'EOF'\ngh pr merge 5\nEOF"]) {
     expect(hook(c, config).out).toBe('');
   }
 }, 30000);
