@@ -276,6 +276,10 @@ test('a merge behind a shell keyword, wrapper, subshell, path or background & st
     'gh api -X PUT repos/$OWNER/$REPO/pulls/$N/merge',
     'gh api -X PUT "repos/${REPO}/pulls/5/merge"',
     "bash -lc 'gh pr merge 5 --squash'",
+    'cat <<< hi\ngh pr merge 5',
+    'grep -q ok <<<ok\ngh pr merge 5',
+    'cat <<EOF-X\nbody\nEOF-X\ngh pr merge 5',
+    'cat <<EOF\r\nx\r\nEOF\r\ngh pr merge 5',
   ]) {
     expect(hook(c, config).out).toContain('retry--8');
   }

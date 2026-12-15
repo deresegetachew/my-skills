@@ -36,24 +36,29 @@ function splitCommand(command: string): Part[] {
     raw = "";
   };
   const nested: Part[] = [];
-  const heredocs: string[] = [];
+  const heredocs: { word: string; tabs: boolean }[] = [];
   for (let i = 0; i < command.length; i++) {
     const c = command[i] ?? "";
-    const doc = c === "<" ? /^<<(-?)\s*(['"]?)(\w+)\2/.exec(command.slice(i)) : null;
-    if (doc) {
+    const doc = c === "<" ? /^<<(-?)\s*(?:(['"])([^'"\n]+)\2|([^\s'"<>;&|()]+))/.exec(command.slice(i)) : null;
+    if (command.startsWith("<<<", i)) {
+      // A here-string (<<<) is one word on the same line, not a heredoc.
+      bare += "<<<";
+      raw += "<<<";
+      i += 2;
+    } else if (doc) {
       // A heredoc's body is text, not commands: skip it after the line ends, so an apostrophe in it changes nothing.
-      heredocs.push(doc[3] ?? "");
+      heredocs.push({ word: doc[3] ?? doc[4] ?? "", tabs: doc[1] === "-" });
       bare += "<< ''";
       raw += "<< ''";
       i += doc[0].length - 1;
     } else if (c === "\n" && heredocs.length) {
       let at = i + 1;
-      for (const word of heredocs.splice(0)) {
+      for (const { word, tabs } of heredocs.splice(0)) {
         while (at < command.length) {
           const end = command.indexOf("\n", at);
-          const line = command.slice(at, end < 0 ? command.length : end);
+          const line = command.slice(at, end < 0 ? command.length : end).replace(/\r$/, "");
           at = end < 0 ? command.length : end + 1;
-          if (line.replace(/^\t+/, "") === word) break;
+          if ((tabs ? line.replace(/^\t+/, "") : line) === word) break;
         }
       }
       flush();
