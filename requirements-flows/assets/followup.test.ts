@@ -244,3 +244,29 @@ test('a merge is caught whatever the repo looks like in the command; a merge ins
     expect(hookWith({ cwd: other, tool_input: { command: c } }, config).out).toBe('');
   }
 });
+
+test('a merge behind a shell keyword, wrapper, subshell, path or background & still counts', () => {
+  const config = join(dir, 'config11.json');
+  writeFileSync(config, JSON.stringify([{ repo: 'o/r', files: [join(dir, 'flows.html')] }]));
+  for (const c of [
+    'gh api "repos/o/r/pulls/5/merge" -X PUT',
+    "gh api -X PUT 'repos/o/r/pulls/5/merge'",
+    '(gh pr merge 5)',
+    'if gh pr merge 5; then echo ok; fi',
+    '{ gh pr merge 5; }',
+    '! gh pr merge 5',
+    'time gh pr merge 5',
+    'env GH_REPO=o/r gh pr merge 5',
+    'command gh pr merge 5',
+    '/opt/homebrew/bin/gh pr merge 5',
+    'timeout -s KILL 60 gh pr merge 5',
+    'out=$(gh pr merge 5)',
+    'sleep 1 & gh pr merge 5',
+    'gh pr merge 5 -R o/r --auto=false',
+  ]) {
+    expect(hook(c, config).out).toContain('retry--8');
+  }
+  for (const c of ['gh pr merge 5 --auto', 'gh api repos/o/r/pulls/5', 'echo "gh api repos/o/r/pulls/5/merge"', 'gh pr view 5']) {
+    expect(hook(c, config).out).toBe('');
+  }
+}, 30000);

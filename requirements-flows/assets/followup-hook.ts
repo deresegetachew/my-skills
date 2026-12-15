@@ -14,46 +14,54 @@ function say(text: string): void {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }));
 }
 
-// True when a part of the command merges now: a part that starts with `gh pr merge` (not --auto, which only queues
-// it), or a `gh api` call on a pulls/N/merge path. A part may start with VAR=value assignments or `timeout N`. Parts
-// are split on && || ; | and newlines outside quotes, and quoted text (a commit message, an echo, a --body) is blanked,
-// so a merge only mentioned in it never counts. Which repo was merged is not worked out: every configured repo is
-// checked, because a wrong guess would miss the follow-up without a word, and an extra check only costs a few gh calls.
-const PREFIX = String.raw`^(?:[A-Z_][A-Z0-9_]*=\S*\s+|timeout\s+\S+\s+)*`;
+// True when the command merges a pull request now: `gh pr merge` (not --auto, which only queues it) or `gh api` on a
+// pulls/N/merge path, anywhere outside quotes, so a shell keyword, wrapper, subshell, $( ) or path before `gh` still
+// counts. The command is split on && || ; | & and newlines outside quotes; in each part quoted text (a commit message,
+// an echo, a --body) is blanked for finding `gh`, so a merge only mentioned in it never counts, and kept for reading the
+// api path. An echo or printf part never counts. A false alarm only costs an extra check; a miss leaves the pages
+// stale without a word, so the match is loose on purpose. Which repo was merged is not worked out either: every configured repo is checked.
 const API_MERGE = /\brepos\/[\w.{}-]+\/[\w.{}-]+\/pulls\/\d+\/merge\b/;
+type Part = { bare: string; raw: string };
 
-function splitCommand(command: string): string[] {
-  const out: string[] = [];
-  let part = "";
+function splitCommand(command: string): Part[] {
+  const out: Part[] = [];
+  let bare = "";
+  let raw = "";
+  const flush = (): void => {
+    if (bare.trim()) out.push({ bare: bare.trim(), raw: raw.trim() });
+    bare = "";
+    raw = "";
+  };
   for (let i = 0; i < command.length; i++) {
     const c = command[i] ?? "";
     if (c === "\\") {
-      part += command.slice(i, i + 2);
+      bare += command.slice(i, i + 2);
+      raw += command.slice(i, i + 2);
       i++;
     } else if (c === "\"" || c === "'") {
       let j = i + 1;
       while (j < command.length && command[j] !== c) j += c === "\"" && command[j] === "\\" ? 2 : 1;
-      part += "''";
+      bare += "''";
+      raw += " " + command.slice(i + 1, j) + " ";
       i = j;
     } else if (/^(?:&&|\|\|)/.test(command.slice(i, i + 2))) {
-      out.push(part.trim());
-      part = "";
+      flush();
       i++;
-    } else if (c === ";" || c === "|" || c === "\n") {
-      out.push(part.trim());
-      part = "";
+    } else if (c === ";" || c === "|" || c === "&" || c === "\n") {
+      flush();
     } else {
-      part += c;
+      bare += c;
+      raw += c;
     }
   }
-  out.push(part.trim());
-  return out.filter(Boolean);
+  flush();
+  return out;
 }
 
 function merges(command: string): boolean {
-  return splitCommand(command).some(p =>
-    (new RegExp(PREFIX + String.raw`gh\s+pr\s+merge\b`).test(p) && !/\s--auto\b/.test(p))
-    || (new RegExp(PREFIX + String.raw`gh\s+api\b`).test(p) && API_MERGE.test(p)));
+  return splitCommand(command).filter(({ bare }) => !/^(?:echo|printf)\b/.test(bare)).some(({ bare, raw }) =>
+    (/(?:^|[^\w.-])gh\s+pr\s+merge\b/.test(bare) && !/(?:^|\s)--auto(?:\s|\)|$)/.test(bare))
+    || (/(?:^|[^\w.-])gh\s+api\b/.test(bare) && API_MERGE.test(raw)));
 }
 
 function isEntries(value: unknown): value is Entry[] {

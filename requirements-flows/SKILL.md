@@ -127,7 +127,7 @@ with the date and republish. "not planned" means the item stays open with a new 
 
 Run it automatically in two places:
 - **A Claude Code hook.** `assets/followup-hook.ts` is a PostToolUse hook on Bash: after a merge (`gh pr merge` without `--auto`, or `gh api` on a pulls/N/merge path) it runs the
-  sweep for that repo and hands the list back to Claude as context. Add it to `~/.claude/settings.json` under
+  sweep for every configured repo and hands the list back to Claude as context. Add it to `~/.claude/settings.json` under
   `hooks.PostToolUse`, matcher `Bash`, command `bun <skill folder>/assets/followup-hook.ts`, timeout 120. List the
   pages in `~/.claude/requirements-flows.json`: `[{"repo": "owner/name", "files": ["/abs/path/flows.html"]}]`. Keep
   the page sources in a lasting folder, not a temp one.
