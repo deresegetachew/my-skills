@@ -74,8 +74,11 @@ const ts = byName(import.meta.glob(['../../../../code/ts/course-3/3.1-tools/*.{t
   Pages). The first visit reloads once. Third-party resources must send CORP/CORS headers (jsDelivr and Google
   Fonts do). Bump `SW_VERSION` in `CrossOriginIsolation.astro` when the worker changes; `?coi-reset` on any URL
   unregisters it. Modules without `public/coi-sw.js` are unaffected.
-- **Projects:** `code/ts/course-N/<lesson>/` with `start` (runs without a key), `check` (`tsc --noEmit`), an
-  `esbuild` → `esbuild-wasm` override (native binaries don't run), `.npmrc` (`audit=false`) and `.env.example`.
+- **Projects:** `code/ts/course-N/<lesson>/`. Scripts compile with `tsc`, then run the output with plain Node
+  (`"start": "tsc && node dist/main.js"`, `"check": "tsc --noEmit"`); `tsconfig.json` uses `module`/
+  `moduleResolution` `NodeNext` and `outDir: dist`, so local imports end in `.js` (`./schemas.js`). Don't use
+  `tsx`: under BrowserPod it crashes on packages such as zod, and BrowserPod's Node has no built-in TypeScript.
+  `start` must run without a key; add `.npmrc` (`audit=false`) and `.env.example`.
   The licence asks for a "Powered by BrowserPod" credit, which the box shows.
 
 ---
