@@ -1,0 +1,18 @@
+// Pull a `// #region name` … `// #endregion` block out of a source file, so a lesson can show
+// parts of a committed, runnable file instead of keeping a second copy of the code.
+// `withoutRegions` returns the whole file with the marker lines removed.
+
+const MARKER = /^\s*(\/\/|#)\s*#(end)?region\b.*$/;
+
+export function region(src: string, name: string): string {
+  const lines = src.split('\n');
+  const start = lines.findIndex((l) => new RegExp(`^\\s*(//|#)\\s*#region\\s+${name}\\s*$`).test(l));
+  if (start === -1) throw new Error(`code-regions: no "#region ${name}"`);
+  const end = lines.findIndex((l, i) => i > start && /^\s*(\/\/|#)\s*#endregion\b/.test(l));
+  if (end === -1) throw new Error(`code-regions: "#region ${name}" has no #endregion`);
+  return lines.slice(start + 1, end).filter((l) => !MARKER.test(l)).join('\n').trim();
+}
+
+export function withoutRegions(src: string): string {
+  return src.split('\n').filter((l) => !MARKER.test(l)).join('\n').trim();
+}

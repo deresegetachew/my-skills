@@ -26,9 +26,47 @@ Shiki-highlighted code block with macOS chrome and copy button.
 
 Props: `lang?` (default `"text"`), `label?` (default = lang), `code` (string).
 
+**Language tabs:** `variants={{ typescript: tsCode }}` adds tabs (e.g. Python | TypeScript). Tab order and labels
+come from `CODE_LANGS` in the module's `src/data/site.ts` (built-in default: Python, TypeScript). Picking a tab
+switches every block on the page and is remembered (`localStorage('code-lang')`).
+`run={{ typescript: true }}` adds "run ▶" (TS Playground) for **dependency-free** code only; pass a string instead
+of `true` to run a complete program. Code with npm dependencies runs through `RunProject` instead.
+
+**Show parts of a committed file:** `code-regions.ts` exports `region(src, name)` (the lines between
+`// #region name` and `// #endregion`) and `withoutRegions(src)`. Import the file with `?raw` and show regions as
+`variants`, so the page and the runnable project share one copy of the code.
+
 **Token rule:** If the code string contains deeply nested `{}` objects (e.g. Anthropic tool schemas), define it as a `const` in the frontmatter and reference by name. Inline template literals with 3+ nesting levels of `{}` trigger an Astro brace-counting parser bug.
 
 Supported langs: `javascript`, `typescript`, `bash`, `text`, `json`, and any Shiki-supported language.
+
+---
+
+### `RunProject`
+"Run in browser" for one project folder in `<module>/code/`: opens the module's runner page in a new tab,
+where an embedded [BrowserCode](https://browsercode.io) IDE (file tree, editor, terminal) runs the project on
+[BrowserPod](https://browserpod.io), a Linux microVM in WebAssembly (Node 22; Python stdlib only, no pip).
+
+```astro
+<RunProject project="ts/course-3/3.3-state" files={Object.keys(tsFiles)} hint="..." />
+```
+
+Props: `project` (path under `code/`), `files?` (names to list), `hint?`.
+
+**Module setup** (copy from the Udacity module):
+- `src/pages/run/[...project].astro`: one page per `code/{ts,py}/course-N/<lesson>/` folder. At build time it packs
+  the files into BrowserCode's share format (raw-deflated JSON `{ files: [{ path, content }] }`, base64url) and
+  embeds `https://browsercode.io/embed?view=files,editor,terminal#<hash>`. Files travel in the URL, so a private
+  repo is fine. Also links the full IDE (`/ide#<hash>`) and shows the "Powered by BrowserPod" credit the
+  BrowserPod Community Licence requires.
+- `public/run/coi-sw.js`: BrowserPod embeds need a cross-origin isolated page (COOP/COEP), which static hosts
+  such as GitHub Pages can't send. This service worker adds the headers, scoped to `/run/` only, so lessons keep
+  loading third-party resources normally. Bump `SW_VERSION` in the runner page when the worker changes; `?reset`
+  on a runner URL unregisters it.
+- A project runs its `start` (or `dev`) script on open: give every project one (a Python project gets a
+  `package.json` with `"start": "python3 main.py"`). Native npm binaries don't run: override `esbuild` with
+  `esbuild-wasm`. Keys go in `.env` (copy `.env.example`), never in committed files.
+- Projects keep a `check` script (`tsc --noEmit`) so committed code type-checks.
 
 ---
 

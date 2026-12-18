@@ -1,35 +1,124 @@
 ---
+// Shiki-highlighted code block with copy button and optional language tabs.
+//
+//   <CodeBlock lang="python" code={py} />                                   one language
+//   <CodeBlock lang="python" code={py} variants={{ typescript: ts }} />     tabs: Python | TypeScript
+//   <CodeBlock ... run={{ typescript: true }} />                            "run ▶" on the TS tab: opens the shown code in the TS Playground
+//   <CodeBlock ... run={{ typescript: fullProgram }} />                     ...or a complete program (e.g. the snippet plus the helpers it imports)
+//
+// Tab order, labels and runners come from CODE_LANGS in the module's src/data/site.ts
+// (optional; DEFAULT_LANGS below otherwise). Picking a tab switches every block on the
+// page and is remembered in localStorage('code-lang').
 import { codeToHtml } from 'shiki';
+import LZString from 'lz-string';
 
+interface LangConfig { id: string; label: string; runner?: 'ts-playground' }
 interface Props {
   lang?: string;
   label?: string;
   code: string;
+  variants?: Record<string, string>;
+  run?: Record<string, true | string>;
 }
-const { lang = 'text', label = lang, code } = Astro.props;
 
-const highlighted = await codeToHtml(code.trim(), {
-  lang,
-  theme: 'one-dark-pro',
-});
+const DEFAULT_LANGS: LangConfig[] = [
+  { id: 'python',     label: 'Python' },
+  { id: 'typescript', label: 'TypeScript', runner: 'ts-playground' },
+];
+const siteMods = import.meta.glob('/src/data/site.ts', { eager: true }) as Record<string, { CODE_LANGS?: LangConfig[] }>;
+const LANGS: LangConfig[] = Object.values(siteMods)[0]?.CODE_LANGS ?? DEFAULT_LANGS;
+
+const { lang = 'text', label, code, variants = {}, run = {} } = Astro.props;
+
+const all: Record<string, string> = { [lang]: code, ...variants };
+const order = (id: string) => { const i = LANGS.findIndex((l) => l.id === id); return i === -1 ? 99 : i; };
+const ids = Object.keys(all).sort((a, b) => order(a) - order(b));
+const tabbed = ids.length > 1;
+
+const panes = await Promise.all(ids.map(async (id) => {
+  const src = all[id].trim();
+  const cfg = LANGS.find((l) => l.id === id);
+  const runner = run[id] ? cfg?.runner : undefined;
+  const runSrc = typeof run[id] === 'string' ? (run[id] as string).trim() : src;
+  return {
+    id,
+    label: cfg?.label ?? id,
+    html: await codeToHtml(src, { lang: id, theme: 'one-dark-pro' }),
+    runUrl: runner === 'ts-playground'
+      ? `https://www.typescriptlang.org/play/?#code/${LZString.compressToEncodedURIComponent(runSrc)}`
+      : undefined,
+  };
+}));
 ---
-<div class="code-block">
+<div class="code-block" data-langs={ids.join(' ')}>
   <div class="code-label">
     <div class="dots">
       <div class="dot dot-r"></div>
       <div class="dot dot-y"></div>
       <div class="dot dot-g"></div>
     </div>
-    <span>{label}</span>
+    {tabbed ? (
+      <span class="cb-tabs" role="tablist">
+        {panes.map((p, i) => (
+          <button type="button" role="tab" class="cb-tab" data-lang={p.id} aria-selected={i === 0 ? 'true' : 'false'}>{p.label}</button>
+        ))}
+      </span>
+    ) : (
+      <span>{label ?? lang}</span>
+    )}
+    {panes.map((p, i) => p.runUrl && (
+      <a class="copy-btn cb-run" data-lang={p.id} href={p.runUrl} target="_blank" rel="noopener" hidden={i !== 0}>run ▶</a>
+    ))}
     <button class="copy-btn" type="button">copy</button>
   </div>
-  <div class="code-body" set:html={highlighted} />
+  {panes.map((p, i) => (
+    <div class="code-body" data-lang={p.id} hidden={i !== 0} set:html={p.html} />
+  ))}
 </div>
 
+<style>
+  .cb-tabs { display: flex; gap: .25rem; flex: 1; }
+  .cb-tab {
+    background: transparent; border: 1px solid transparent; color: #6b7280;
+    border-radius: 3px; padding: .1rem .5rem; font-family: monospace; font-size: .72rem; cursor: pointer;
+  }
+  .cb-tab:hover { color: #d1d5db; }
+  .cb-tab[aria-selected='true'] { color: #e5e7eb; border-color: #374151; background: #1a1a2e; }
+  .cb-run { text-decoration: none; }
+</style>
+
 <script>
-  document.querySelectorAll<HTMLButtonElement>('.copy-btn').forEach(btn => {
+  const KEY = 'code-lang';
+
+  function show(block: HTMLElement, lang: string) {
+    if (!(block.dataset.langs ?? '').split(' ').includes(lang)) return;
+    block.querySelectorAll<HTMLElement>('[data-lang]').forEach((el) => {
+      if (el.classList.contains('cb-tab')) el.setAttribute('aria-selected', String(el.dataset.lang === lang));
+      else el.hidden = el.dataset.lang !== lang;
+    });
+  }
+  function showAll(lang: string) {
+    document.querySelectorAll<HTMLElement>('.code-block[data-langs]').forEach((b) => show(b, lang));
+  }
+
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(KEY); } catch {}
+  if (saved) showAll(saved);
+
+  document.querySelectorAll<HTMLButtonElement>('.cb-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const lang = tab.dataset.lang!;
+      const block = tab.closest<HTMLElement>('.code-block')!;
+      const top = block.getBoundingClientRect().top;
+      showAll(lang);
+      window.scrollBy(0, block.getBoundingClientRect().top - top);   // keep the clicked block in place
+      try { localStorage.setItem(KEY, lang); } catch {}
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.copy-btn:not(.cb-run)').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const pre = btn.closest('.code-block')?.querySelector('pre');
+      const pre = btn.closest('.code-block')?.querySelector('.code-body:not([hidden]) pre');
       if (!pre) return;
       navigator.clipboard.writeText(pre.textContent ?? '').then(() => {
         btn.textContent = 'copied!';

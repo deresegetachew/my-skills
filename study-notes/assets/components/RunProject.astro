@@ -1,0 +1,32 @@
+---
+// "Run in browser" for one project folder in <module>/code/, e.g. project="ts/course-3/3.3-state".
+// Opens the module's runner page (src/pages/run/[...project].astro) in a new tab: an embedded BrowserCode
+// IDE (editor + terminal) running on BrowserPod, with the project's files. Needs that runner page and
+// public/run/coi-sw.js in the module; see REFERENCE.md → RunProject.
+interface Props {
+  project: string;
+  files?: string[];     // file names to list (optional)
+  hint?: string;
+}
+const { project, files = [], hint } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+<div class="run-project">
+  <div class="rp-bar">
+    <span class="rp-files">{files.length ? [...files].sort().join(' · ') : project}</span>
+    <a class="rp-btn" href={`${base}/run/${project}/`} target="_blank" rel="noopener">Run in browser ↗</a>
+  </div>
+  {hint && <p class="rp-hint">{hint}</p>}
+</div>
+
+<style>
+  .run-project { border: 1px solid var(--border, #d1d5db); border-radius: var(--r, 6px); padding: .6rem .75rem; margin: 1rem 0; }
+  .rp-bar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+  .rp-files { flex: 1; font-family: monospace; font-size: .75rem; color: var(--text-muted, #6b7280); min-width: 0; overflow-wrap: anywhere; }
+  .rp-btn {
+    border: 1px solid var(--border, #d1d5db); color: inherit; text-decoration: none;
+    border-radius: 4px; padding: .25rem .6rem; font-size: .8rem; white-space: nowrap;
+  }
+  .rp-btn:hover { border-color: currentColor; }
+  .rp-hint { font-size: .8rem; margin: .4rem 0 0; color: var(--text-muted, #6b7280); }
+</style>
