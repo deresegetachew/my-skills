@@ -1,0 +1,35 @@
+---
+// Registers public/coi-sw.js so every page of the module is cross-origin isolated (needed by RunProject's
+// inline BrowserPod runs). Renders nothing when the module has no public/coi-sw.js. Put it first in <head>.
+// The first visit reloads once, after the worker activates. Bump SW_VERSION whenever coi-sw.js changes:
+// a worker with an old version is unregistered and replaced. ?coi-reset on any URL unregisters it.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+const enabled = existsSync(join(process.cwd(), 'public', 'coi-sw.js'));
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+{enabled && (
+  <script is:inline define:vars={{ swUrl: `${base}/coi-sw.js`, scope: `${base}/` }}>
+    (async () => {
+      const SW_VERSION = '4';
+      if (!('serviceWorker' in navigator)) return;
+      const wanted = new URL(`${swUrl}?v=${SW_VERSION}`, location.href).href;
+      const scopeUrl = new URL(scope, location.href).href;
+      const reset = new URLSearchParams(location.search).has('coi-reset');
+      const regs = await navigator.serviceWorker.getRegistrations();
+      const stale = regs.filter((r) => r.scope.startsWith(scopeUrl) && (reset || (r.active && r.active.scriptURL !== wanted)));
+      if (stale.length) {
+        await Promise.all(stale.map((r) => r.unregister()));
+        sessionStorage.removeItem('coi-reloaded');
+        const url = new URL(location.href); url.searchParams.delete('coi-reset');
+        location.replace(url.href);
+        return;
+      }
+      await navigator.serviceWorker.register(wanted, { scope, updateViaCache: 'none' });
+      if (window.crossOriginIsolated) { sessionStorage.removeItem('coi-reloaded'); return; }
+      await navigator.serviceWorker.ready;
+      if (!sessionStorage.getItem('coi-reloaded')) { sessionStorage.setItem('coi-reloaded', '1'); location.reload(); }
+    })();
+  </script>
+)}

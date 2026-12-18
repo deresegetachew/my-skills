@@ -16,3 +16,9 @@ export function region(src: string, name: string): string {
 export function withoutRegions(src: string): string {
   return src.split('\n').filter((l) => !MARKER.test(l)).join('\n').trim();
 }
+
+// import.meta.glob(..., { query: '?raw', import: 'default', eager: true }) → { "agent.ts": "...", ... }
+// (glob patterns must be literals in each page, so only the key cleanup is shared)
+export function byName(raw: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(Object.entries(raw).map(([path, src]) => [path.split('/').pop()!, String(src)]));
+}

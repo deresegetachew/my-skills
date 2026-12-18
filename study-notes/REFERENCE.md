@@ -43,30 +43,40 @@ Supported langs: `javascript`, `typescript`, `bash`, `text`, `json`, and any Shi
 ---
 
 ### `RunProject`
-"Run in browser" for one project folder in `<module>/code/`: opens the module's runner page in a new tab,
-where an embedded [BrowserCode](https://browsercode.io) IDE (file tree, editor, terminal) runs the project on
-[BrowserPod](https://browserpod.io), a Linux microVM in WebAssembly (Node 22; Python stdlib only, no pip).
+A lesson's code in one box, one tab per language, inside the text column. A language is either a **live
+project** (an embedded [BrowserCode](https://browsercode.io) IDE running on [BrowserPod](https://browserpod.io),
+a Linux microVM in WebAssembly) or a **notebook** (rendered whole with its saved outputs by `NotebookView`, plus
+Open in Colab). Pages built around it don't need code snippets: the code and its comments live in the box.
 
 ```astro
-<RunProject project="ts/course-3/3.3-state" files={Object.keys(tsFiles)} hint="..." />
+import nb from '../../../../code/course-3/3.1-tools/tools.ipynb?raw';   // imports before any statement
+const ts = byName(import.meta.glob(['../../../../code/ts/course-3/3.1-tools/*.{ts,json}',
+  '../../../../code/ts/course-3/3.1-tools/{.env.example,.npmrc}'], { query: '?raw', import: 'default', eager: true }));
+
+<RunProject projects={{
+  python: { notebook: nb, path: 'code/course-3/3.1-tools/tools.ipynb' },
+  typescript: { files: ts, open: 'weather.ts' },
+}} hint="..." />
+<RunProject files={ts} open="agent.ts" />          one live project, no tabs
 ```
 
-Props: `project` (path under `code/`), `files?` (names to list), `hint?`.
-
-**Module setup** (copy from the Udacity module):
-- `src/pages/run/[...project].astro`: one page per `code/{ts,py}/course-N/<lesson>/` folder. At build time it packs
-  the files into BrowserCode's share format (raw-deflated JSON `{ files: [{ path, content }] }`, base64url) and
-  embeds `https://browsercode.io/embed?view=files,editor,terminal#<hash>`. Files travel in the URL, so a private
-  repo is fine. Also links the full IDE (`/ide#<hash>`) and shows the "Powered by BrowserPod" credit the
-  BrowserPod Community Licence requires.
-- `public/run/coi-sw.js`: BrowserPod embeds need a cross-origin isolated page (COOP/COEP), which static hosts
-  such as GitHub Pages can't send. This service worker adds the headers, scoped to `/run/` only, so lessons keep
-  loading third-party resources normally. Bump `SW_VERSION` in the runner page when the worker changes; `?reset`
-  on a runner URL unregisters it.
-- A project runs its `start` (or `dev`) script on open: give every project one (a Python project gets a
-  `package.json` with `"start": "python3 main.py"`). Native npm binaries don't run: override `esbuild` with
-  `esbuild-wasm`. Keys go in `.env` (copy `.env.example`), never in committed files.
-- Projects keep a `check` script (`tsc --noEmit`) so committed code type-checks.
+- Tabs follow `CODE_LANGS` in `src/data/site.ts` and share CodeBlock's remembered choice (`code-lang`).
+- A live project loads when the box scrolls near (it boots a VM and runs `npm install`, so not on page load),
+  opens `open` first (BrowserCode opens the first file in the list), and runs its `start` (or `dev`) script.
+  The files travel in the URL hash (BrowserCode's share format: raw-deflated JSON, base64url), so nothing is
+  uploaded and a private repo is fine. **Full screen ↗** opens the same project on browsercode.io.
+- **Python is a notebook, not a live project:** BrowserPod's Python (preview) hangs on parts of the standard
+  library such as `json`. Course 3+ notebooks use the `openai` SDK (tool calling) with the key from Colab Secrets
+  (`OPENAI_API_KEY`, optional `OPENAI_BASE_URL`/`OPENAI_MODEL` for Gemini's free tier); model cells are tagged
+  `needs-llm` and keep the outputs of a Colab run.
+- **Isolation:** BrowserPod needs a cross-origin isolated page. `CrossOriginIsolation` (first in `<head>`, in
+  `LessonLayout`) registers `public/coi-sw.js`, which adds COOP/COEP on hosts that can't set headers (GitHub
+  Pages). The first visit reloads once. Third-party resources must send CORP/CORS headers (jsDelivr and Google
+  Fonts do). Bump `SW_VERSION` in `CrossOriginIsolation.astro` when the worker changes; `?coi-reset` on any URL
+  unregisters it. Modules without `public/coi-sw.js` are unaffected.
+- **Projects:** `code/ts/course-N/<lesson>/` with `start` (runs without a key), `check` (`tsc --noEmit`), an
+  `esbuild` → `esbuild-wasm` override (native binaries don't run), `.npmrc` (`audit=false`) and `.env.example`.
+  The licence asks for a "Powered by BrowserPod" credit, which the box shows.
 
 ---
 

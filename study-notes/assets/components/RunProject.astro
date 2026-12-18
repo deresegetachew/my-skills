@@ -1,32 +1,157 @@
 ---
-// "Run in browser" for one project folder in <module>/code/, e.g. project="ts/course-3/3.3-state".
-// Opens the module's runner page (src/pages/run/[...project].astro) in a new tab: an embedded BrowserCode
-// IDE (editor + terminal) running on BrowserPod, with the project's files. Needs that runner page and
-// public/run/coi-sw.js in the module; see REFERENCE.md → RunProject.
+// Runs a lesson's code inline: an embedded BrowserCode IDE (file tree, editor, terminal) on BrowserPod, a Linux
+// microVM in WebAssembly (Node 22; Python standard library only). Files travel in the URL hash in BrowserCode's
+// share format (raw-deflated JSON, base64url), so nothing is uploaded and a private repo is fine.
+//
+//   const py = byName(import.meta.glob([...], { query: '?raw', import: 'default', eager: true }));
+//   const ts = byName(import.meta.glob([...], ...));
+//   import nb from '../../../../code/course-3/3.1-tools/tools.ipynb?raw';
+//   <RunProject projects={{
+//     python: { notebook: nb, path: 'code/course-3/3.1-tools/tools.ipynb' },   // notebook, run in Colab
+//     typescript: { files: ts, open: 'agent.ts' },                                // live editor
+//   }} />
+//   <RunProject files={ts} open="agent.ts" />                       one language, no tabs
+//
+// A language can be a live project (files → BrowserCode editor) or a notebook (rendered whole with its saved
+// outputs by NotebookView, plus Open in Colab). Use a notebook where BrowserPod can't run the code: its
+// Python (preview) hangs on parts of the standard library such as json.
+//
+// Tabs follow CODE_LANGS in src/data/site.ts (like CodeBlock) and share its remembered choice ('code-lang').
+// Only the selected language loads, when the box scrolls near. Each project runs its `start` script on load.
+// Needs a cross-origin isolated page (CrossOriginIsolation.astro + public/coi-sw.js); without it, Full screen ↗.
+import { deflateRawSync } from 'node:zlib';
+import NotebookView from './NotebookView.astro';
+
+type Project = { files: Record<string, string>; open?: string } | { notebook: string; path: string };
 interface Props {
-  project: string;
-  files?: string[];     // file names to list (optional)
+  projects?: Record<string, Project>;   // language id → project
+  files?: Record<string, string>;       // single project (no tabs)
+  open?: string;
+  lang?: string;                        // language id of the single project
   hint?: string;
+  height?: number;
 }
-const { project, files = [], hint } = Astro.props;
-const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+interface LangConfig { id: string; label: string }
+
+const DEFAULT_LANGS: LangConfig[] = [{ id: 'python', label: 'Python' }, { id: 'typescript', label: 'TypeScript' }];
+const siteMods = import.meta.glob('/src/data/site.ts', { eager: true }) as Record<string, { CODE_LANGS?: LangConfig[] }>;
+const LANGS: LangConfig[] = Object.values(siteMods)[0]?.CODE_LANGS ?? DEFAULT_LANGS;
+
+const { projects, files, open, lang = 'typescript', hint, height = 600 } = Astro.props;
+const all: Record<string, Project> = projects ?? (files ? { [lang]: { files, open } } : {});
+const rank = (id: string) => { const i = LANGS.findIndex((l) => l.id === id); return i === -1 ? 99 : i; };
+
+const panes = Object.entries(all).sort(([a], [b]) => rank(a) - rank(b)).map(([id, p]) => {
+  const label = LANGS.find((l) => l.id === id)?.label ?? id;
+  if ('notebook' in p) return { id, label, notebook: p.notebook, path: p.path, embed: '', ide: '' };
+  const ordered = Object.entries(p.files).sort(([a], [b]) => Number(b === p.open) - Number(a === p.open));
+  const payload = { files: ordered.map(([path, content]) => ({ path, content })) };
+  const hash = deflateRawSync(Buffer.from(JSON.stringify(payload)), { level: 9 }).toString('base64url');
+  return {
+    id,
+    label,
+    notebook: '',
+    path: '',
+    embed: `https://browsercode.io/embed?view=files,editor,terminal&theme=auto#${hash}`,
+    ide: `https://browsercode.io/ide#${hash}`,
+  };
+});
+const tabbed = panes.length > 1;
 ---
-<div class="run-project">
+<div class="run-project" data-langs={panes.map((p) => p.id).join(' ')}>
   <div class="rp-bar">
-    <span class="rp-files">{files.length ? [...files].sort().join(' · ') : project}</span>
-    <a class="rp-btn" href={`${base}/run/${project}/`} target="_blank" rel="noopener">Run in browser ↗</a>
+    {tabbed
+      ? <span class="rp-tabs" role="tablist">{panes.map((p, i) => (
+          <button type="button" role="tab" class="rp-tab" data-lang={p.id} aria-selected={i === 0 ? 'true' : 'false'}>{p.label}</button>
+        ))}</span>
+      : <span class="rp-label">{panes[0]?.label}</span>}
+    {panes.map((p, i) => p.ide && (
+      <a class="rp-btn" data-lang={p.id} href={p.ide} target="_blank" rel="noopener" hidden={i !== 0}>Full screen ↗</a>
+    ))}
   </div>
   {hint && <p class="rp-hint">{hint}</p>}
+  {panes.map((p, i) => p.notebook
+    ? <div class="rp-frame rp-notebook" data-lang={p.id} data-loaded="1" hidden={i !== 0} style={`max-height:${height}px`}>
+        <NotebookView notebook={p.notebook} path={p.path} />
+      </div>
+    : <div class="rp-frame" data-lang={p.id} data-embed={p.embed} hidden={i !== 0} style={`height:${height}px`}>
+        <p class="rp-wait">The editor loads when you scroll here.</p>
+      </div>
+  )}
+  <p class="rp-credit">Runs in your browser. Powered by <a href="https://browserpod.io" target="_blank" rel="noopener">BrowserPod</a>.</p>
 </div>
 
 <style>
   .run-project { border: 1px solid var(--border, #d1d5db); border-radius: var(--r, 6px); padding: .6rem .75rem; margin: 1rem 0; }
   .rp-bar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-  .rp-files { flex: 1; font-family: monospace; font-size: .75rem; color: var(--text-muted, #6b7280); min-width: 0; overflow-wrap: anywhere; }
+  .rp-tabs { display: flex; gap: .25rem; flex: 1; }
+  .rp-label { flex: 1; font-size: .8rem; }
+  .rp-tab {
+    background: transparent; border: 1px solid transparent; color: var(--text-muted, #6b7280); cursor: pointer;
+    border-radius: 4px; padding: .2rem .6rem; font-size: .8rem; font-family: inherit;
+  }
+  .rp-tab[aria-selected='true'] { color: inherit; border-color: var(--border, #d1d5db); }
   .rp-btn {
     border: 1px solid var(--border, #d1d5db); color: inherit; text-decoration: none;
-    border-radius: 4px; padding: .25rem .6rem; font-size: .8rem; white-space: nowrap;
+    border-radius: 4px; padding: .2rem .6rem; font-size: .8rem; white-space: nowrap;
   }
-  .rp-btn:hover { border-color: currentColor; }
-  .rp-hint { font-size: .8rem; margin: .4rem 0 0; color: var(--text-muted, #6b7280); }
+  .rp-btn:hover, .rp-tab:hover { border-color: currentColor; }
+  .rp-hint, .rp-credit { font-size: .8rem; margin: .4rem 0 0; color: var(--text-muted, #6b7280); }
+  .rp-frame { margin-top: .6rem; }
+  .rp-notebook { overflow: auto; }
+  .rp-frame :global(iframe) { width: 100%; height: 100%; border: 0; border-radius: 4px; display: block; }
+  .rp-frame :global(.rp-wait) { font-size: .8rem; color: var(--text-muted, #6b7280); }
 </style>
+
+<script>
+  const KEY = 'code-lang';   // shared with CodeBlock, so both remember the same language
+
+  // Load a language's editor the first time it is shown; later switches keep its state.
+  function load(frame: HTMLElement) {
+    if (frame.dataset.loaded) return;
+    frame.dataset.loaded = '1';
+    if (!window.crossOriginIsolated) {
+      frame.innerHTML = '<p class="rp-wait">This browser can\'t run it inline here: use Full screen ↗.</p>';
+      return;
+    }
+    const iframe = document.createElement('iframe');
+    iframe.src = frame.dataset.embed!;
+    iframe.allow = 'cross-origin-isolated; clipboard-write';
+    iframe.title = 'BrowserCode';
+    frame.replaceChildren(iframe);
+  }
+
+  function show(box: HTMLElement, lang: string, visible: boolean) {
+    if (!(box.dataset.langs ?? '').split(' ').includes(lang)) return;
+    box.querySelectorAll<HTMLElement>('[data-lang]').forEach((el) => {
+      if (el.classList.contains('rp-tab')) el.setAttribute('aria-selected', String(el.dataset.lang === lang));
+      else el.hidden = el.dataset.lang !== lang;
+    });
+    if (visible) load(box.querySelector<HTMLElement>(`.rp-frame[data-lang="${lang}"]`)!);
+  }
+
+  const boxes = [...document.querySelectorAll<HTMLElement>('.run-project')];
+  const near = new Set<HTMLElement>();
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(KEY); } catch {}
+  if (saved) boxes.forEach((b) => show(b, saved!, false));
+
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const box = e.target as HTMLElement;
+      seen.unobserve(box);
+      near.add(box);
+      load(box.querySelector<HTMLElement>('.rp-frame:not([hidden])')!);
+    }
+  }, { rootMargin: '300px' });
+  boxes.forEach((b) => seen.observe(b));
+
+  document.querySelectorAll<HTMLButtonElement>('.rp-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const lang = tab.dataset.lang!;
+      boxes.forEach((b) => show(b, lang, near.has(b)));
+      try { localStorage.setItem(KEY, lang); } catch {}
+    });
+  });
+</script>
