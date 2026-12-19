@@ -39,9 +39,11 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    open a link to a design tool, so when the human's design lives in one, copy its files into the repo first, index
    them (which design governs which screen) and copy them again whenever the human changes the design.
 3. **Start** it: `crew start --role <role> --brief <file> --branch <b>`. `--branch` names the branch a builder
-   creates or a reviewer checks out; researchers and designers may omit it. A job that reads or runs the product
-   (a design check, an audit, a journey test) needs a branch made from the current main: without one it can land on
-   an old checkout and report on code that no longer exists. Give it a role that has a shell and a browser. Parallel edits need separate worktrees;
+   creates or a reviewer checks out; researchers and designers may omit it.
+   A job that reads or runs the product (a design check, an audit, a journey test) needs a branch made from the
+   current main: without one it can land on an old checkout and report on code that no longer exists. Give it a
+   role that has a shell and a browser.
+   Parallel edits need separate worktrees;
    settle shared names and interfaces before writing parallel briefs. One change is one assignment, including its
    tests; don't split implement, test and review into separate handoffs. Use a `test-writer` before the builder
    only when the tests are the specification: a bug to reproduce first, or a safety rule whose acceptance tests
