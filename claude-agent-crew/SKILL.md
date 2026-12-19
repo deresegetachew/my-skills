@@ -35,9 +35,13 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    discussing a proposal does not authorize building it.
 2. **Brief** it from `roles/<role>.md`. A brief is all the worker knows: the outcome and how it is checked, the
    human's constraints copied word for word, settled decisions (check the facts they rest on), and where to stop.
-   Point at files; don't paste them.
+   Point at files; don't paste them. A brief for a screen names the design file's path in the repo. A worker cannot
+   open a link to a design tool, so when the human's design lives in one, copy its files into the repo first, index
+   them (which design governs which screen) and copy them again whenever the human changes the design.
 3. **Start** it: `crew start --role <role> --brief <file> --branch <b>`. `--branch` names the branch a builder
-   creates or a reviewer checks out; researchers and designers may omit it. Parallel edits need separate worktrees;
+   creates or a reviewer checks out; researchers and designers may omit it. A job that reads or runs the product
+   (a design check, an audit, a journey test) needs a branch made from the current main: without one it can land on
+   an old checkout and report on code that no longer exists. Give it a role that has a shell and a browser. Parallel edits need separate worktrees;
    settle shared names and interfaces before writing parallel briefs. One change is one assignment, including its
    tests; don't split implement, test and review into separate handoffs. Use a `test-writer` before the builder
    only when the tests are the specification: a bug to reproduce first, or a safety rule whose acceptance tests
@@ -78,7 +82,11 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 8. **Look at UI changes yourself** before merging: phone and desktop screenshots beside the design (the builder's
    own design-check script can be rerun). A builder's "visuals match" and a test that reads CSS text are not proof;
    in the pilot both passed while the phone page lost its status chip. Ask for checks in a real browser
-   (`isVisible()` at each width).
+   (`isVisible()` at each width). Green tests and a code review say nothing about whether a screen matches its
+   design: in the pilot a whole set of screens merged that way and the human found the mismatch on staging. No screen
+   change merges without a design check against the design file, and you open the screen on staging after it deploys.
+   Keep screen changes small enough to check one screen at a time, and have them built from shared components that
+   mirror the design, so a fix on one screen does not break another.
 9. **Merge** when review is clean, audits find nothing and CI is green, through the rule on main; you are the only
    one who merges. Rerun an unrelated flaky test once; a second failure is a task. If CI stays red for a reason
    outside the change (runner, quota, infrastructure), tell the human; never merge red.
