@@ -98,21 +98,24 @@ Value Objects MUST:
 ### `domain-behaviour-not-shapes`
 **The domain holds things that have rules, not bare data shapes.**
 
-A file in `domain/` that exports only an `interface` or a `type` is a smell: a shape cannot refuse a wrong value.
+A file in `domain/` that exports only an `interface` or a `type` is a finding, unless it is one of the exceptions
+below: a shape cannot refuse a wrong value.
 
 Rules:
 - A concept with a rule (a limit, a format, an allowed transition, fields that must agree) is an entity or a value
   object: a class that checks itself on creation and offers methods for what may change.
 - Data that only crosses a boundary is not domain: a request or response shape belongs to the application layer
-  (a view, a DTO), and what a port takes or returns is declared beside that port.
-- Allowed in `domain/` without behaviour: port interfaces, identifiers, and a closed set of named values (a union
-  or a const list with its type), provided something in the domain uses it to decide.
-- Do not split one concept into many small type files to satisfy one-thing-per-file; if five types describe one
-  thing, that thing is one class.
-- Test: delete the file's types and write `unknown`. If no rule is lost, it was never domain.
+  (a view, a DTO), and what a port takes or returns is declared in the port's own file.
+- Allowed in `domain/` without behaviour: port interfaces with the types they take and return, branded identifier
+  types, domain events (immutable records of a fact), and closed unions that domain code branches on (named values
+  or result variants).
+- Section 7b limits classes and functions, not types: a concept's types sit in the file of its class
+  (`file-class-alone`). If five types describe one thing, that thing is one class.
+- Test, for any other type-only file: if replacing its types with `unknown` removes no runtime check, it is not
+  domain. Move it or make it a class.
 
-Right: `BrandName` (a class: trims, refuses empty and over 80 characters, compares without regard to case).
-Wrong: `brand-name.ts` exporting `type BrandName = string`, with the length check in a controller schema.
+Right: `SceneTitle` (a class: trims, refuses empty and over 80 characters, compares without regard to case).
+Wrong: `scene-title.ts` exporting `type SceneTitle = string`, with the length check in a controller schema.
 
 ---
 
@@ -190,30 +193,31 @@ A command can be built anywhere: a controller, a queue job, a webhook, another h
 the controller covers only the first. So the check belongs to the handler, and it runs whoever sent the command.
 
 Rules:
-- Every command and query has a schema in the same folder (`create-brand.command.ts`, `create-brand.schema.ts`).
-- The handler class carries a decorator that validates the runtime values with that schema before `execute` runs:
-  `@ValidateWith(createBrandSchema)`. One shared decorator for the whole application layer; handlers do not
-  parse by hand. The decorator goes on the HANDLER class, never on a controller method.
-- The decorator must do the check itself, at the handler: it wraps `execute` (or the command and query bus calls
-  it for every handler), parses the command with the schema, and only then runs the handler. Attaching the schema
-  as metadata for an HTTP interceptor to read does NOT satisfy this rule: an interceptor sees the request body of a
-  route, not the command, and never runs for a job, a webhook or a handler calling another.
-- Proof is a test, not the decorator's presence: calling `handler.execute(badCommand)` directly, with no HTTP
-  request anywhere, raises the validation error.
-- A failed check stops the handler and raises the application's typed validation error (`{code, message, fix}`),
-  which the interface layer turns into a 400 and a job runner into a failed job. It is never swallowed.
-- The schema checks shape and application-level limits (lengths, formats, allowed values). Rules of the business
-  stay in the domain object, which still validates itself on creation.
+- Every command and query has a schema in the same folder (`create-scene.command.ts`, `create-scene.schema.ts`).
+  A query with no parameters uses an empty object schema.
+- The command carries one property, `input`, typed from the schema:
+  `constructor(public readonly input: z.input<typeof createSceneSchema>)`. No list of positional arguments, which
+  can be passed in the wrong order. With `Command<T>` from `@nestjs/cqrs`, `T` is the result type, never the payload.
+- The handler class carries `@ValidateWith(createSceneSchema)`. The decorator goes on the HANDLER class, never on a
+  controller method, and it does the check itself: it replaces `execute` on the handler's prototype with a function
+  that parses `command.input` with the schema and only then calls the original with the parsed value. A check done
+  by the bus, a pipe or an HTTP interceptor does not satisfy this rule: none of them runs when a job, a webhook or
+  another handler calls the handler.
+- The decorator patches `prototype.execute` in place and returns nothing (never a new class), so decorator order
+  does not matter and the class name and Nest metadata are kept. The wrapper is an `async function`, not an arrow,
+  and calls `original.apply(this, [parsed])`, so `this` is the handler and a failed check is a rejected promise.
+- A failed check stops the handler and raises the application's typed validation error, naming the field. The
+  interface layer turns it into a 400 and a job runner into a failed job. It is never swallowed.
+- The schema checks shape and application-level limits (lengths, formats, allowed values). Schemas for commands use
+  no transforms; if one must, the handler's parameter type is `z.output<…>`. Rules of the business stay in the domain
+  object, which still validates itself on creation.
+- One source of truth, so the path from sender to handler cannot go stale: every sender builds `input` against the
+  schema's type, so the compiler flags a sender that no longer fits after a field is added, renamed or tightened,
+  and anything that slips through fails at the handler with the field named, not deep in the domain.
 - A controller may also check the request body to give the person a field-level message early. That does not
-  replace the handler's check, and the two use the same schema where the shapes match.
-- One source of truth, so the path from sender to handler cannot go stale:
-  - the command's fields are the schema's type (`z.infer<typeof createBrandSchema>`), built from one object, not
-    from a list of positional arguments that can be passed in the wrong order;
-  - a sender that maps its own input to the command (a controller mapping a request body, a job mapping its
-    payload) is type-checked against that type at compile time, and checked again by the handler at run time;
-  - when a field is added, renamed or tightened, the schema changes in one place: the compiler flags every sender
-    that no longer fits, and any that slips through fails at the handler with a named field, not deep in the domain.
-- Each handler has a test that sends it a command that breaks the schema and sees the validation error.
+  replace the handler's check, and it uses the same schema where the shapes match.
+- Proof is a test, not the decorator's presence: each handler has a test that calls `handler.execute(badCommand)`
+  directly, with no HTTP request anywhere, and gets the validation error.
 - No comment may stand in for a check: "checked already" in a command is a finding.
 
 Flow:
@@ -223,15 +227,15 @@ Controller | Job | Webhook | Handler  →  Command  →  @ValidateWith  →  Han
 
 Right:
 ```ts
-@CommandHandler(CreateBrandCommand)
-@ValidateWith(createBrandSchema)
-export class CreateBrandHandler implements ICommandHandler<CreateBrandCommand> { … }
+@CommandHandler(CreateSceneCommand)
+@ValidateWith(createSceneSchema)
+export class CreateSceneHandler implements ICommandHandler<CreateSceneCommand> { … }
 ```
 Wrong:
 ```ts
-// brands.controller.ts validates the body; the handler trusts whatever arrives
-@CommandHandler(CreateBrandCommand)
-export class CreateBrandHandler { execute(command) { /* uses command.name unchecked */ } }
+// scenes.controller.ts validates the body; the handler trusts whatever arrives
+@CommandHandler(CreateSceneCommand)
+export class CreateSceneHandler { execute(command) { /* uses command fields unchecked */ } }
 ```
 
 ---
@@ -240,12 +244,18 @@ export class CreateBrandHandler { execute(command) { /* uses command.name unchec
 **A class that logs names itself.**
 
 Rules:
-- Every handler, service, consumer and adapter that writes a log line owns its logger, created with its own class:
-  `private readonly logger = new Logger(CreateBrandHandler.name);`
+- Every class outside `domain/` that writes a log line owns its logger, the NestJS `Logger` from `@nestjs/common`:
+  `private readonly logger = new Logger(CreateSceneHandler.name);`. The domain does not log.
 - Never a string literal (`new Logger('billing')`): a module name does not say which class wrote the line, and it
   goes stale when the class moves.
-- Never a logger shared between classes or imported from another file.
-- A handler logs at least its failure path, with the ids needed to find the case (never personal data or secrets).
+- Never a logger instance exported from another file or shared between classes.
+- An abstract base class uses `protected readonly logger = new Logger(this.constructor.name)`, so each subclass
+  logs under its own name.
+- If the build minifies, keep class names (`keepNames` / `keep_classnames`).
+- A handler that catches an error logs it once, with the ids needed to find the case (never personal data or
+  secrets), before rethrowing or returning a failure. Errors it does not catch are logged by the global filter.
+
+The application layer may import `Logger` and the CQRS decorators from the framework; nothing else from it.
 
 ---
 
@@ -408,7 +418,7 @@ Infrastructure:
 ### `controllers-thin`
 Controllers:
 - Parse input
-- Call use cases
+- Send commands and queries
 - Map output
 
 Controllers must NOT:
@@ -450,6 +460,9 @@ Rules:
 - **Repositories**: `scenes.repository.ts`, `typeorm-scenes.repository.ts`
 - **Modules**: `scenes.module.ts`, `persistence.module.ts`
 - **Entities**: `scene.entity.ts`, `language.entity.ts`
+- **Commands and queries**: `create-scene.command.ts`, `get-scene.query.ts`
+- **Schemas**: `create-scene.schema.ts` (beside its command or query)
+- **Handlers**: `create-scene.handler.ts` (beside its command or query)
 - **DTOs**: `create-scene.dto.ts`, `update-language.dto.ts`
 
 **Never use camelCase or PascalCase for file names** in NestJS projects (e.g., ❌ `CreateScene.ts`, ❌ `scenesRepository.ts`).
@@ -513,6 +526,7 @@ Every port must have:
 - No DB access outside repositories
 - No circular dependencies across layers
 - No leaking persistence models into domain
+- No handler that runs a command or query it has not validated (`app-command-validated-at-handler`)
 - No second class, and no stray functions, in a file (section 7b)
 - No slow or unbounded work (model calls, file processing, third-party fan-out) awaited inside an HTTP request
 - No network call inside a database transaction; cross-system effects go through an outbox and a durable queue
@@ -528,6 +542,10 @@ Every port must have:
 Before marking work complete:
 
 - [ ] Domain has zero framework imports
+- [ ] Every command and query handler carries `@ValidateWith(schema)`, and has a test that calls `execute` with an
+      invalid command and gets the validation error
+- [ ] Every class that logs uses `new Logger(ItsOwnClass.name)`: no string literal, no shared logger
+- [ ] No file under `domain/` exports only types, except ports, identifiers, closed unions and domain events
 - [ ] Value Objects are immutable and validated
 - [ ] Aggregates define clear boundaries
 - [ ] Ports exist for all external dependencies
@@ -584,20 +602,34 @@ export class TypeOrmScenesRepository implements ScenesRepository {
 }
 ```
 
-### Use Case Registration (Application)
-Use Cases are registered as providers. Inject dependencies using the port token.
+### A Command and Its Handler (Application)
+A command carries one `input`; its schema sits beside it; the handler validates, logs under its own name, and
+injects ports by token.
 
 ```typescript
-// app/use-cases/create-scene.use-case.ts
-@Injectable()
-export class CreateSceneUseCase {
+// application/commands/create-scene.schema.ts
+export const createSceneSchema = z.object({ id: z.string().min(1), title: z.string().min(1).max(80) });
+
+// application/commands/create-scene.command.ts
+export class CreateSceneCommand extends Command<void> {
+  constructor(public readonly input: z.input<typeof createSceneSchema>) {
+    super();
+  }
+}
+
+// application/commands/create-scene.handler.ts
+@CommandHandler(CreateSceneCommand)
+@ValidateWith(createSceneSchema)
+export class CreateSceneHandler implements ICommandHandler<CreateSceneCommand> {
+  private readonly logger = new Logger(CreateSceneHandler.name);
+
   constructor(
     @Inject(SCENES_REPOSITORY)
     private readonly scenesRepo: ScenesRepository,
   ) {}
 
-  async execute(dto: CreateSceneDto): Promise<void> {
-    const scene = Scene.create(dto);
+  async execute(input: z.output<typeof createSceneSchema>): Promise<void> {
+    const scene = Scene.create(input);
     await this.scenesRepo.save(scene);
   }
 }
@@ -608,8 +640,9 @@ Use the `provide`/`useClass` pattern to link tokens to implementations.
 
 ```typescript
 @Module({
+  imports: [CqrsModule],
   providers: [
-    CreateSceneUseCase,
+    CreateSceneHandler,
     {
       provide: SCENES_REPOSITORY,
       useClass: TypeOrmScenesRepository,
