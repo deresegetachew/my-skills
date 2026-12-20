@@ -215,6 +215,56 @@ describe("crew run", () => {
     await Bun.sleep(50);
   });
 
+  for (const [signal, exit] of [["SIGHUP", 129], ["SIGTERM", 143]] as const) {
+    test(`the Job line is printed as soon as the job has started; ${signal} then ends run and its wait, not the job`, async () => {
+      const t = setup(`sleep 30\necho '{"result":"Status: DONE"}'`);
+      const proc = Bun.spawn([process.execPath, CREW_TS, "run", "--role", "reviewer", "--brief", t.brief, "--timeout", "25s"], {
+        cwd: t.repo,
+        env: t.env,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+
+      // The first line arrives while the job is still running, long before the 25 s wait ends.
+      const reader = proc.stdout.getReader();
+      const decoder = new TextDecoder();
+      let seen = "";
+      const giveUp = Date.now() + 15_000;
+      while (!seen.includes("\n") && Date.now() < giveUp) {
+        const chunk = await Promise.race([reader.read(), Bun.sleep(500).then(() => null)]);
+        if (chunk === null) continue;
+        if (chunk.done) break;
+        seen += decoder.decode(chunk.value);
+      }
+      const id = jobIds(t)[0] ?? "";
+      expect(id).not.toBe("");
+      expect(seen).toBe(`Job: ${id}\n`);
+      expect(jobStatus(t, id)).toBe("running");
+
+      await Bun.sleep(300); // let the wait step start
+      proc.kill(signal);
+      expect(await proc.exited).toBe(exit);
+      await Bun.sleep(100);
+      const ps = Bun.spawnSync(["ps", "-ww", "-eo", "args="], { stdout: "pipe" }).stdout.toString();
+      const mine = ps.split("\n").filter((l) => l.includes(id) && !l.includes(" _exec "));
+      expect(mine.filter((l) => l.includes(CREW_TS))).toEqual([]);
+      expect(jobStatus(t, id)).toBe("running");
+
+      expect(crew(t, ["cancel", id]).exitCode).toBe(0);
+      await Bun.sleep(50);
+    }, 30_000);
+  }
+
+  test("--json keeps stdout to the one object: the early Job line goes to stderr", () => {
+    const t = setupReport("Status: DONE\nok");
+    const res = crew(t, ["run", "--role", "reviewer", "--brief", t.brief, "--json"]);
+    expect(res.exitCode).toBe(0);
+    const id = jobIds(t)[0] ?? "";
+    expect((JSON.parse(res.stdout) as { id: string }).id).toBe(id);
+    expect(res.stderr.split("\n")[0]).toBe(`Job: ${id}`);
+  });
+
   test("a failed job exits 3 with Status: ERROR on the second line", () => {
     const t = setup(`echo "boom: quota exceeded" >&2\nexit 1`);
 

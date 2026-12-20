@@ -12,6 +12,14 @@ export interface GhResult {
 
 export type GhFn = (args: string[]) => GhResult;
 
+const GH_TIMEOUT_MS = 60_000;
+
+/** How long one `gh` call may take. 0 is not "no timeout": anything but a positive number gives the default. */
+export function ghTimeoutMs(): number {
+  const ms = envMs("CREW_GH_TIMEOUT_MS", GH_TIMEOUT_MS);
+  return ms > 0 ? ms : GH_TIMEOUT_MS;
+}
+
 /** Runs the real `gh` from PATH with a hard timeout (CREW_GH_TIMEOUT_MS, default 60 s). */
 export const realGh: GhFn = (args) => {
   try {
@@ -19,7 +27,7 @@ export const realGh: GhFn = (args) => {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      timeout: envMs("CREW_GH_TIMEOUT_MS", 60_000),
+      timeout: ghTimeoutMs(),
       killSignal: "SIGKILL",
     });
     if (res.exitCode === null || res.exitedDueToTimeout === true) {

@@ -42,10 +42,11 @@ async function crew(args: string[]): Promise<Step> {
 
 /** Ctrl-C or a kill ends the step in progress too; the job itself keeps running and can be waited on again. */
 function stopStepOnSignal(): void {
-  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  // SIGHUP: the terminal or the ssh session that started `run` went away.
+  for (const [signal, exit] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
     process.on(signal, () => {
       activeStep?.kill("SIGKILL");
-      process.exit(signal === "SIGINT" ? 130 : 143);
+      process.exit(exit);
     });
   }
 }
@@ -83,10 +84,10 @@ function trimBlankEdges(lines: string[]): string[] {
   return lines.slice(from, to);
 }
 
-/** The screen for a finished job: job id, Status line, conflicts, then the rest (capped unless `full`). */
+/** The screen for a finished job, below its `Job:` line: Status line, conflicts, then the rest (capped unless `full`). */
 export function formatReport(id: string, report: string, full: boolean): string[] {
   const parts = splitReport(report);
-  const out = [`Job: ${id}`, parts.status, ...parts.conflicts];
+  const out = [parts.status, ...parts.conflicts];
   // A `Next:` line ends the report of a job that needs attention: it is never cut.
   const rest = [...parts.rest];
   const next = /^Next: /.test(rest[rest.length - 1] ?? "") ? rest.pop() : undefined;
@@ -167,7 +168,7 @@ function printStillRunning(id: string, o: RunOptions): number {
   if (o.json) {
     console.log(JSON.stringify({ id, status: "RUNNING", exit: 2, conflicts: null, report: null, next }));
   } else {
-    console.log([`Job: ${id}`, `Status: RUNNING (${why})`, `Next: ${next}`].join("\n"));
+    console.log([`Status: RUNNING (${why})`, `Next: ${next}`].join("\n"));
   }
   return 2;
 }
@@ -197,6 +198,9 @@ export async function cmdRun(args: string[]): Promise<number | "help"> {
   const start = await crew(o.startArgs);
   const id = /Started job (\S+)/.exec(start.stdout)?.[1];
   if (start.code !== 0 || !id) return passOn(start);
+  // Said at once, before the wait: a `run` that is killed has already told its caller which job to wait on.
+  // With --json stdout stays one object, so the line goes to stderr.
+  (o.json ? process.stderr : process.stdout).write(`Job: ${id}\n`);
 
   const wait = await crew(["wait", id, "--timeout", `${o.waitMs}ms`]);
   if (wait.code === 2) return printStillRunning(id, o);

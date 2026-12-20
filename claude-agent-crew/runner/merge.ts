@@ -37,6 +37,8 @@ export interface PrView {
   state: string;
   isDraft: boolean;
   head: string;
+  /** The pull request's branch name; "" when gh did not say. */
+  branch: string;
   checks: Check[];
 }
 
@@ -80,13 +82,34 @@ function parseCheck(raw: unknown): Check | null {
   };
 }
 
-/** GitHub can list a check once per run of its workflow: only the latest one counts, as on the pull request page. */
+const WORST_FIRST: Record<CheckState, number> = { pending: 3, fail: 2, skipped: 1, pass: 0 };
+
+/** When a run started, or null when gh gave no usable time (missing, empty, or the zero time of a queued run). */
+function startedMs(check: Check): number | null {
+  const ms = Date.parse(check.startedAt);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+/**
+ * Whether `a` is the entry that counts, of two entries for the same check. A pending entry always counts over a
+ * finished one, whatever the times say. Of two finished entries the later one counts; when the times are equal or
+ * one of them is unknown, the worse result counts, so a pass never hides a failure it cannot be shown to follow.
+ */
+function countsOver(a: Check, b: Check): boolean {
+  if ((a.state === "pending") !== (b.state === "pending")) return a.state === "pending";
+  const at = startedMs(a);
+  const bt = startedMs(b);
+  if (at !== null && bt !== null && at !== bt) return at > bt;
+  return WORST_FIRST[a.state] > WORST_FIRST[b.state];
+}
+
+/** GitHub can list a check once per run of its workflow: one entry per check counts (see `countsOver`). */
 function latestPerCheck(checks: Check[]): Check[] {
   const latest = new Map<string, Check>();
   for (const check of checks) {
     const key = `${check.workflow}\u0000${check.name}`;
     const seen = latest.get(key);
-    if (!seen || check.startedAt >= seen.startedAt) latest.set(key, check);
+    if (!seen || countsOver(check, seen)) latest.set(key, check);
   }
   return [...latest.values()];
 }
@@ -105,15 +128,21 @@ export function parsePrView(raw: unknown): PrView | null {
     checks.push(check);
   }
   const number = typeof pr.number === "number" ? String(pr.number) : "";
-  return { number, state, isDraft: pr.isDraft === true, head, checks: latestPerCheck(checks) };
+  return { number, state, isDraft: pr.isDraft === true, head, branch: asString(pr.headRefName), checks: latestPerCheck(checks) };
 }
 
 export function checkLabel(check: Check): string {
   return check.workflow ? `${check.workflow} / ${check.name}` : check.name;
 }
 
+/** `required` is a check's "workflow / name", or its bare name. */
 function isRequired(check: Check, required: string): boolean {
   return check.name === required || checkLabel(check) === required;
+}
+
+/** The checks a --require name matches, as "workflow / name": more than one means the name is ambiguous. */
+function candidates(checks: Check[], required: string): string[] {
+  return [...new Set(checks.filter((c) => isRequired(c, required)).map(checkLabel))];
 }
 
 export interface Verdict {
@@ -171,8 +200,22 @@ function seeCi(o: MergeOptions): string {
 }
 
 async function fetchPr(o: MergeOptions, d: MergeDeps): Promise<PrView> {
-  const args = ["pr", "view", o.pr, "--json", "number,state,isDraft,headRefOid,statusCheckRollup", ...repoArgs(o.repo)];
+  const args = ["pr", "view", o.pr, "--json", "number,state,isDraft,headRefOid,headRefName,statusCheckRollup", ...repoArgs(o.repo)];
   return ghJson(d.gh, args, parsePrView, `reading pull request ${o.pr} and its checks`, d.sleep);
+}
+
+/** A bare name that fits checks of more than one workflow could be satisfied by the wrong one: refuse it. */
+function assertRequireUnambiguous(o: MergeOptions, pr: PrView): void {
+  for (const name of o.required) {
+    const found = candidates(pr.checks, name);
+    if (found.length > 1) {
+      throw blocked(
+        "AMBIGUOUS_REQUIRE",
+        `--require "${name}" matches checks in more than one workflow: ${found.map((l) => `"${l}"`).join(", ")}. Nothing was merged.`,
+        `Name the one that must pass as "workflow / name", for example --require "${found[found.length - 1]}", then run the command again.`,
+      );
+    }
+  }
 }
 
 function assertMergeable(o: MergeOptions, pr: PrView, expectedHead: string): void {
@@ -193,21 +236,37 @@ function assertMergeable(o: MergeOptions, pr: PrView, expectedHead: string): voi
 
 const FAILED_RUN = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
 
-function parseFailedRunIds(raw: unknown): number[] | null {
+interface FailedRun {
+  id: number;
+  /** 1 for a run that was never rerun; GitHub counts up with each rerun. */
+  attempt: number;
+}
+
+function parseFailedRuns(raw: unknown): FailedRun[] | null {
   if (!Array.isArray(raw)) return null;
-  const ids: number[] = [];
+  const runs: FailedRun[] = [];
   for (const item of raw) {
     const run = asRecord(item);
     if (!run || typeof run.databaseId !== "number") return null;
     const conclusion = asString(run.conclusion).toLowerCase();
-    if (asString(run.status).toLowerCase() === "completed" && FAILED_RUN.has(conclusion)) ids.push(run.databaseId);
+    if (asString(run.status).toLowerCase() === "completed" && FAILED_RUN.has(conclusion)) {
+      runs.push({ id: run.databaseId, attempt: typeof run.attempt === "number" ? run.attempt : 1 });
+    }
   }
-  return ids;
+  return runs;
 }
 
-async function failedRunIds(o: MergeOptions, d: MergeDeps, head: string): Promise<number[]> {
-  const args = ["run", "list", "--commit", head, "--json", "databaseId,status,conclusion,workflowName", "--limit", "100", ...repoArgs(o.repo)];
-  return ghJson(d.gh, args, parseFailedRunIds, `listing the workflow runs of ${head}`, d.sleep);
+/** The failed workflow runs of the pull request's branch at this head (not runs of the same commit elsewhere). */
+async function failedRuns(o: MergeOptions, d: MergeDeps, pr: PrView): Promise<FailedRun[]> {
+  const branch = pr.branch ? ["--branch", pr.branch] : [];
+  const args = ["run", "list", "--commit", pr.head, ...branch, "--json", "databaseId,status,conclusion,workflowName,attempt", "--limit", "100", ...repoArgs(o.repo)];
+  return ghJson(d.gh, args, parseFailedRuns, `listing the workflow runs of ${pr.head}`, d.sleep);
+}
+
+/** A commit gets one rerun: "" when every failed run is at its first attempt, else which run already used it. */
+function rerunAlreadyUsed(runs: FailedRun[]): string {
+  const again = runs.filter((r) => r.attempt > 1);
+  return again.length === 0 ? "" : again.map((r) => `run ${r.id} is at attempt ${r.attempt}`).join(", ");
 }
 
 function rerunFailedJobs(o: MergeOptions, d: MergeDeps, runIds: number[]): void {
@@ -217,7 +276,7 @@ function rerunFailedJobs(o: MergeOptions, d: MergeDeps, runIds: number[]): void 
     if (res.exitCode !== 0) {
       throw blocked("RERUN_FAILED", `\`gh ${args.join(" ")}\` failed (exit ${res.exitCode}): ${res.stderr.trim()}`, seeCi(o));
     }
-    d.print(`Reran the failed jobs of run ${id} (the one rerun of this command).`);
+    d.print(`Reran the failed jobs of run ${id} (the one rerun this commit gets).`);
   }
 }
 
@@ -236,12 +295,10 @@ function merge(o: MergeOptions, d: MergeDeps, pr: PrView): number {
   return 0;
 }
 
-function failedError(o: MergeOptions, failed: Check[], rerunUsed: boolean): CrewCliError {
-  return blocked(
-    "CHECKS_FAILED",
-    `${failed.length} check(s) failed${rerunUsed ? " after one rerun" : ""}: ${names(failed)}. Nothing was merged.`,
-    seeCi(o),
-  );
+/** `usedBy` says which run already had this commit's one rerun, when an earlier invocation used it. */
+function failedError(o: MergeOptions, failed: Check[], rerunUsed: boolean, usedBy = ""): CrewCliError {
+  const after = rerunUsed ? ` after one rerun${usedBy ? ` (${usedBy}; a commit gets one rerun)` : ""}` : "";
+  return blocked("CHECKS_FAILED", `${failed.length} check(s) failed${after}: ${names(failed)}. Nothing was merged.`, seeCi(o));
 }
 
 /** Why a finished check list cannot merge, or null when it can. */
@@ -264,8 +321,17 @@ function refusal(o: MergeOptions, v: Verdict, rerunUsed: boolean): CrewCliError 
   return null;
 }
 
-function signature(checks: Check[]): string {
-  return checks.map((c) => `${checkLabel(c)} ${c.stamp}`).sort().join("\n");
+/** Each failed check and the stamp of that failure, taken when the rerun is asked for. */
+function stamps(checks: Check[]): Map<string, string> {
+  return new Map(checks.map((c) => [checkLabel(c), c.stamp]));
+}
+
+/**
+ * After a rerun GitHub can go on showing a failure from before it, also while other rerun jobs have already
+ * finished. True when every failure in the list is one of those: the rerun is still running, nothing failed twice.
+ */
+function onlyEarlierFailures(failed: Check[], beforeRerun: Map<string, string>): boolean {
+  return failed.length > 0 && failed.every((c) => beforeRerun.get(checkLabel(c)) === c.stamp);
 }
 
 async function dryRun(o: MergeOptions, d: MergeDeps, pr: PrView, v: Verdict): Promise<number> {
@@ -275,9 +341,14 @@ async function dryRun(o: MergeOptions, d: MergeDeps, pr: PrView, v: Verdict): Pr
     return 2;
   }
   if (v.failed.length > 0 && o.rerunOnce) {
-    const ids = await failedRunIds(o, d, pr.head);
-    if (ids.length > 0) {
-      say(`would rerun the failed jobs of run ${ids.join(", ")} once, then wait again; failed: ${names(v.failed)}.`);
+    const runs = await failedRuns(o, d, pr);
+    const usedBy = rerunAlreadyUsed(runs);
+    if (usedBy) {
+      say(`would not merge. ${failedError(o, v.failed, true, usedBy).message}`);
+      return 3;
+    }
+    if (runs.length > 0) {
+      say(`would rerun the failed jobs of run ${runs.map((r) => r.id).join(", ")} once, then wait again; failed: ${names(v.failed)}.`);
       return 2;
     }
   }
@@ -309,25 +380,29 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
   const deadline = startedAt + o.timeoutMs;
   let expectedHead = o.matchHead ?? "";
   let rerunUsed = false;
-  let staleFailures = "";
+  let beforeRerun = new Map<string, string>();
 
   while (true) {
     const pr = await fetchPr(o, d);
     if (!expectedHead) expectedHead = pr.head;
     assertMergeable(o, pr, expectedHead);
+    assertRequireUnambiguous(o, pr);
     const v = judge(pr.checks, o.required);
     if (o.dryRun) return dryRun(o, d, pr, v);
 
     // After a rerun GitHub can show the old failures for a moment: they are not a second failure.
-    const stale = rerunUsed && v.pending.length === 0 && v.failed.length > 0 && signature(v.failed) === staleFailures;
+    const stale = rerunUsed && v.pending.length === 0 && onlyEarlierFailures(v.failed, beforeRerun);
     const awaited = v.failed.length === 0 && v.missing.length > 0 && d.now() - startedAt < d.missingGraceMs;
     if (v.pending.length === 0 && !stale && !awaited) {
       if (v.failed.length > 0 && o.rerunOnce && !rerunUsed) {
-        const ids = await failedRunIds(o, d, pr.head);
-        if (ids.length === 0) throw failedError(o, v.failed, false);
-        rerunFailedJobs(o, d, ids);
+        const runs = await failedRuns(o, d, pr);
+        const usedBy = rerunAlreadyUsed(runs);
+        // One rerun per commit, not per invocation: a run already at attempt 2 had it.
+        if (usedBy) throw failedError(o, v.failed, true, usedBy);
+        if (runs.length === 0) throw failedError(o, v.failed, false);
+        rerunFailedJobs(o, d, runs.map((r) => r.id));
         rerunUsed = true;
-        staleFailures = signature(v.failed);
+        beforeRerun = stamps(v.failed);
       } else {
         const why = refusal(o, v, rerunUsed);
         if (why) throw why;

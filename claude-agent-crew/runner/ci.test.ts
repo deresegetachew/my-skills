@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { firstErrorLine, guessCause } from "./ci.ts";
+import { ghTimeoutMs } from "./gh.ts";
 import { type FakeGh, makeFakeGh } from "./gh_fake.ts";
 
 const HEAD = "1111111111111111111111111111111111111111";
@@ -356,6 +357,44 @@ describe("crew ci", () => {
     const res = gh.run(["ci", "12"]);
     expect(res.exitCode).toBe(0);
     expect(res.stdout).toContain("No workflow runs");
+  });
+
+  test("the first line reads as a sentence: a space after the colon", () => {
+    const gh = fake();
+    gh.reply("pr view", { number: 12, headRefOid: HEAD });
+    gh.reply("run list", [{ databaseId: 601, workflowName: "check", status: "completed", conclusion: "success", attempt: 1 }]);
+    const res = gh.run(["ci", "12"]);
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout.split("\n")[0]).toBe(
+      `CI for pull request #12 at ${HEAD.slice(0, 7)}: 1 workflow run(s): 0 failed, 0 cancelled, 1 passed or skipped, 0 still running`,
+    );
+  });
+
+  test("a target with .. in it is refused (exit 1) before gh is asked anything", () => {
+    const gh = fake();
+    for (const target of ["..", "../../orgs/acme", "main/../../../user", "feat/..", "a..b"]) {
+      const res = gh.run(["ci", target]);
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain("INVALID_TARGET");
+    }
+    expect(gh.calls()).toEqual([]);
+  });
+
+  test("CREW_GH_TIMEOUT_MS: 0, a negative number or a word never means no timeout", () => {
+    const saved = process.env.CREW_GH_TIMEOUT_MS;
+    try {
+      for (const raw of ["0", "-5", "soon", ""]) {
+        process.env.CREW_GH_TIMEOUT_MS = raw;
+        expect(ghTimeoutMs()).toBe(60_000);
+      }
+      process.env.CREW_GH_TIMEOUT_MS = "1500";
+      expect(ghTimeoutMs()).toBe(1500);
+      delete process.env.CREW_GH_TIMEOUT_MS;
+      expect(ghTimeoutMs()).toBe(60_000);
+    } finally {
+      if (saved === undefined) delete process.env.CREW_GH_TIMEOUT_MS;
+      else process.env.CREW_GH_TIMEOUT_MS = saved;
+    }
   });
 
   test("usage: a target is required", () => {

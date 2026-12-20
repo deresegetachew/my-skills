@@ -349,6 +349,221 @@ describe("crew merge-when-green", () => {
     expect(merges(closed)).toEqual([]);
   });
 
+  // ---- A pending or failed run of a check is never hidden by another run of the same check ----
+
+  const queuedAt = (startedAt: unknown): Record<string, unknown> => ({ ...check("build", "QUEUED"), startedAt });
+
+  for (const [label, startedAt] of [
+    ["a zero", "0001-01-01T00:00:00Z"],
+    ["no", null],
+    ["an empty", ""],
+  ] as const) {
+    test(`a queued run of a required check with ${label} start time is not hidden by an older pass: no merge`, () => {
+      const gh = fake();
+      gh.reply("pr view", view([], { statusCheckRollup: [passed("build"), queuedAt(startedAt)] }));
+      gh.reply("pr merge", "");
+
+      const res = gh.run(["merge-when-green", "12", "--require", "build", "--timeout", "200ms"]);
+
+      expect(res.exitCode).toBe(5);
+      expect(res.stdout).toContain("Still pending: check / build");
+      expect(merges(gh)).toEqual([]);
+    });
+  }
+
+  test("a queued run listed before a pass with the same start time still counts: no merge", () => {
+    const gh = fake();
+    gh.reply("pr view", view([check("build", "QUEUED"), passed("build")]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--timeout", "200ms"]);
+
+    expect(res.exitCode).toBe(5);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("a pending run is not hidden by a pass that started later: no merge", () => {
+    const gh = fake();
+    gh.reply("pr view", view([pending("build"), passed("build", { startedAt: "2026-12-20T11:00:00Z" })]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--timeout", "200ms"]);
+
+    expect(res.exitCode).toBe(5);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("a failure and a pass of the same check with the same start time count as the failure: no merge", () => {
+    for (const order of [
+      [failed("build"), passed("build")],
+      [passed("build"), failed("build")],
+    ]) {
+      const gh = fake();
+      gh.reply("pr view", view(order));
+      gh.reply("pr merge", "");
+
+      const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+      expect(res.exitCode).toBe(3);
+      expect(errorOf(res.stderr).code).toBe("CHECKS_FAILED");
+      expect(merges(gh)).toEqual([]);
+    }
+  });
+
+  test("a failure is not hidden by a pass of the same check that has no start time: no merge", () => {
+    const gh = fake();
+    gh.reply("pr view", view([], { statusCheckRollup: [failed("build"), { ...passed("build"), startedAt: null }] }));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    expect(errorOf(res.stderr).code).toBe("CHECKS_FAILED");
+    expect(merges(gh)).toEqual([]);
+  });
+
+  // ---- One rerun per commit ----
+
+  test("--rerun-once is once per commit: a second invocation on the same head does not rerun again", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build", { completedAt: "2026-12-20T10:05:00Z" })]), { nth: 1 });
+    gh.reply("pr view", view([failed("build", { completedAt: "2026-12-20T10:20:00Z" })]));
+    gh.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check", attempt: 1 }], { nth: 1 });
+    gh.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check", attempt: 2 }]);
+    gh.reply("run rerun", "");
+    const args = ["merge-when-green", "12", "--require", "build", "--rerun-once"];
+
+    const first = gh.run(args);
+    expect(first.exitCode).toBe(3);
+    expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
+
+    const second = gh.run(args);
+    expect(second.exitCode).toBe(3);
+    const err = errorOf(second.stderr);
+    expect(err.code).toBe("CHECKS_FAILED");
+    expect(err.message).toContain("after one rerun");
+    expect(err.message).toContain("attempt 2");
+    expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
+    expect(merges(gh)).toEqual([]);
+
+    const dry = gh.run([...args, "--dry-run"]);
+    expect(dry.exitCode).toBe(3);
+    expect(dry.stdout).toContain("would not merge");
+    expect(dry.stdout).not.toContain("would rerun");
+    expect(reruns(gh).length).toBe(1);
+  });
+
+  test("--rerun-once: one failed run already at attempt 2 stops everything, the other failed run is not rerun", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build"), failed("e2e", { workflow: "e2e" })]));
+    gh.reply("run list", [
+      { databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check", attempt: 2 },
+      { databaseId: 502, status: "completed", conclusion: "failure", workflowName: "e2e", attempt: 1 },
+    ]);
+    gh.reply("run rerun", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rerun-once"]);
+
+    expect(res.exitCode).toBe(3);
+    expect(errorOf(res.stderr).code).toBe("CHECKS_FAILED");
+    expect(reruns(gh)).toEqual([]);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("--rerun-once lists only the runs of the pull request's branch at that head, and asks for the attempt", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build")], { headRefName: "feat/cart" }), { nth: 1 });
+    gh.reply("pr view", view([passed("build")], { headRefName: "feat/cart" }));
+    gh.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check", attempt: 1 }]);
+    gh.reply("run rerun", "");
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rerun-once"]);
+
+    expect(res.exitCode).toBe(0);
+    const list = gh.calls().find((c) => c.startsWith("run list")) ?? "";
+    expect(list).toContain(`--commit ${HEAD}`);
+    expect(list).toContain("--branch feat/cart");
+    expect(list).toMatch(/--json \S*\battempt\b/);
+    expect(gh.calls().find((c) => c.startsWith("pr view"))).toMatch(/--json \S*\bheadRefName\b/);
+  });
+
+  test("after a rerun, one job passing while another still shows its old failure is still running, not a second failure", () => {
+    const gh = fake();
+    const oldBuild = failed("build", { completedAt: "2026-12-20T10:05:00Z" });
+    const oldE2e = failed("e2e", { completedAt: "2026-12-20T10:06:00Z" });
+    const newBuild = passed("build", { startedAt: "2026-12-20T10:10:00Z", completedAt: "2026-12-20T10:12:00Z" });
+    gh.reply("pr view", view([oldBuild, oldE2e]), { nth: 1 });
+    // The rerun of build has passed; GitHub still shows the first failure of e2e.
+    gh.reply("pr view", view([newBuild, oldE2e]), { nth: 2 });
+    gh.reply("pr view", view([newBuild, pending("e2e")]), { nth: 3 });
+    gh.reply("pr view", view([newBuild, passed("e2e", { startedAt: "2026-12-20T10:10:00Z" })]));
+    gh.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check", attempt: 1 }]);
+    gh.reply("run rerun", "");
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--require", "e2e", "--rerun-once"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
+    expect(merges(gh).length).toBe(1);
+  });
+
+  test("after a rerun, a failure that is new (another check, or the same check failing again) is the second failure", () => {
+    const gh = fake();
+    const oldBuild = failed("build", { completedAt: "2026-12-20T10:05:00Z" });
+    gh.reply("pr view", view([oldBuild, passed("e2e")]), { nth: 1 });
+    gh.reply("pr view", view([oldBuild, failed("e2e", { completedAt: "2026-12-20T10:20:00Z" })]));
+    gh.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check", attempt: 1 }]);
+    gh.reply("run rerun", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rerun-once", "--timeout", "2s"]);
+
+    expect(res.exitCode).toBe(3);
+    expect(errorOf(res.stderr).code).toBe("CHECKS_FAILED");
+    expect(reruns(gh).length).toBe(1);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  // ---- --require names ----
+
+  test("a bare --require name that matches checks in more than one workflow is refused, naming the candidates", () => {
+    const gh = fake();
+    gh.reply("pr view", view([passed("build", { workflow: "labeler" }), passed("build", { workflow: "ci" })]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("AMBIGUOUS_REQUIRE");
+    expect(err.message).toContain('"labeler / build"');
+    expect(err.message).toContain('"ci / build"');
+    expect(err.fix).toContain('--require "ci / build"');
+    expect(merges(gh)).toEqual([]);
+
+    const dry = gh.run(["merge-when-green", "12", "--require", "build", "--dry-run"]);
+    expect(dry.exitCode).toBe(3);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test('--require "workflow / name" matches that check only: the same name in another workflow does not satisfy it', () => {
+    const other = fake();
+    other.reply("pr view", view([passed("build", { workflow: "labeler" })]));
+    other.reply("pr merge", "");
+    const o = other.run(["merge-when-green", "12", "--require", "ci / build"]);
+    expect(o.exitCode).toBe(3);
+    expect(errorOf(o.stderr).code).toBe("REQUIRED_CHECK_MISSING");
+    expect(merges(other)).toEqual([]);
+
+    const both = fake();
+    both.reply("pr view", view([passed("build", { workflow: "labeler" }), passed("build", { workflow: "ci" })]));
+    both.reply("pr merge", "");
+    const b = both.run(["merge-when-green", "12", "--require", "ci / build"]);
+    expect(b.exitCode).toBe(0);
+    expect(merges(both).length).toBe(1);
+  });
+
   test("--dry-run says what it would do and why, without rerunning or merging", () => {
     const green = fake();
     green.reply("pr view", view([passed("build")]));

@@ -316,7 +316,7 @@ function headerLine(target: Target, runs: Run[], s: CiSummary): string {
   ];
   const short = target.sha.slice(0, 7);
   const what = target.label === "commit" ? `commit ${short}` : `${target.label} at ${short}`;
-  return `CI for ${what}:${runs.length} workflow run(s): ${parts.join(", ")}`;
+  return `CI for ${what}: ${runs.length} workflow run(s): ${parts.join(", ")}`;
 }
 
 function screen(target: Target, runs: Run[], jobs: JobReport[], s: CiSummary): string[] {
@@ -340,7 +340,8 @@ export async function cmdCi(args: string[], gh: GhFn = realGh): Promise<number |
   if (help) return "help";
   const targetArg = positionals[0];
   if (!targetArg) throw new CrewCliError("MISSING_TARGET", "Missing the pull request number, commit sha or branch.", usage);
-  if (!/^#?[A-Za-z0-9._\/-]+$/.test(targetArg)) {
+  // ".." is in no branch name, and in a `gh api` path it would leave the repository.
+  if (!/^#?[A-Za-z0-9._\/-]+$/.test(targetArg) || targetArg.includes("..")) {
     throw new CrewCliError("INVALID_TARGET", `"${targetArg}" is not a pull request number, commit sha or branch name.`, usage);
   }
   const repo = stringFlag(flags, "repo");

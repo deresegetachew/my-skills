@@ -34,9 +34,10 @@ again. Each file holds one command: `run.ts`, `merge.ts`, `ci.ts`; `cli.ts` has 
 
 ### `run`
 
-Starts the job exactly as `start` does (it calls `start`), waits for it, then prints:
+Starts the job exactly as `start` does (it calls `start`). The output, in order:
 
-1. `Job: <id>`
+1. `Job: <id>`, printed as soon as the job has started and before the wait, so a `run` that is killed has already
+   told its caller which job to wait on
 2. the report's `Status:` line
 3. the `Conflicts with the brief` section, when the report has one (from its heading to the next blank line)
 4. the rest of the report, at most 60 lines. With more, the last line says how many were cut and gives the
@@ -46,9 +47,10 @@ Starts the job exactly as `start` does (it calls `start`), waits for it, then pr
 30m). Without `--timeout`, `run` waits the job's timeout plus a minute. Exit codes are those of `wait`. When the
 wait times out, the output is three lines (`Job:`, `Status: RUNNING (...)`, `Next: ... wait <id>`) and the exit code
 is 2; the job keeps running. `run` leaves no process of its own behind: when it returns, only the job (if still
-running) is alive, and a kill or Ctrl-C ends the step in progress with it.
-`--json` prints one object: `{id, status, exit, conflicts, report}` (`conflicts` and `report` are `null` when there
-is none; a timed-out wait adds `next`).
+running) is alive, and a kill (SIGTERM), a hangup (SIGHUP, the terminal or ssh session went away) or Ctrl-C ends
+the step in progress with it.
+`--json` prints one object on stdout: `{id, status, exit, conflicts, report}` (`conflicts` and `report` are `null`
+when there is none; a timed-out wait adds `next`). The early `Job: <id>` line then goes to stderr.
 
 ### `merge-when-green`
 
@@ -58,19 +60,29 @@ until no check is pending or `--timeout` (default 60m) passes, then merges with
 passes `--admin`, so the rule on main still decides.
 
 - **It merges only when** every `--require`d name is in the check list and passed, no check at all has failed, and
-  nothing is pending, all on the head it recorded. A name matches a check's name or `workflow / name`. Of several
-  runs of the same check, only the latest counts. At least one `--require` is needed: without it an empty list
+  nothing is pending, all on the head it recorded. At least one `--require` is needed: without it an empty list
   would look green.
+- **Name a check as `"workflow / name"`**, as in `--require "Check skills / Typecheck, lint, test, build"`: that
+  matches exactly that check. A bare name (`--require build`) is accepted while only one workflow has a check of
+  that name; when more than one has, it ends with `AMBIGUOUS_REQUIRE` (exit 3), listing the candidates, because
+  another workflow's `build` would otherwise satisfy it. A bare name cannot tell that the workflow you meant has
+  not started yet, so use the full form.
+- **Several entries for the same check** (one per run of its workflow): one counts. A pending entry always counts
+  over a finished one. Of two finished entries the one that started later counts; when the start times are equal,
+  or one is missing, empty or the zero time, the worse result counts (a failure over a pass).
 - **A `gh` answer it cannot use is never "nothing pending".** A non-zero exit, an empty answer, invalid JSON or
   JSON without the head and the check list is asked again (4 tries, 10 s apart); then it ends with `GH_FAILED`,
   exit 3, naming the command and what `gh` said.
 - **A required check missing from the list** ends with `REQUIRED_CHECK_MISSING` (exit 3) once nothing is pending.
   For the first 2 minutes it waits instead, because checks take a moment to appear after a push. A required check
   that was skipped ends with `REQUIRED_CHECK_NOT_PASSED`.
-- **`--rerun-once`**: when the checks have finished with failures, it lists the runs of the head commit
-  (`gh run list --commit <sha>`), runs `gh run rerun <id> --failed` for each failed one, and waits again. It does
-  this once per invocation; a second failure ends with `CHECKS_FAILED` (exit 3) listing the failed checks. Until
-  GitHub shows the rerun, the earlier failures are not counted as the second failure.
+- **`--rerun-once`**: when the checks have finished with failures, it lists the workflow runs of the pull
+  request's branch at the head commit (`gh run list --commit <sha> --branch <head branch>`, with each run's
+  `attempt`), runs `gh run rerun <id> --failed` for each failed one, and waits again. It does this **once per
+  commit**, not once per invocation: when any failed run is already past attempt 1 (this command or a person reran
+  it before), nothing is rerun and it ends with `CHECKS_FAILED` (exit 3) listing the failed checks, as a second
+  failure in the same invocation does. While GitHub still shows a failure from before the rerun, also next to
+  rerun jobs that have already passed, the rerun counts as still running, not as the second failure.
 - **The head must not move.** `--match-head <sha>` (7 to 40 characters) names it; without the flag the head seen
   first is used. A different head, at the start or on any later look, ends with `HEAD_MOVED` (exit 3), and
   `--match-head-commit` makes GitHub refuse a head that moved in the last moment (`MERGE_FAILED`).
@@ -82,7 +94,8 @@ passes `--admin`, so the rule on main still decides.
 
 ### `ci`
 
-`ci 123`, `ci <sha>` or `ci <branch>` finds the head commit, lists its workflow runs, and for each failed or
+`ci 123`, `ci <sha>` or `ci <branch>` (a target with `..` in it is refused, exit 1) finds the head commit, lists
+its workflow runs, and for each failed or
 cancelled job (latest attempt) prints the workflow, the job, the attempt, the runner, the conclusion, the failed
 step, and the first real error line of the job's log (`gh api repos/{owner}/{repo}/actions/jobs/<id>/logs`):
 
@@ -162,7 +175,8 @@ never removed under it.
 - Environment knobs, mainly for tests: `CREW_LOCK_WAIT_MS` (default 5000), `CREW_PID_GRACE_MS`,
   `CREW_SSH_TIMEOUT_MS`; for `merge-when-green` and `ci`: `CREW_POLL_MS` (time between looks, default 30000),
   `CREW_GH_RETRY_MS` (time between tries of a failed `gh` call, default 10000), `CREW_GH_TIMEOUT_MS` (one `gh`
-  call, default 60000), `CREW_MISSING_GRACE_MS` (how long a required check may be absent after the start,
+  call, default 60000; 0 or anything that is not a positive number also gives the default, never "no timeout"),
+  `CREW_MISSING_GRACE_MS` (how long a required check may be absent after the start,
   default 120000).
 
 ## Tests
