@@ -11,7 +11,8 @@
 //   core/ports/ only the domain and the ports, and only core/compose.ts (and tests) import core/adapters/.
 // - The message board (software-factory/message-board/, decision 0007) imports only built-ins and its own files, and
 //   the rest of the repo imports from it only its public entry, message-board/src/index.ts.
-// - The crew (claude-agent-crew/) imports no file outside its own folder: a project uses it without the factory.
+// - The crew (claude-agent-crew/) imports only `node:*`, `bun`, `bun:*` and its own files: a project uses it without
+//   the factory and installs no package for it.
 // - No compiled .pyc file is tracked by git.
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
@@ -87,8 +88,10 @@ function crossesBoard(from: string, spec: string): string | null {
 
 /** Why the crew's file at `from` may not import `spec`, or null: the crew is used without the factory (#706). */
 function crossesCrew(from: string, spec: string): string | null {
-  if (!from.startsWith(CREW) || !(spec.startsWith("./") || spec.startsWith("../"))) return null;
-  return normalize(join(dirname(from), spec)).startsWith(CREW) ? null : "the crew imports only built-ins and its own files";
+  if (!from.startsWith(CREW)) return null;
+  const inside = spec.startsWith("./") || spec.startsWith("../") ? normalize(join(dirname(from), spec)).startsWith(CREW) : false;
+  const builtin = spec === "bun" || spec.startsWith("bun:") || spec.startsWith("node:");
+  return inside || builtin ? null : "the crew imports only built-ins and its own files";
 }
 
 /** Why importing `spec` from the file at `from` (both relative to the repo) crosses the core's boundary, or null. */

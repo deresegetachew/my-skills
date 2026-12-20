@@ -5,7 +5,8 @@
 #
 # Never use `pull_request_target` here: it would run the pull request's code with the repository's secrets.
 # Copy guard.ts to .crew/ci/guard.ts in the project first (see project-setup.md), then make `Crew guard` a
-# required check on main.
+# required check on main. Under `pull_request` GitHub runs the pull request's own copy of this workflow, so also
+# protect .github/workflows/** and .crew/ci/** on GitHub (project-setup.md says how).
 
 on:
   pull_request:
@@ -27,4 +28,9 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
           LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
-        run: bun .crew/ci/guard.ts --base "origin/$BASE_REF" --branch "$HEAD_REF" --labels "$LABELS_JSON"
+        # The base branch's copy of the guard, run without the project's bunfig.toml or .env: the pull request
+        # can change neither the guard nor what Bun loads before it. Only a pull request that first adds the
+        # guard runs its own copy.
+        run: |
+          git show "origin/$BASE_REF:.crew/ci/guard.ts" > "$RUNNER_TEMP/guard.ts" 2>/dev/null || cp .crew/ci/guard.ts "$RUNNER_TEMP/guard.ts"
+          bun --config=/dev/null --no-env-file "$RUNNER_TEMP/guard.ts" --base "origin/$BASE_REF" --branch "$HEAD_REF" --labels "$LABELS_JSON"
