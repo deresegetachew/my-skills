@@ -79,16 +79,16 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    job on the same branch** with a short brief: what to do, the commit or `git diff` to start from ("an earlier run
    left uncommitted work: read `git diff`, keep what is right, finish the rest"), and what is already decided. The
    branch carries the work; the brief carries the context. Never retry automatically after a timeout.
-5. **Assess cheaply.** Read the result from its first line, never only its tail: the `Status:` line and any
-   `Conflicts with the brief` come first, and a "not finished" status is easy to miss below a list of passing
-   checks. Then `git diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief
-   and figures reported as verified; don't redo the work. A small defect you understand: fix it yourself. A real
-   gap: a fresh job on the same branch with a short, focused brief.
-6. **Review** every change with a fresh session (`reviewer`, plus `security-reviewer` or `architecture-reviewer`
-   when the change touches their area). A session never reviews its own work. Reviewers post their verdict on the PR
-   as `crew-reviewer`. Clean means no open critical or high finding. Repeating something the project's lessons
-   file warns about is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh builder on the same branch, with a brief listing only the findings to
-   fix. After fixes, a cheap model rechecks only
+5. **Assess cheaply.** Read the result from its first line, never only its tail: the `Status:` line and any `Conflicts
+   with the brief` come first, and a "not finished" status is easy to miss below a list of passing checks. Then `git
+   diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief and
+   figures reported as verified; don't redo the work. A small defect you understand: fix it yourself. A real gap: a
+   fresh job on the same branch with a short, focused brief.
+6. **Review** every change with a fresh session (`reviewer`, plus `security-reviewer` or `architecture-reviewer` when
+   the change touches their area). A session never reviews its own work. Reviewers post their verdict on the PR as
+   `crew-reviewer`. Clean means no open critical or high finding. Repeating something the project's lessons file warns
+   about is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh
+   builder on the same branch, with a brief listing only the findings to fix. After fixes, a cheap model rechecks only
    the high findings; it is not a full new review.
 7. **Audit** changes to safety rules, gates, money and data that must never change: the `auditor` tries to break
    them; check each break is real; each real break becomes a failing test plus a fix task; audit again until
