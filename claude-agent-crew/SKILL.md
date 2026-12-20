@@ -31,8 +31,9 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 
 ## The loop
 
-1. **Pick** the next task (the project's issue order or build plan). Stay in the requested scope and stage:
-   discussing a proposal does not authorize building it.
+1. **Pick** the next task, after open pull requests are merged or closed. Where the project has journeys, it is
+   the first journey step that needs work (see `hats/product-owner.md`); otherwise the project's issue order or
+   build plan. Stay in the requested scope and stage: discussing a proposal does not authorize building it.
 2. **Brief** it from `roles/<role>.md`. A brief is all the worker knows: the outcome and how it is checked, the
    human's constraints copied word for word, settled decisions (check the facts they rest on), and where to stop.
    Point at files; don't paste them. A brief for a screen names the design file's path in the repo. A worker cannot
@@ -126,7 +127,9 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    and a guess, `runner` or `code`. It is a guess from log patterns: read the error line before you act on it.
 10. **Check as a user** where the project has users: on staging, a `journey-tester` walks the numbered journeys;
    for a UI, look at real screens at desktop and phone widths, not page text. File what fails as issues.
-11. **Report** to the human in a few lines: what merged, what you found, what needs them. Then `crew clean`.
+11. **Report** to the human in a few lines: what merged and, where the project has journeys, which steps now
+   pass; what you found; what needs them. Where it has journeys, update the file and its results in the same round
+   as the merge. Then `crew clean`.
 12. **Learn.** Read the `Lesson candidate:` lines in the jobs' reports. See "Lessons" below.
 
 ## Lessons
