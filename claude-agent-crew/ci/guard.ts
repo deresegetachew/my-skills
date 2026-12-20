@@ -16,17 +16,19 @@ Needs the tests-reviewed label:
   - an existing test file deleted, or moved to another file name or out of the test paths. A move that keeps
     the file name and the exact content is fine. Under a tests folder, *.md and *.txt are not test files.
   - any line removed from an existing test file, by a line diff that ignores only blank lines and the spaces
-    around a line. A changed line, a moved line, a changed import and a changed comment all count. A change
-    that only adds lines is fine.
-  - a skip / only / todo / fixme / failing / xfail marker on an added line of a test file.
-  - an existing golden or expected output changed or deleted.
-  - test runner configuration (runnerConfigs) added, changed or deleted; and in any package.json, any change
-    to a script named test*, pretest or posttest, or to the jest, vitest, mocha or ava key.
+    at the end of a line. A changed line, a re-indented line, a moved line, a changed import and a changed
+    comment all count. A change that only adds lines is fine.
+  - a skip / only / todo / fixme / failing / xfail marker on an added line of a test file. The listed marker
+    words are caught; other ways to skip are not.
+  - an existing golden or expected output changed, moved, renamed or deleted. No move is exempt.
+  - test runner configuration (runnerConfigs, file names in any case) added, changed or deleted; and in any
+    package.json, any change to any entry of scripts, or to the jest, vitest, mocha or ava key.
 Needs the deps-reviewed label:
   - any change to a lockfile, whatever else changes.
   - in a package.json, any difference in dependencies, devDependencies, peerDependencies, optionalDependencies,
-    overrides, resolutions, pnpm, patchedDependencies, trustedDependencies, workspaces, or the preinstall,
-    install, postinstall or prepare script. A version bump of an existing dependency counts.
+    bundleDependencies, bundledDependencies, overrides, resolutions, pnpm, patchedDependencies,
+    trustedDependencies, workspaces, packageManager, or the preinstall, install, postinstall or prepare
+    script. A version bump of an existing dependency counts.
   - any other package manifest (manifests) added, changed or deleted.
 No label overrides:
   - pull_request_target in a workflow file the pull request adds or changes.
@@ -39,6 +41,12 @@ What the guard cannot see. A line rule cannot judge intent, so these stay with t
     string opened around existing lines, a mock of the unit under test.
   - new or changed helper, fixture-loader or source files that tests import.
   - a test reached through a symlink whose target changes.
+  - a test moved with the same name and content to a place the runner does not collect.
+  - skip forms outside the marker list, for example it.fails, pending(...), pytest.importorskip, a
+    destructured skip.
+  - a workflow trigger written with a YAML escape, and workflow_run.
+  - a job that does not run on the pull request's merge commit: settings are read from the merge base, so
+    run the job as the template does.
   - workflow file edits, and labels added by an agent's own token: both need protection on GitHub.`;
 const CONFIG = ".claude/crew.json";
 
@@ -63,18 +71,21 @@ const DEFAULTS: Settings = {
     "*_spec.rb", "*Test.java"],
   goldenPaths: ["**/__snapshots__/**", "*.snap", "**/fixtures/**", "**/fixture/**", "**/golden*/**", "**/expected/**", "**/testdata/**"],
   manifests: ["package.json", "pnpm-workspace.yaml", "requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "go.mod", "go.work",
-    "Cargo.toml", "**/.cargo/config.toml", "Gemfile", "deno.json", "pom.xml", "build.gradle*", ".npmrc"],
+    "Cargo.toml", "**/.cargo/config.toml", "Gemfile", "deno.json", "pom.xml", "build.gradle*", ".npmrc", "Pipfile", "composer.json",
+    "deno.jsonc", ".yarnrc.yml"],
   runnerConfigs: ["vitest.config.*", "vite.config.*", "jest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*",
-    ".mocharc*", "pytest.ini", "setup.cfg", "tox.ini", "bunfig.toml"],
+    ".mocharc*", "pytest.ini", "setup.cfg", "tox.ini", "bunfig.toml", "vitest.workspace.*"],
   sizeWarn: 600,
   labels: { tests: "tests-reviewed", deps: "deps-reviewed" },
 };
-const LOCKFILE = /^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock)$/;
+const LOCKFILE = new RegExp("^(package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb?|Cargo\\.lock|go\\.sum|" +
+  "poetry\\.lock|uv\\.lock|Gemfile\\.lock|Pipfile\\.lock|deno\\.lock|composer\\.lock|gradle\\.lockfile)$");
 const NOT_CODE = /\.(md|txt)$/i; // under a tests folder, these are not test files
 // The parts of a package.json where any difference needs a review: top-level keys, and scripts as `scripts.<name>`.
 const PKG_DEPS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "overrides", "resolutions", "pnpm",
-  "patchedDependencies", "trustedDependencies", "workspaces", "scripts.preinstall", "scripts.install", "scripts.postinstall", "scripts.prepare"];
-const PKG_TESTS = /^(jest|vitest|mocha|ava|scripts\.(test.*|pretest|posttest))$/;
+  "patchedDependencies", "trustedDependencies", "workspaces", "scripts.preinstall", "scripts.install", "scripts.postinstall", "scripts.prepare",
+  "packageManager", "bundleDependencies", "bundledDependencies"];
+const PKG_TESTS = /^(jest|vitest|mocha|ava|scripts\..*)$/s; // every script: the test script may call any of them
 
 type Dict = Record<string, unknown>;
 const isDict = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -150,7 +161,7 @@ function matcher(patterns: string[]): (path: string) => boolean {
 
 // --- the two comparisons the rules use ---
 
-// The marker word, however it is reached: `it.skip(`, `it['skip'](`, `it . skip`, `const t = it.skip`, `@skip`.
+// The listed marker words, in these forms: `it.skip(`, `it['skip'](`, `it . skip`, `const t = it.skip`, `@skip`.
 const MARKER = new RegExp([
   String.raw`[.@]\s*(skip\w*|only|todo\w*|fixme|failing|xfail|runIf|expectedFailure)\b`,
   String.raw`\[\s*["'\x60](skip\w*|only|todo\w*|fixme|failing|if|runIf)["'\x60]\s*\]`,
@@ -161,11 +172,11 @@ const MARKER = new RegExp([
 
 const CELLS = 16_000_000; // the largest changed region (old lines x new lines) the line diff compares
 
-/** A line diff that ignores blank lines and the spaces around a line: the old lines that are gone and the lines
- * that are new, by the longest common subsequence. A moved line is in both. A changed region over CELLS is not
- * compared: all of its lines count. */
+/** A line diff that ignores blank lines and the spaces at the end of a line: the old lines that are gone and the
+ * lines that are new, by the longest common subsequence. A moved line is in both, and so is a re-indented one.
+ * A changed region over CELLS is not compared: all of its lines count. */
 function lineDiff(was: string, now: string): { gone: string[]; added: string[] } {
-  const tidy = (t: string): string[] => t.split(/\r?\n/).map((ln) => ln.trim()).filter(Boolean);
+  const tidy = (t: string): string[] => t.split(/\r?\n/).map((ln) => ln.replace(/[ \t\f\v]+$/, "")).filter(Boolean);
   let a = tidy(was);
   let b = tidy(now);
   let same = 0;
@@ -297,7 +308,7 @@ function main(argv: string[]): number {
   const isTest = matcher(cfg.testPaths);
   const isGolden = matcher(cfg.goldenPaths);
   const isManifest = matcher(cfg.manifests);
-  const isRunner = matcher(cfg.runnerConfigs);
+  const isRunner = matcher(cfg.runnerConfigs.map((p) => (p.startsWith("(?i)") ? p : `(?i)${p}`))); // in any case
   const kind = (path: string): string => (isGolden(path) ? "golden" : isTest(path) && !NOT_CODE.test(path) ? "test" : "");
   const isPackage = (path: string): boolean => basename(path) === "package.json";
   const isWorkflow = (path: string): boolean => /^\.github\/workflows\/.+\.ya?ml$/.test(path);
@@ -317,7 +328,8 @@ function main(argv: string[]): number {
     changed.push({ status: status.slice(0, 1), path: raw[i + 1] as string, was, now });
   }
 
-  // The contents the rules read, fetched in one go.
+  // The contents the rules read, fetched in one go. Read as latin1, so every byte is its own character and two
+  // different bytes that are not UTF-8 never compare equal; `shown` turns a piece back into text for the report.
   const wanted = new Set<string>();
   for (const c of changed) if (kind(c.path) === "test" || isPackage(c.path) || isWorkflow(c.path)) wanted.add(c.was).add(c.now);
   const blobs = new Map<string, string>();
@@ -327,12 +339,14 @@ function main(argv: string[]): number {
     const [id = "", , size] = batch.subarray(at, nl).toString().split(" ");
     at = nl + 1;
     if (size === undefined) continue; // "<id> missing": the file is not on that side
-    blobs.set(id, batch.subarray(at, at + Number(size)).toString());
+    blobs.set(id, batch.subarray(at, at + Number(size)).toString("latin1"));
     at += Number(size) + 1;
   }
   const blob = (id: string): string => blobs.get(id) ?? "";
+  const shown = (piece: string): string => Buffer.from(piece, "latin1").toString();
 
-  // A move: the same kind of file with the same name and the same content, deleted in one folder and added in another.
+  // A move: a test file with the same name and the same content, deleted in one folder and added in another.
+  // An expected output has no such exemption.
   const key = (path: string, id: string): string => `${kind(path)} ${id} ${basename(path)}`;
   const arrived = new Map<string, number>();
   for (const c of changed) if (c.status === "A") arrived.set(key(c.path, c.now), (arrived.get(key(c.path, c.now)) ?? 0) + 1);
@@ -343,20 +357,20 @@ function main(argv: string[]): number {
     const q = `\`${path}\``;
     const k = kind(path);
     if (k && status === "D") {
-      const n = arrived.get(key(path, c.was)) ?? 0;
+      const n = k === "test" ? arrived.get(key(path, c.was)) ?? 0 : 0;
       if (n > 0) arrived.set(key(path, c.was), n - 1);
       else needsTests.push(`deleted existing ${k === "test" ? "test" : "expected output"} ${q}`);
     } else if (k === "golden" && status !== "A") needsTests.push(`changed existing expected output ${q}`);
     else if (k === "test" && !(status === "A" && left.has(key(path, c.now)))) {
       const { gone, added } = lineDiff(blob(c.was), blob(c.now));
-      if (gone.length) needsTests.push(`removes or changes ${gone.length} line(s) in ${q}, e.g. \`${(gone[0] as string).slice(0, 70)}\``);
-      for (const ln of added) if (MARKER.test(ln)) needsTests.push(`adds a skip/only/todo in ${q}: \`${ln.slice(0, 80)}\``);
+      if (gone.length) needsTests.push(`removes or changes ${gone.length} line(s) in ${q}, e.g. \`${shown((gone[0] as string).trim().slice(0, 70))}\``);
+      for (const ln of added) if (MARKER.test(ln)) needsTests.push(`adds a skip/only/todo in ${q}: \`${shown(ln.trim().slice(0, 80))}\``);
     }
     if (isRunner(path)) needsTests.push(`changed test runner configuration ${q}`);
     if (LOCKFILE.test(basename(path))) needsDeps.push(`changed lockfile ${q}`);
     if (isPackage(path)) {
       try {
-        for (const part of packageDiff(blob(c.was), blob(c.now))) {
+        for (const part of packageDiff(blob(c.was), blob(c.now)).map(shown)) {
           if (PKG_TESTS.test(part)) needsTests.push(`${q} changes \`${part}\`, which decides how the tests run`);
           if (isManifest(path) && PKG_DEPS.includes(part)) needsDeps.push(`${q} changes \`${part}\`, which decides what is installed or what runs on install`);
         }
@@ -365,7 +379,7 @@ function main(argv: string[]): number {
       }
     } else if (isManifest(path)) needsDeps.push(`changed package manifest ${q} (any change to it counts)`);
     const uses = (ln: string): boolean => ln.includes("pull_request_target") && !ln.trim().startsWith("#");
-    if (isWorkflow(path) && status !== "D" && blob(c.now).split("\n").some(uses)) {
+    if (isWorkflow(path) && status !== "D" && blob(c.now).split(/\r\n?|\n/).some(uses)) {
       fails.push(`${q} uses \`pull_request_target\`, which runs pull request code with the repository's secrets (no label overrides this)`);
     }
   }
@@ -373,7 +387,7 @@ function main(argv: string[]): number {
   let total = 0;
   for (const record of git(["diff", "--numstat", "-z", "--no-renames", base, a.head]).toString().split("\0")) {
     const [add = "-", rem = "-", path = ""] = record.split("\t");
-    if (!record || add === "-" || isGolden(path) || /(lock\.(yaml|json)|\.lock|\.lockb|go\.sum)$/.test(path)) continue;
+    if (!record || add === "-" || isGolden(path) || /(lock\.(yaml|json)|\.lock|\.lockb|go\.sum)$/.test(path) || LOCKFILE.test(basename(path))) continue;
     total += Number.parseInt(add, 10) + Number.parseInt(rem, 10);
   }
   const warns = total > cfg.sizeWarn ? [`${total} changed lines (over ${cfg.sizeWarn}): consider splitting; review findings rise with size`] : [];

@@ -15,8 +15,8 @@
   "guard": {
     "testPaths": ["**/__tests__/**", "(?i)**/tests/**", "(?i)**/test/**", "**/e2e/**", "spec/**", "*.{test,spec,cy}.{js,jsx,ts,tsx,mjs,cjs,mts,cts,py,vue}", "*_test.py", "test_*.py", "conftest.py", "*_test.go", "*_test.rs", "*_spec.rb", "*Test.java"],
     "goldenPaths": ["**/__snapshots__/**", "*.snap", "**/fixtures/**", "**/fixture/**", "**/golden*/**", "**/expected/**", "**/testdata/**"],
-    "manifests": ["package.json", "pnpm-workspace.yaml", "requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "go.mod", "go.work", "Cargo.toml", "**/.cargo/config.toml", "Gemfile", "deno.json", "pom.xml", "build.gradle*", ".npmrc"],
-    "runnerConfigs": ["vitest.config.*", "vite.config.*", "jest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*", ".mocharc*", "pytest.ini", "setup.cfg", "tox.ini", "bunfig.toml"],
+    "manifests": ["package.json", "pnpm-workspace.yaml", "requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "go.mod", "go.work", "Cargo.toml", "**/.cargo/config.toml", "Gemfile", "deno.json", "pom.xml", "build.gradle*", ".npmrc", "Pipfile", "composer.json", "deno.jsonc", ".yarnrc.yml"],
+    "runnerConfigs": ["vitest.config.*", "vite.config.*", "jest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*", ".mocharc*", "pytest.ini", "setup.cfg", "tox.ini", "bunfig.toml", "vitest.workspace.*"],
     "sizeWarn": 600,
     "labels": { "tests": "tests-reviewed", "deps": "deps-reviewed" }
   }
