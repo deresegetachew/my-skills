@@ -27,9 +27,13 @@ key back, so nobody copies secrets.
    A role may set `"agent"` to reuse another role's agent definition with a different model, for example
    `"builder-strong": { "worker": "agy", "model": "claude-sonnet-5-5-medium", "agent": "builder" }`; without it the
    agent is the role's own name.
+   The same way gives a cheap role for checking briefs (`roles/brief-check.md`), for example
+   `"brief-check": { "worker": "claude", "model": "<a cheap model>", "agent": "reviewer" }`.
    A `claude` role may also set `"maxTurns"` (a whole number) and `"maxBudgetUsd"` (dollars) to cap each job, passed
    as `claude --max-turns` and `--max-budget-usd`; a job that hits a cap stops and its result says so.
 5. `.crew/` in `.git/info/exclude`.
+6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40
+   lines; and one line in the project's CLAUDE.md telling every agent to read it first.
 
 **Once per machine:** see `machines.md`.
 
