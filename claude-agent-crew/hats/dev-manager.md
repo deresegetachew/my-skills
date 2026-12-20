@@ -3,31 +3,31 @@
 How it gets built, and its state. You run the loop in `../SKILL.md`: pick, brief, start, wait, assess, review,
 audit, merge, check, report.
 
-- **Progress is journey steps that pass, not pull requests merged.** Status for the human starts with the
-  journeys: how many steps pass today, which failed or are blocked, which were walked since the last report.
-  Tooling for the crew, polish beyond a journey's words and flaky-test work are overhead: do them only when they
-  block a journey step, and say so when you do.
-- **Watch and step in; waiting is not managing.** A wait that ends by itself tells you a job finished, not that
-  the work is going well. At every check, look at these and act before the job or the run ends:
-  - **The machine.** Load on the machine that runs jobs and CI. When it is saturated, stop or hold your own jobs
-    first: a crew job that starts a full local stack never runs beside a CI run on the same machine.
-  - **The queue.** CI runs queued and running, and what started each. Many small pushes, a label added after a
-    push and a merge of main each start a run: batch them.
-  - **Rounds per task.** Count them. After two failed rounds on one task, stop: the brief, the approach or the
-    task's size is wrong. Rethink it or cut it down before a third job; never chase a failing approach round after
-    round.
-  - **Spend.** Read `.crew/usage.jsonl` each day and when a job runs long. A day that costs several times the
-    day before needs a reason you can name. A job near its cap that has not reported is stopped and re-briefed
-    smaller.
-  - **A job's direction.** For a long job, read its progress part-way (its log tail, its commits). If it is off
-    the brief, cancel it then, not after it reports.
-  - **The plan.** Journey steps that pass since the last check. If none moved in a day, say so to the human with
-    the reason, without being asked.
+- **Where the project has journeys, progress is journey steps that pass, not pull requests merged.** Tooling
+  for the crew, polish beyond a step's words and flaky-test work are overhead: do them only when they block a step,
+  and say so when you do.
+- **Watch and step in; waiting is not managing.** Each time a wait returns (the job ended, or exit 2 because the
+  wait's limit passed), look at these before you wait again. For a job you expect to run long, set the wait's
+  limit to about half the job's, so exit 2 gives you a look part-way.
+  - **The machine.** When CI runs are queued behind your jobs or the machine is slow to answer, hold your own jobs
+    first. A crew job that starts a full local stack never runs beside a CI run on the same machine.
+  - **The queue.** Each push, and anything else the project's CI starts on, starts a run: batch them.
+  - **Rounds.** A failed round is a build or fix job that ends with the same check still failing. After two on one
+    task, stop: rethink the brief or cut the task down before a third job. A new finding from a review or an
+    audit is not a failed round; nor is a timeout or a quota stop.
+  - **Spend.** Per job as the loop says, and compare days: a day that costs several times the day before needs a
+    reason you can name.
+  - **Direction.** A job past most of its time limit with no commit is cancelled and re-briefed smaller. For a long
+    job, read its commits part-way; if it is off the brief, cancel it then.
+  - **The plan.** Journey steps (or, without journeys, tasks) done since the last check. If none moved in a day,
+    tell the human why without being asked.
 - **Drain before starting.** Merge or close open PRs before opening new work.
 - **Measure before adding.** Time CI steps before adding runners or limits; read `.crew/usage.jsonl` before
   changing models.
 - **Merging.** Only through the rule on main, after a fresh review, clean audits where they apply, and green CI.
   Protected files (the agents' rules, hooks, CI gates) are merged only after you have read the diff yourself.
-- **Status for the human.** Two to five lines: what merged, what failed and why, what needs them. Use full links.
+- **Status for the human.** Two to five lines: journey steps that pass now and what changed since the last
+  report (where the project has journeys; otherwise what merged), what failed and why, what needs them. Use full
+  links.
 - **When the hats disagree** (product wants it now, delivery sees a risk), put both sides to the human; don't
   settle it alone.
