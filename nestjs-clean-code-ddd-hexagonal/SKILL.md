@@ -200,16 +200,18 @@ Rules:
   can be passed in the wrong order. With `Command<T>` from `@nestjs/cqrs`, `T` is the result type, never the payload.
 - The handler class carries `@ValidateWith(createSceneSchema)`. The decorator goes on the HANDLER class, never on a
   controller method, and it does the check itself: it replaces `execute` on the handler's prototype with a function
-  that parses `command.input` with the schema and only then calls the original with the parsed value. A check done
-  by the bus, a pipe or an HTTP interceptor does not satisfy this rule: none of them runs when a job, a webhook or
+  that parses `command.input` with the schema and only then calls the original with a copy of the command whose
+  `input` is the parsed value. The handler's signature stays `execute(command: CreateSceneCommand)` and it reads
+  `command.input`. A check done by the bus, a pipe or an HTTP interceptor does not satisfy this rule: none of them runs when a job, a webhook or
   another handler calls the handler.
 - The decorator patches `prototype.execute` in place and returns nothing (never a new class), so decorator order
   does not matter and the class name and Nest metadata are kept. The wrapper is an `async function`, not an arrow,
-  and calls `original.apply(this, [parsed])`, so `this` is the handler and a failed check is a rejected promise.
+  and calls `original.apply(this, [checked])`, where `checked` is that copy (same prototype, so `instanceof` holds;
+  the sender's object is not changed). So `this` is the handler and a failed check is a rejected promise.
 - A failed check stops the handler and raises the application's typed validation error, naming the field. The
   interface layer turns it into a 400 and a job runner into a failed job. It is never swallowed.
 - The schema checks shape and application-level limits (lengths, formats, allowed values). Schemas for commands use
-  no transforms; if one must, the handler's parameter type is `z.output<…>`. Rules of the business stay in the domain
+  no transforms, defaults or coercion, so `z.input` and `z.output` are the same type. Rules of the business stay in the domain
   object, which still validates itself on creation.
 - One source of truth, so the path from sender to handler cannot go stale: every sender builds `input` against the
   schema's type, so the compiler flags a sender that no longer fits after a field is added, renamed or tightened,
@@ -255,11 +257,12 @@ Rules:
 - A handler that catches an error logs it once, with the ids needed to find the case (never personal data or
   secrets), before rethrowing or returning a failure. Errors it does not catch are logged by the global filter.
 
-The application layer may import `Logger` and the CQRS decorators from the framework; nothing else from it.
-
 ---
 
 ### `app-use-cases`
+A use case is a command or query handler. The application layer may import from the framework only `Logger`,
+`Inject` and what `@nestjs/cqrs` provides for commands, queries and their handlers.
+
 Application layer defines **use cases**.
 
 Rules:
@@ -454,7 +457,6 @@ Rules:
 **NestJS follows kebab-case convention for all files.**
 
 Rules:
-- **Use Cases**: `create-scene.use-case.ts`, `update-word-in-scene.use-case.ts`
 - **Controllers**: `scenes.controller.ts`, `languages.controller.ts`
 - **Services**: `scenes.service.ts`, `auth.service.ts`
 - **Repositories**: `scenes.repository.ts`, `typeorm-scenes.repository.ts`
@@ -544,7 +546,7 @@ Before marking work complete:
 - [ ] Domain has zero framework imports
 - [ ] Every command and query handler carries `@ValidateWith(schema)`, and has a test that calls `execute` with an
       invalid command and gets the validation error
-- [ ] Every class that logs uses `new Logger(ItsOwnClass.name)`: no string literal, no shared logger
+- [ ] Every class that logs uses `new Logger(ItsOwnClass.name)` (or `this.constructor.name` in an abstract base): no string literal, no shared logger
 - [ ] No file under `domain/` exports only types, except ports, identifiers, closed unions and domain events
 - [ ] Value Objects are immutable and validated
 - [ ] Aggregates define clear boundaries
@@ -628,8 +630,8 @@ export class CreateSceneHandler implements ICommandHandler<CreateSceneCommand> {
     private readonly scenesRepo: ScenesRepository,
   ) {}
 
-  async execute(input: z.output<typeof createSceneSchema>): Promise<void> {
-    const scene = Scene.create(input);
+  async execute(command: CreateSceneCommand): Promise<void> {
+    const scene = Scene.create(command.input);
     await this.scenesRepo.save(scene);
   }
 }
