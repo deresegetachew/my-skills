@@ -244,3 +244,28 @@ test("a factory file that imports anything in the message board but src/index.ts
   expect(r.stdout).not.toContain("hooks/ok.ts");
   expect(r.stdout).not.toContain("tests/ok.test.ts");
 });
+
+test("a crew file may import only node:*, bun, bun:* and files inside the crew (#706)", () => {
+  const d = repo(false);
+  const at = (...p: string[]): string => join("claude-agent-crew", ...p);
+  mkdirSync(join(d, at("ci")), { recursive: true });
+  mkdirSync(join(d, "software-factory", "hooks"), { recursive: true });
+  writeFileSync(join(d, "software-factory", "SKILL.md"), "---\nname: software-factory\ndescription: The factory.\n---\n");
+  writeFileSync(join(d, "software-factory", "hooks", "lib.ts"), "export const x = 1;\n");
+  writeFileSync(join(d, at("SKILL.md")), "---\nname: claude-agent-crew\ndescription: The crew.\n---\n");
+  writeFileSync(join(d, at("lib.ts")), "export const x = 1;\n");
+  writeFileSync(join(d, at("ci", "ok.ts")),
+    'import { SQL } from "bun";\nimport { test } from "bun:test";\nimport { join } from "node:path";\nimport { x } from "../lib.ts";\nexport { SQL, test, join, x };\n');
+  expect(run(d).code).toBe(0);
+  const bad: [string, string, string][] = [
+    [at("ci", "a.ts"), 'import yaml from "yaml";\nexport { yaml };\n', "yaml"],
+    [at("ci", "b.ts"), 'import type { T } from "@scope/pkg/types";\nexport type B = T;\n', "@scope/pkg/types"],
+    [at("ci", "c.ts"), 'import { join } from "path";\nexport { join };\n', "path"],
+    [at("d.ts"), 'import { x } from "../software-factory/hooks/lib.ts";\nexport { x };\n', "../software-factory/hooks/lib.ts"],
+  ];
+  for (const [path, body] of bad) writeFileSync(join(d, path), body);
+  const r = run(d);
+  expect(r.code, r.out).toBe(1);
+  for (const [path, , spec] of bad) expect(r.stdout).toContain(`${path}: imports ${spec}; the crew imports only built-ins and its own files (#706)`);
+  expect(r.stdout).not.toContain("ci/ok.ts");
+});

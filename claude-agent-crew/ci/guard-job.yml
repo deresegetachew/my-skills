@@ -1,0 +1,36 @@
+# The crew's pull-request guard as a GitHub Actions job. This is a template, not a workflow of this repo:
+# paste the job under `jobs:` in one of the project's workflows (for example .github/workflows/ci.yml) and make
+# sure that workflow's `on:` has the `pull_request` block below. `labeled` and `unlabeled` re-run the guard when
+# a reviewer adds or removes `tests-reviewed` or `deps-reviewed`.
+#
+# Never use `pull_request_target` here: it would run the pull request's code with the repository's secrets.
+# Copy guard.ts to .crew/ci/guard.ts in the project first (see project-setup.md), then make `Crew guard` a
+# required check on main. Under `pull_request` GitHub runs the pull request's own copy of this workflow, so also
+# protect .github/workflows/** and .crew/ci/** on GitHub (project-setup.md says how).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+jobs:
+  crew-guard:
+    name: Crew guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the guard compares with the base branch, so it needs the history
+      - uses: oven-sh/setup-bun@v2
+      - name: Crew guard
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        # The base branch's copy of the guard, run without the project's bunfig.toml or .env: the pull request
+        # can change neither the guard nor what Bun loads before it. Only a pull request that first adds the
+        # guard runs its own copy.
+        run: |
+          git show "origin/$BASE_REF:.crew/ci/guard.ts" > "$RUNNER_TEMP/guard.ts" 2>/dev/null || cp .crew/ci/guard.ts "$RUNNER_TEMP/guard.ts"
+          bun --config=/dev/null --no-env-file "$RUNNER_TEMP/guard.ts" --base "origin/$BASE_REF" --branch "$HEAD_REF" --labels "$LABELS_JSON"
