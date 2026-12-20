@@ -95,6 +95,27 @@ Value Objects MUST:
 
 ---
 
+### `domain-behaviour-not-shapes`
+**The domain holds things that have rules, not bare data shapes.**
+
+A file in `domain/` that exports only an `interface` or a `type` is a smell: a shape cannot refuse a wrong value.
+
+Rules:
+- A concept with a rule (a limit, a format, an allowed transition, fields that must agree) is an entity or a value
+  object: a class that checks itself on creation and offers methods for what may change.
+- Data that only crosses a boundary is not domain: a request or response shape belongs to the application layer
+  (a view, a DTO), and what a port takes or returns is declared beside that port.
+- Allowed in `domain/` without behaviour: port interfaces, identifiers, and a closed set of named values (a union
+  or a const list with its type), provided something in the domain uses it to decide.
+- Do not split one concept into many small type files to satisfy one-thing-per-file; if five types describe one
+  thing, that thing is one class.
+- Test: delete the file's types and write `unknown`. If no rule is lost, it was never domain.
+
+Right: `BrandName` (a class: trims, refuses empty and over 80 characters, compares without regard to case).
+Wrong: `brand-name.ts` exporting `type BrandName = string`, with the length check in a controller schema.
+
+---
+
 ### `domain-aggregates`
 Aggregates define **consistency boundaries**.
 
@@ -162,27 +183,63 @@ Forbidden:
 
 ---
 
-### `app-validation-as-interceptor`
-**Validation as an Application Interceptor**
+### `app-command-validated-at-handler` (CRITICAL)
+**A handler never runs a command or query it has not checked.**
 
-Validation guards the boundary, not the business logic.
+A command can be built anywhere: a controller, a queue job, a webhook, another handler. Checking the HTTP body in
+the controller covers only the first. So the check belongs to the handler, and it runs whoever sent the command.
 
 Rules:
-- Validation is a cross-cutting concern
-- Validation executes BEFORE use case logic via interceptor
-- Validation is declarative via `@ValidateWith(schema)` decorator
-- Use cases assume validated input
+- Every command and query has a schema in the same folder (`create-brand.command.ts`, `create-brand.schema.ts`).
+- The handler class carries a decorator that validates the runtime values with that schema before `execute` runs:
+  `@ValidateWith(createBrandSchema)`. One shared decorator for the whole application layer; handlers do not
+  parse by hand. The decorator goes on the HANDLER class, never on a controller method.
+- A failed check stops the handler and raises the application's typed validation error (`{code, message, fix}`),
+  which the interface layer turns into a 400 and a job runner into a failed job. It is never swallowed.
+- The schema checks shape and application-level limits (lengths, formats, allowed values). Rules of the business
+  stay in the domain object, which still validates itself on creation.
+- A controller may also check the request body to give the person a field-level message early. That does not
+  replace the handler's check, and the two use the same schema where the shapes match.
+- One source of truth, so the path from sender to handler cannot go stale:
+  - the command's fields are the schema's type (`z.infer<typeof createBrandSchema>`), built from one object, not
+    from a list of positional arguments that can be passed in the wrong order;
+  - a sender that maps its own input to the command (a controller mapping a request body, a job mapping its
+    payload) is type-checked against that type at compile time, and checked again by the handler at run time;
+  - when a field is added, renamed or tightened, the schema changes in one place: the compiler flags every sender
+    that no longer fits, and any that slips through fails at the handler with a named field, not deep in the domain.
+- Each handler has a test that sends it a command that breaks the schema and sees the validation error.
+- No comment may stand in for a check: "checked already" in a command is a finding.
 
 Flow:
 ```
-Request → Validation Interceptor → Handler → Domain
+Controller | Job | Webhook | Handler  →  Command  →  @ValidateWith  →  Handler.execute  →  Domain
 ```
 
-Principles:
-- Handlers focus on orchestration, not validation
-- Zod schemas define application-level invariants
-- Validation failures prevent handler execution
-- Domain validation is separate from input validation
+Right:
+```ts
+@CommandHandler(CreateBrandCommand)
+@ValidateWith(createBrandSchema)
+export class CreateBrandHandler implements ICommandHandler<CreateBrandCommand> { … }
+```
+Wrong:
+```ts
+// brands.controller.ts validates the body; the handler trusts whatever arrives
+@CommandHandler(CreateBrandCommand)
+export class CreateBrandHandler { execute(command) { /* uses command.name unchecked */ } }
+```
+
+---
+
+### `app-logger-per-class`
+**A class that logs names itself.**
+
+Rules:
+- Every handler, service, consumer and adapter that writes a log line owns its logger, created with its own class:
+  `private readonly logger = new Logger(CreateBrandHandler.name);`
+- Never a string literal (`new Logger('billing')`): a module name does not say which class wrote the line, and it
+  goes stale when the class moves.
+- Never a logger shared between classes or imported from another file.
+- A handler logs at least its failure path, with the ids needed to find the case (never personal data or secrets).
 
 ---
 
