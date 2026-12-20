@@ -68,8 +68,10 @@ passes `--admin`, so the rule on main still decides.
   another workflow's `build` would otherwise satisfy it. A bare name cannot tell that the workflow you meant has
   not started yet, so use the full form.
 - **Several entries for the same check** (one per run of its workflow): one counts. A pending entry always counts
-  over a finished one. Of two finished entries the one that started later counts; when the start times are equal,
-  or one is missing, empty or the zero time, the worse result counts (a failure over a pass).
+  over a finished one. Of finished entries the one that started latest counts; when start times are equal the
+  worse result counts (a failure over a pass), and when any entry's time is missing, empty or the zero time the
+  worst result of them all counts. A skipped or neutral entry never hides a failure of the same check. The order
+  `gh` lists them in makes no difference.
 - **A `gh` answer it cannot use is never "nothing pending".** A non-zero exit, an empty answer, invalid JSON or
   JSON without the head and the check list is asked again (4 tries, 10 s apart); then it ends with `GH_FAILED`,
   exit 3, naming the command and what `gh` said.
@@ -78,11 +80,16 @@ passes `--admin`, so the rule on main still decides.
   that was skipped ends with `REQUIRED_CHECK_NOT_PASSED`.
 - **`--rerun-once`**: when the checks have finished with failures, it lists the workflow runs of the pull
   request's branch at the head commit (`gh run list --commit <sha> --branch <head branch>`, with each run's
-  `attempt`), runs `gh run rerun <id> --failed` for each failed one, and waits again. It does this **once per
-  commit**, not once per invocation: when any failed run is already past attempt 1 (this command or a person reran
-  it before), nothing is rerun and it ends with `CHECKS_FAILED` (exit 3) listing the failed checks, as a second
-  failure in the same invocation does. While GitHub still shows a failure from before the rerun, also next to
-  rerun jobs that have already passed, the rerun counts as still running, not as the second failure.
+  `attempt` and `event`), runs `gh run rerun <id> --failed` for each failed one, and waits again. Runs started by
+  hand or by a schedule (`workflow_dispatch`, `schedule`) are left out: they are not rerun and do not count. It
+  does this **once per commit**, not once per invocation: when any run, failed or not, is already past attempt 1
+  (this command or a person reran it before), nothing is rerun and it ends with `CHECKS_FAILED` (exit 3) listing
+  the failed checks, as a second failure in the same invocation does. A failed check that belongs to none of the
+  failed runs (a status from another service, for example) cannot be changed by a rerun: nothing is rerun and it
+  ends with `CHECKS_FAILED` naming that check. After the rerun every check that had failed must be back in the
+  list with a new result that passed: while GitHub still shows the failure from before the rerun, or does not
+  list the check, also next to rerun jobs that have already passed, the rerun counts as still running, not as the
+  second failure and not as green.
 - **The head must not move.** `--match-head <sha>` (7 to 40 characters) names it; without the flag the head seen
   first is used. A different head, at the start or on any later look, ends with `HEAD_MOVED` (exit 3), and
   `--match-head-commit` makes GitHub refuse a head that moved in the last moment (`MERGE_FAILED`).

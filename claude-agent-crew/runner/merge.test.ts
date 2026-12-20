@@ -525,6 +525,140 @@ describe("crew merge-when-green", () => {
     expect(merges(gh)).toEqual([]);
   });
 
+  // ---- What a rerun cannot fix, and entries of one check that disagree ----
+
+  const run = (id: number, workflowName: string, conclusion: string, attempt: number, event = "pull_request"): Record<string, unknown> => ({
+    databaseId: id,
+    status: "completed",
+    conclusion,
+    workflowName,
+    attempt,
+    event,
+  });
+  const RERUN = ["merge-when-green", "12", "--require", "build", "--rerun-once", "--timeout", "400ms"];
+
+  test("--rerun-once: a failed check that no failed run would rerun stops at once with CHECKS_FAILED, nothing is rerun", () => {
+    const gh = fake();
+    const ext = { __typename: "StatusContext", context: "ext", state: "FAILURE", startedAt: "2026-12-20T10:00:00Z", targetUrl: "https://example.test/ext" };
+    gh.reply("pr view", view([], { statusCheckRollup: [failed("build"), ext] }), { nth: 1 });
+    gh.reply("pr view", view([], { statusCheckRollup: [passed("build", { startedAt: "2026-12-20T10:10:00Z" }), ext] }));
+    gh.reply("run list", [run(501, "check", "failure", 1)]);
+    gh.reply("run rerun", "");
+
+    const res = gh.run(RERUN);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("CHECKS_FAILED");
+    expect(err.message).toContain("ext (FAILURE)");
+    expect(err.message).not.toContain("check / build");
+    expect(reruns(gh)).toEqual([]);
+    expect(merges(gh)).toEqual([]);
+
+    const dry = fake();
+    dry.reply("pr view", view([], { statusCheckRollup: [failed("build"), ext] }));
+    dry.reply("run list", [run(501, "check", "failure", 1)]);
+    const d = dry.run([...RERUN, "--dry-run"]);
+    expect(d.exitCode).toBe(3);
+    expect(d.stdout).toContain("would not merge");
+    expect(d.stdout).toContain("ext (FAILURE)");
+  });
+
+  test("after a rerun, a failed check that drops out of the list is waited for: no merge until it is back and passed", () => {
+    const newBuild = passed("build", { startedAt: "2026-12-20T10:10:00Z" });
+    const gone = fake();
+    gone.reply("pr view", view([failed("build"), failed("e2e")]), { nth: 1 });
+    gone.reply("pr view", view([newBuild]));
+    gone.reply("run list", [run(501, "check", "failure", 1)]);
+    gone.reply("run rerun", "");
+    gone.reply("pr merge", "");
+
+    const res = gone.run(RERUN);
+
+    expect(res.exitCode).toBe(5);
+    expect(errorOf(res.stderr).code).toBe("CHECKS_TIMEOUT");
+    expect(errorOf(res.stderr).message).toContain("check / e2e");
+    expect(reruns(gone).length).toBe(1);
+    expect(merges(gone)).toEqual([]);
+
+    const back = fake();
+    back.reply("pr view", view([failed("build"), failed("e2e")]), { nth: 1 });
+    back.reply("pr view", view([newBuild]), { nth: 2 });
+    back.reply("pr view", view([newBuild, passed("e2e", { startedAt: "2026-12-20T10:10:00Z" })]));
+    back.reply("run list", [run(501, "check", "failure", 1)]);
+    back.reply("run rerun", "");
+    back.reply("pr merge", "");
+
+    expect(back.run([...RERUN, "--timeout", "20s"]).exitCode).toBe(0);
+    const calls = back.calls();
+    expect(calls.slice(0, calls.indexOf(merges(back)[0] ?? "")).filter((c) => c.startsWith("pr view")).length).toBe(3);
+  });
+
+  for (const conclusion of ["SKIPPED", "NEUTRAL"]) {
+    test(`a later ${conclusion} entry of a check does not hide its earlier failure: no merge`, () => {
+      const gh = fake();
+      const later = check("e2e", "COMPLETED", conclusion, { startedAt: "2026-12-20T11:00:00Z" });
+      gh.reply("pr view", view([passed("build"), failed("e2e"), later]));
+      gh.reply("pr merge", "");
+
+      const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+      expect(res.exitCode).toBe(3);
+      expect(errorOf(res.stderr).code).toBe("CHECKS_FAILED");
+      expect(merges(gh)).toEqual([]);
+    });
+  }
+
+  test("entries of one check give the same result in any listing order: a pass with no time never covers a failure", () => {
+    const a = passed("build", { startedAt: "2026-12-20T11:00:00Z" });
+    const b = failed("build", { startedAt: "2026-12-20T09:00:00Z" });
+    const c = { ...passed("build"), startedAt: null };
+    for (const order of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+      const gh = fake();
+      gh.reply("pr view", view([], { statusCheckRollup: order }));
+      gh.reply("pr merge", "");
+
+      const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+      expect(res.exitCode).toBe(3);
+      expect(errorOf(res.stderr).code).toBe("CHECKS_FAILED");
+      expect(merges(gh)).toEqual([]);
+    }
+  });
+
+  test("--rerun-once is used up by every run of the head past attempt 1, failed or not; the list asks for the event", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build")]));
+    gh.reply("run list", [run(501, "check", "failure", 1), run(502, "deploy", "success", 2)]);
+    gh.reply("run rerun", "");
+
+    const res = gh.run(RERUN);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("CHECKS_FAILED");
+    expect(err.message).toContain("run 502 is at attempt 2");
+    expect(reruns(gh)).toEqual([]);
+    expect(gh.calls().find((c) => c.startsWith("run list"))).toMatch(/--json \S*\bevent\b/);
+  });
+
+  test("--rerun-once: runs started by hand or by a schedule are not rerun and do not count as the rerun", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build")]), { nth: 1 });
+    gh.reply("pr view", view([passed("build", { startedAt: "2026-12-20T10:10:00Z" })]));
+    gh.reply("run list", [
+      run(501, "check", "failure", 1),
+      run(601, "nightly", "failure", 3, "schedule"),
+      run(602, "manual", "failure", 1, "workflow_dispatch"),
+      run(603, "manual", "success", 2, "workflow_dispatch"),
+    ]);
+    gh.reply("run rerun", "");
+    gh.reply("pr merge", "");
+
+    expect(gh.run(RERUN).exitCode).toBe(0);
+    expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
+  });
+
   // ---- --require names ----
 
   test("a bare --require name that matches checks in more than one workflow is refused, naming the candidates", () => {

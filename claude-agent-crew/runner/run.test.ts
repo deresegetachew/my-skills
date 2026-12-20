@@ -87,6 +87,18 @@ function jobStatus(t: TestEnv, id: string): string {
   return (JSON.parse(readFileSync(join(t.repo, ".crew", "jobs", `${id}.json`), "utf8")) as { status: string }).status;
 }
 
+/**
+ * Cancels a job and waits until its process has ended. The job writes its record once more as it stops: if the
+ * test's folder were removed before that, the write would put the folder back and leave it in the temp dir.
+ */
+async function cancelAndWait(t: TestEnv, id: string): Promise<void> {
+  expect(crew(t, ["cancel", id]).exitCode).toBe(0);
+  const alive = (): boolean => Bun.spawnSync(["ps", "-ww", "-eo", "args="], { stdout: "pipe" }).stdout.toString().includes(id);
+  const giveUp = Date.now() + 10_000;
+  while (alive() && Date.now() < giveUp) await Bun.sleep(25);
+  expect(alive()).toBe(false);
+}
+
 const REPORT = [
   "Status: DONE_WITH_CONCERNS",
   "Files changed:",
@@ -210,12 +222,11 @@ describe("crew run", () => {
       report: null,
     });
 
-    expect(crew(t, ["cancel", id]).exitCode).toBe(0);
-    expect(crew(asJson, ["cancel", jobIds(asJson)[0] ?? ""]).exitCode).toBe(0);
-    await Bun.sleep(50);
+    await cancelAndWait(t, id);
+    await cancelAndWait(asJson, jobIds(asJson)[0] ?? "");
   });
 
-  for (const [signal, exit] of [["SIGHUP", 129], ["SIGTERM", 143]] as const) {
+  for (const [signal, exit] of [["SIGHUP", 129], ["SIGTERM", 143], ["SIGINT", 130]] as const) {
     test(`the Job line is printed as soon as the job has started; ${signal} then ends run and its wait, not the job`, async () => {
       const t = setup(`sleep 30\necho '{"result":"Status: DONE"}'`);
       const proc = Bun.spawn([process.execPath, CREW_TS, "run", "--role", "reviewer", "--brief", t.brief, "--timeout", "25s"], {
@@ -251,8 +262,7 @@ describe("crew run", () => {
       expect(mine.filter((l) => l.includes(CREW_TS))).toEqual([]);
       expect(jobStatus(t, id)).toBe("running");
 
-      expect(crew(t, ["cancel", id]).exitCode).toBe(0);
-      await Bun.sleep(50);
+      await cancelAndWait(t, id);
     }, 30_000);
   }
 
