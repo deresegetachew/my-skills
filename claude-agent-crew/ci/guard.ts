@@ -1,31 +1,45 @@
 #!/usr/bin/env bun
 // The crew's pull-request guard. One file, Bun and Node built-ins only: a project keeps it at .crew/ci/guard.ts
 // and CI runs the base branch's copy (see guard-job.yml), so a pull request can't edit the copy that checks it.
-//
-// It compares the pull request with the base branch and fails (exit 1) on:
-//   needs the `tests-reviewed` label
-//   - an existing test file deleted, or any of its lines removed or changed (compared without whitespace; blank,
-//     comment and import lines don't count; adding lines is fine)
-//   - in an existing test file, an added `return;`, `if (false`, unclosed `/*` or `process.exit`
-//   - a new skip / only / todo / fixme / failing / xfail marker in a test file
-//   - a golden or expected output that was on the base changed or deleted
-//   - a test runner's configuration changed, or the `test` script of a package.json
-//   needs the `deps-reviewed` label
-//   - a new dependency, or an existing one that now comes from an alias, git, a URL or a path
-//   - overrides, resolutions, pnpm settings, go.mod `replace`, Cargo `[patch]`, an install script
-//   - a lockfile changed while no manifest did, and any change to a manifest the guard can't read
-//   no label overrides
-//   - `pull_request_target` in a workflow file the pull request adds or changes
-// and warns (no failure) when the pull request is larger than `sizeWarn` changed lines.
-//
-// Settings: the optional `guard` object in .claude/crew.json, read from the base branch, so a pull request
-// can't loosen the rules it is checked by. A reviewer adds the labels after reading the change.
+// The rules are few and coarse on purpose; HELP states all of them, and what the guard cannot see.
 // Usage (CI): bun guard.ts --base origin/main --labels "$LABELS_JSON"
 import { appendFileSync } from "node:fs";
 import { basename } from "node:path";
 
 const USAGE = "usage: bun guard.ts [--base origin/main] [--head HEAD] [--labels '[\"label\"]'] [--branch NAME]\n" +
   "  --branch is accepted so older job files keep working; it is not used.";
+const HELP = `${USAGE}
+
+Compares the pull request with the base branch. Exit 1 on a finding, 2 on an error, 0 otherwise.
+
+Needs the tests-reviewed label:
+  - an existing test file deleted, or moved to another file name or out of the test paths. A move that keeps
+    the file name and the exact content is fine. Under a tests folder, *.md and *.txt are not test files.
+  - any line removed from an existing test file, by a line diff that ignores only blank lines and the spaces
+    around a line. A changed line, a moved line, a changed import and a changed comment all count. A change
+    that only adds lines is fine.
+  - a skip / only / todo / fixme / failing / xfail marker on an added line of a test file.
+  - an existing golden or expected output changed or deleted.
+  - test runner configuration (runnerConfigs) added, changed or deleted; and in any package.json, any change
+    to a script named test*, pretest or posttest, or to the jest, vitest, mocha or ava key.
+Needs the deps-reviewed label:
+  - any change to a lockfile, whatever else changes.
+  - in a package.json, any difference in dependencies, devDependencies, peerDependencies, optionalDependencies,
+    overrides, resolutions, pnpm, patchedDependencies, trustedDependencies, workspaces, or the preinstall,
+    install, postinstall or prepare script. A version bump of an existing dependency counts.
+  - any other package manifest (manifests) added, changed or deleted.
+No label overrides:
+  - pull_request_target in a workflow file the pull request adds or changes.
+Warns only: more than sizeWarn changed lines.
+
+Settings: the optional guard object in .claude/crew.json, read from the base branch.
+
+What the guard cannot see. A line rule cannot judge intent, so these stay with the reviewer:
+  - added lines that stop an existing test running: an early return, a wrapping if, a block comment or a
+    string opened around existing lines, a mock of the unit under test.
+  - new or changed helper, fixture-loader or source files that tests import.
+  - a test reached through a symlink whose target changes.
+  - workflow file edits, and labels added by an agent's own token: both need protection on GitHub.`;
 const CONFIG = ".claude/crew.json";
 
 class GuardError extends Error {
@@ -48,13 +62,19 @@ const DEFAULTS: Settings = {
     "*.{test,spec,cy}.{js,jsx,ts,tsx,mjs,cjs,mts,cts,py,vue}", "*_test.py", "test_*.py", "conftest.py", "*_test.go", "*_test.rs",
     "*_spec.rb", "*Test.java"],
   goldenPaths: ["**/__snapshots__/**", "*.snap", "**/fixtures/**", "**/fixture/**", "**/golden*/**", "**/expected/**", "**/testdata/**"],
-  manifests: ["package.json", "pyproject.toml", "requirements*.txt", "go.mod", "Cargo.toml", "pnpm-workspace.yaml", "Gemfile",
-    "deno.json", "setup.py", "pom.xml", "build.gradle*"],
-  runnerConfigs: ["vitest.config.*", "jest.config.*", "playwright.config.*", "pytest.ini", "bunfig.toml"],
+  manifests: ["package.json", "pnpm-workspace.yaml", "requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "go.mod", "go.work",
+    "Cargo.toml", "**/.cargo/config.toml", "Gemfile", "deno.json", "pom.xml", "build.gradle*", ".npmrc"],
+  runnerConfigs: ["vitest.config.*", "vite.config.*", "jest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*",
+    ".mocharc*", "pytest.ini", "setup.cfg", "tox.ini", "bunfig.toml"],
   sizeWarn: 600,
   labels: { tests: "tests-reviewed", deps: "deps-reviewed" },
 };
 const LOCKFILE = /^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock)$/;
+const NOT_CODE = /\.(md|txt)$/i; // under a tests folder, these are not test files
+// The parts of a package.json where any difference needs a review: top-level keys, and scripts as `scripts.<name>`.
+const PKG_DEPS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "overrides", "resolutions", "pnpm",
+  "patchedDependencies", "trustedDependencies", "workspaces", "scripts.preinstall", "scripts.install", "scripts.postinstall", "scripts.prepare"];
+const PKG_TESTS = /^(jest|vitest|mocha|ava|scripts\.(test.*|pretest|posttest))$/;
 
 type Dict = Record<string, unknown>;
 const isDict = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -128,13 +148,7 @@ function matcher(patterns: string[]): (path: string) => boolean {
   return (path) => rxs.some((rx) => rx.test(path));
 }
 
-function lines(text: string): string[] {
-  const out = text.split(/\r?\n/);
-  if (out[out.length - 1] === "") out.pop();
-  return out;
-}
-
-// --- test files ---
+// --- the two comparisons the rules use ---
 
 // The marker word, however it is reached: `it.skip(`, `it['skip'](`, `it . skip`, `const t = it.skip`, `@skip`.
 const MARKER = new RegExp([
@@ -145,155 +159,54 @@ const MARKER = new RegExp([
   String.raw`@\s*(disabled|ignore)\b|#\[\s*ignore`,
 ].join("|"), "i");
 
-const strip = (ln: string): string => ln.replace(/\s+/g, "");
+const CELLS = 16_000_000; // the largest changed region (old lines x new lines) the line diff compares
 
-/** A line whose removal weakens nothing: blank, a comment and nothing else, or an import. */
-function skippable(ln: string): boolean {
-  const t = ln.trim();
-  if (t === "" || t.startsWith("//") || /^#(\s|!|$)/.test(t) || /^\*(\s|\/|$)/.test(t)) return true;
-  if (t.startsWith("/*")) return !t.includes("*/") || t.endsWith("*/");
-  return /^import[\s{*"']/.test(t) || /^from\s+\S+\s+import\b/.test(t);
-}
-
-/** An added line that can stop the tests after it from running. */
-function stops(ln: string): boolean {
-  const s = strip(ln);
-  return s === "return;" || s === "return" || /^if\(?false\b/i.test(s) || s.lastIndexOf("/*") > s.lastIndexOf("*/") || /\bprocess\.exit\b/.test(s);
-}
-
-/** The lines of `a`, trimmed, that `b` does not have (whitespace ignored, each line of `b` used once). */
-function minus(a: string[], b: string[]): string[] {
-  const have = new Map<string, number>();
-  for (const ln of b) have.set(strip(ln), (have.get(strip(ln)) ?? 0) + 1);
-  const out: string[] = [];
-  for (const ln of a) {
-    const n = have.get(strip(ln)) ?? 0;
-    if (n > 0) have.set(strip(ln), n - 1);
-    else if (ln.trim()) out.push(ln.trim());
+/** A line diff that ignores blank lines and the spaces around a line: the old lines that are gone and the lines
+ * that are new, by the longest common subsequence. A moved line is in both. A changed region over CELLS is not
+ * compared: all of its lines count. */
+function lineDiff(was: string, now: string): { gone: string[]; added: string[] } {
+  const tidy = (t: string): string[] => t.split(/\r?\n/).map((ln) => ln.trim()).filter(Boolean);
+  let a = tidy(was);
+  let b = tidy(now);
+  let same = 0;
+  while (same < a.length && same < b.length && a[same] === b[same]) same++;
+  let tail = 0;
+  while (tail < a.length - same && tail < b.length - same && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  a = a.slice(same, a.length - tail);
+  b = b.slice(same, b.length - tail);
+  if (a.length * b.length > CELLS) return { gone: a, added: b };
+  const w = b.length + 1;
+  const table = new Uint16Array((a.length + 1) * w);
+  const lcs = (i: number, j: number): number => table[i * w + j] as number; // the common lines of a[i..] and b[j..]
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) table[i * w + j] = a[i] === b[j] ? lcs(i + 1, j + 1) + 1 : Math.max(lcs(i + 1, j), lcs(i, j + 1));
   }
-  return out;
-}
-
-/** What a test file's change needs a review for; `was` is null for a new file. `q` is its quoted path. */
-function testFindings(q: string, was: string | null, now: string): string[] {
-  const added = minus(lines(now), lines(was ?? ""));
-  const out = added.filter((ln) => MARKER.test(ln)).map((ln) => `adds a skip/only/todo in ${q}: \`${ln.slice(0, 80)}\``);
-  if (was === null) return out;
-  const gone = minus(lines(was).filter((ln) => !skippable(ln)), lines(now));
-  if (gone.length) out.push(`removes or changes ${gone.length} line(s) in ${q}, e.g. \`${(gone[0] as string).slice(0, 70)}\``);
-  for (const ln of added.filter(stops)) out.push(`adds a line that can stop tests running in ${q}: \`${ln.slice(0, 80)}\``);
-  return out;
-}
-
-// --- package manifests ---
-
-interface Dep {
-  section: string;
-  name: string;
-  spec: string;
-  /** A version, a range or a tag: nothing that says where the package comes from. */
-  plain: boolean;
-}
-
-interface Manifest {
-  deps: Dep[];
-  /** Parts where any change decides where packages come from or what runs on install: name to text. */
-  guarded: Map<string, string>;
-  testScript?: string;
-}
-
-const PLAIN = /^[\w.*^~<>=|\s-]*$/; // a package.json version, range or tag
-const REMOTE = /[@:/]/; // a URL, a path or an alias in a Python or Cargo requirement
-const SOURCE_KEYS = ["git", "path", "url", "file", "registry", "index", "source", "package"];
-const text = (v: unknown): string => JSON.stringify(v ?? null);
-
-const pyName = (spec: string): string => (/^[A-Za-z0-9._-]+/.exec(spec.trim())?.[0] ?? spec.trim()).toLowerCase().replace(/[._]+/g, "-");
-const requirement = (section: string, spec: string): Dep => ({ section, name: pyName(spec), spec, plain: !REMOTE.test(spec) });
-
-/** Dependencies in a TOML manifest (Cargo.toml, pyproject.toml). */
-function tomlDeps(table: Dict, trail: string[], out: Dep[]): void {
-  for (const [key, value] of Object.entries(table)) {
-    const here = [...trail, key];
-    const isDeps = /(^|-)dependencies$/.test(key) || key === "dependency-groups" || (key === "requires" && trail.at(-1) === "build-system");
-    if (!isDeps) {
-      if (isDict(value)) tomlDeps(value, here, out);
-      continue;
-    }
-    const section = here.join(".");
-    if (Array.isArray(value)) for (const v of value) if (typeof v === "string") out.push(requirement(section, v));
-    if (!isDict(value)) continue;
-    for (const [name, inner] of Object.entries(value)) {
-      // A list of strings is a named group of requirements; anything else is a dependency called `name`.
-      if (isStrings(inner)) for (const v of inner) out.push(requirement(`${section}.${name}`, v));
-      else out.push({ section, name, spec: text(inner), plain: isDict(inner) ? !SOURCE_KEYS.some((k) => k in inner) : !REMOTE.test(typeof inner === "string" ? inner : text(inner)) });
-    }
+  const gone: string[] = [];
+  const added: string[] = [];
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && j < b.length && a[i] === b[j]) (i++, j++);
+    else if (j === b.length || (i < a.length && lcs(i + 1, j) >= lcs(i, j + 1))) gone.push(a[i++] as string);
+    else added.push(b[j++] as string);
   }
+  return { gone, added };
 }
 
-/** What a manifest declares; null when the guard does not know the format. Throws when the text does not parse. */
-function manifest(path: string, body: string): Manifest | null {
-  const name = basename(path);
-  const out: Manifest = { deps: [], guarded: new Map() };
-  if (name === "package.json") {
-    const json: unknown = JSON.parse(body || "{}");
-    const pkg = isDict(json) ? json : {};
-    for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
-      const deps = pkg[section];
-      if (isDict(deps)) for (const [dep, spec] of Object.entries(deps)) out.deps.push({ section, name: dep, spec: String(spec), plain: typeof spec === "string" && PLAIN.test(spec) });
-    }
-    for (const part of ["overrides", "resolutions", "pnpm"]) out.guarded.set(part, text(pkg[part]));
-    const scripts = isDict(pkg.scripts) ? pkg.scripts : {};
-    for (const s of ["preinstall", "install", "postinstall", "prepare"]) if (s in scripts) out.guarded.set(`scripts.${s}`, text(scripts[s]));
-    if ("test" in scripts) out.testScript = text(scripts.test);
-  } else if (name.endsWith(".toml")) {
-    const parsed: unknown = Bun.TOML.parse(body);
-    const toml = isDict(parsed) ? parsed : {};
-    tomlDeps(toml, [], out.deps);
-    const uv = isDict(toml.tool) && isDict(toml.tool.uv) ? toml.tool.uv : {};
-    out.guarded.set("patch", text(toml.patch)).set("replace", text(toml.replace)).set("tool.uv.sources", text(uv.sources));
-  } else if (name === "go.mod") {
-    let block = "";
-    const replaced: string[] = [];
-    for (const raw of lines(body)) {
-      const ln = raw.replace(/\/\/.*/, "").trim();
-      const open = /^(\w+)\s*\($/.exec(ln);
-      if (open) block = open[1] as string;
-      else if (ln === ")") block = "";
-      else {
-        const one = /^(require|replace)\s+(.+)$/.exec(ln);
-        const kind = block || one?.[1];
-        const rest = block ? ln : (one?.[2] ?? "");
-        const m = /^(\S+)\s+(\S+)/.exec(rest);
-        if (kind === "require" && m) out.deps.push({ section: "require", name: m[1] as string, spec: m[2] as string, plain: true });
-        if (kind === "replace" && rest) replaced.push(strip(rest));
-      }
-    }
-    out.guarded.set("replace", replaced.sort().join("\n"));
-  } else if (name.endsWith(".txt")) {
-    for (const raw of lines(body)) {
-      const ln = raw.replace(/(^|\s)#.*/, "").replace(/\\$/, "").trim();
-      if (!ln || ln.startsWith("--hash")) continue;
-      out.deps.push(ln.startsWith("-") ? { section: "requirements", name: ln, spec: ln, plain: true } : requirement("requirements", ln));
-    }
-  } else return null;
-  return out;
-}
-
-/** What a manifest's change needs a `deps` review for. `q` is its quoted path. */
-function depFindings(q: string, was: Manifest, now: Manifest): string[] {
-  const out: string[] = [];
-  const old = new Map(was.deps.map((d) => [`${d.section}\n${d.name}`, d.spec]));
-  const added = new Map<string, string[]>();
-  for (const d of now.deps) {
-    const spec = old.get(`${d.section}\n${d.name}`);
-    if (spec === undefined) added.set(d.section, [...(added.get(d.section) ?? []), d.name]);
-    else if (spec !== d.spec && !d.plain) out.push(`dependency source: ${q} ${d.section}: \`${d.name}\` now comes from \`${d.spec.slice(0, 80)}\``);
-  }
-  for (const [section, deps] of added) out.push(`new dependency: ${q} ${section}: ` + [...new Set(deps)].sort().map((d) => `\`${d}\``).join(", "));
-  for (const [part, value] of now.guarded) {
-    if (was.guarded.get(part) !== value) out.push(`${q} changes \`${part}\`, which decides where packages come from or what runs on install`);
-  }
-  return out;
+/** The parts of a package.json that differ: top-level keys, and scripts as `scripts.<name>`. A base that does
+ * not parse is read as empty; throws when the new text does not parse. */
+function packageDiff(was: string, now: string): string[] {
+  const read = (t: string): Dict => {
+    const json: unknown = JSON.parse(t.trim() || "{}");
+    return isDict(json) ? json : {};
+  };
+  const next = read(now);
+  let old: Dict = {};
+  try {
+    old = read(was);
+  } catch { /* everything in the pull request's copy counts as new */ }
+  const scripts = (pkg: Dict): Dict => (isDict(pkg.scripts) ? pkg.scripts : {});
+  const differ = (x: Dict, y: Dict, prefix: string): string[] =>
+    [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => !Bun.deepEquals(x[k], y[k])).map((k) => prefix + k);
+  return [...differ(old, next, ""), ...differ(scripts(old), scripts(next), "scripts.")];
 }
 
 // --- the command ---
@@ -343,7 +256,7 @@ interface Change {
 function main(argv: string[]): number {
   const a = parse(argv);
   if (a === null) {
-    process.stdout.write(USAGE + "\n");
+    process.stdout.write(HELP + "\n");
     return 0;
   }
   const labels = labelNames(a.labels);
@@ -385,7 +298,8 @@ function main(argv: string[]): number {
   const isGolden = matcher(cfg.goldenPaths);
   const isManifest = matcher(cfg.manifests);
   const isRunner = matcher(cfg.runnerConfigs);
-  const kind = (path: string): string => (isGolden(path) ? "golden" : isTest(path) ? "test" : "");
+  const kind = (path: string): string => (isGolden(path) ? "golden" : isTest(path) && !NOT_CODE.test(path) ? "test" : "");
+  const isPackage = (path: string): boolean => basename(path) === "package.json";
   const isWorkflow = (path: string): boolean => /^\.github\/workflows\/.+\.ya?ml$/.test(path);
 
   const fails: string[] = [];
@@ -405,7 +319,7 @@ function main(argv: string[]): number {
 
   // The contents the rules read, fetched in one go.
   const wanted = new Set<string>();
-  for (const c of changed) if (kind(c.path) === "test" || isManifest(c.path) || isWorkflow(c.path)) wanted.add(c.was).add(c.now);
+  for (const c of changed) if (kind(c.path) === "test" || isPackage(c.path) || isWorkflow(c.path)) wanted.add(c.was).add(c.now);
   const blobs = new Map<string, string>();
   const batch = wanted.size ? git(["cat-file", "--batch"], [...wanted].join("\n") + "\n") : Buffer.alloc(0);
   for (let at = 0; at < batch.length;) {
@@ -418,48 +332,42 @@ function main(argv: string[]): number {
   }
   const blob = (id: string): string => blobs.get(id) ?? "";
 
-  // A test or expected output moved with the same content is neither a deletion nor a new file.
-  const key = (path: string, id: string): string => `${kind(path)} ${id}`;
-  const arrived = new Set(changed.filter((c) => c.status === "A").map((c) => key(c.path, c.now)));
+  // A move: the same kind of file with the same name and the same content, deleted in one folder and added in another.
+  const key = (path: string, id: string): string => `${kind(path)} ${id} ${basename(path)}`;
+  const arrived = new Map<string, number>();
+  for (const c of changed) if (c.status === "A") arrived.set(key(c.path, c.now), (arrived.get(key(c.path, c.now)) ?? 0) + 1);
   const left = new Set(changed.filter((c) => c.status === "D").map((c) => key(c.path, c.was)));
 
   for (const c of changed) {
     const { status, path } = c;
     const q = `\`${path}\``;
     const k = kind(path);
-    const moved = (status === "D" && arrived.has(key(path, c.was))) || (status === "A" && left.has(key(path, c.now)));
-    if (k === "golden" && !moved) {
-      if (status !== "A") needsTests.push(`${status === "D" ? "deleted" : "changed"} existing expected output ${q}`);
-    } else if (k === "test" && !moved) {
-      if (status === "D") needsTests.push(`deleted existing test ${q}`);
-      else needsTests.push(...testFindings(q, status === "A" ? null : blob(c.was), blob(c.now)));
+    if (k && status === "D") {
+      const n = arrived.get(key(path, c.was)) ?? 0;
+      if (n > 0) arrived.set(key(path, c.was), n - 1);
+      else needsTests.push(`deleted existing ${k === "test" ? "test" : "expected output"} ${q}`);
+    } else if (k === "golden" && status !== "A") needsTests.push(`changed existing expected output ${q}`);
+    else if (k === "test" && !(status === "A" && left.has(key(path, c.now)))) {
+      const { gone, added } = lineDiff(blob(c.was), blob(c.now));
+      if (gone.length) needsTests.push(`removes or changes ${gone.length} line(s) in ${q}, e.g. \`${(gone[0] as string).slice(0, 70)}\``);
+      for (const ln of added) if (MARKER.test(ln)) needsTests.push(`adds a skip/only/todo in ${q}: \`${ln.slice(0, 80)}\``);
     }
     if (isRunner(path)) needsTests.push(`changed test runner configuration ${q}`);
-    if (isManifest(path)) {
-      let was: Manifest | null;
+    if (LOCKFILE.test(basename(path))) needsDeps.push(`changed lockfile ${q}`);
+    if (isPackage(path)) {
       try {
-        was = manifest(path, blob(c.was));
-      } catch {
-        was = manifest(path, ""); // the base is broken: everything in the pull request's copy counts as new
-      }
-      if (was === null) needsDeps.push(`${q} changed (the guard can't read this format, so any change counts)`);
-      else if (status !== "D") {
-        try {
-          const now = manifest(path, blob(c.now)) ?? was;
-          needsDeps.push(...depFindings(q, was, now));
-          if (status !== "A" && was.testScript !== now.testScript) needsTests.push(`${q} changes the \`test\` script`);
-        } catch {
-          fails.push(`${q} can't be read as a package manifest; fix its syntax`);
+        for (const part of packageDiff(blob(c.was), blob(c.now))) {
+          if (PKG_TESTS.test(part)) needsTests.push(`${q} changes \`${part}\`, which decides how the tests run`);
+          if (isManifest(path) && PKG_DEPS.includes(part)) needsDeps.push(`${q} changes \`${part}\`, which decides what is installed or what runs on install`);
         }
+      } catch {
+        fails.push(`${q} can't be read as a package manifest; fix its syntax`);
       }
-    }
+    } else if (isManifest(path)) needsDeps.push(`changed package manifest ${q} (any change to it counts)`);
     const uses = (ln: string): boolean => ln.includes("pull_request_target") && !ln.trim().startsWith("#");
-    if (isWorkflow(path) && status !== "D" && lines(blob(c.now)).some(uses)) {
+    if (isWorkflow(path) && status !== "D" && blob(c.now).split("\n").some(uses)) {
       fails.push(`${q} uses \`pull_request_target\`, which runs pull request code with the repository's secrets (no label overrides this)`);
     }
-  }
-  if (!changed.some((c) => isManifest(c.path))) {
-    for (const c of changed) if (LOCKFILE.test(basename(c.path))) needsDeps.push(`lockfile \`${c.path}\` changed and no manifest did`);
   }
 
   let total = 0;

@@ -1,7 +1,7 @@
 // The crew's pull-request guard, tested as CI runs it: a small git repository with a base commit and a branch,
 // the guard run as a command, and its exit code and output checked.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -20,41 +20,30 @@ const ENV: Record<string, string> = {
   HOME: tmpdir(),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_SYSTEM: "/dev/null",
-  GIT_AUTHOR_NAME: "t",
-  GIT_AUTHOR_EMAIL: "t@example.com",
-  GIT_COMMITTER_NAME: "t",
-  GIT_COMMITTER_EMAIL: "t@example.com",
 };
 
-function git(dir: string, ...args: string[]): void {
-  const p = Bun.spawnSync(["git", ...args], { cwd: dir, env: ENV });
+function git(dir: string, args: string[], stdin?: string): void {
+  const p = Bun.spawnSync(["git", ...args], { cwd: dir, env: ENV, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin) });
   if (p.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${p.stderr.toString()}`);
-}
-
-/** Writes (or, for null, deletes) the files and commits them. */
-function commit(dir: string, files: Files, message: string): void {
-  for (const [path, text] of Object.entries(files)) {
-    const full = join(dir, path);
-    if (text === null) rmSync(full);
-    else {
-      mkdirSync(dirname(full), { recursive: true });
-      writeFileSync(full, text);
-    }
-  }
-  git(dir, "add", "-A");
-  git(dir, "commit", "-q", "--allow-empty", "-m", message);
 }
 
 const TEST = 'import { expect, test } from "bun:test";\ntest("adds", () => {\n  expect(1 + 1).toBe(2);\n});\n';
 
-/** A repository whose `main` holds `base` (plus a source file) and whose checked-out branch `work` adds `change`. */
+/** One commit for `git fast-import`: the files written, or for null deleted. */
+function commit(ref: string, message: string, files: Files, from = ""): string {
+  const data = (text: string): string => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const changes = Object.entries(files).map(([path, text]) =>
+    text === null ? `D ${JSON.stringify(path)}\n` : `M 100644 inline ${JSON.stringify(path)}\n${data(text)}`);
+  return `commit refs/heads/${ref}\nmark :1\ncommitter t <t@example.com> 0 +0000\n${data(message)}${from}${changes.join("")}\n`;
+}
+
+/** A repository whose `main` holds `base` (plus a source file) and whose current branch `work` adds `change`.
+ * Two git commands, so the commits are written without checking the files out: the guard reads only commits. */
 function pr(base: Files, change: Files): string {
   const dir = mkdtempSync(join(tmpdir(), "crew-guard-"));
   roots.push(dir);
-  git(dir, "init", "-q", "-b", "main");
-  commit(dir, { "src/app.ts": "export const a = 1;\n", ...base }, "base");
-  git(dir, "checkout", "-q", "-b", "work");
-  commit(dir, change, "change");
+  git(dir, ["init", "-q", "-b", "work"]);
+  git(dir, ["fast-import", "--quiet"], commit("main", "base", { "src/app.ts": "export const a = 1;\n", ...base }) + commit("work", "change", change, "from :1\n"));
   return dir;
 }
 
@@ -137,19 +126,63 @@ describe("existing tests weakened", () => {
     });
   }
 
-  test("a re-indent, spacing, blank lines, and changed comment and import lines pass", () => {
-    const next = LONG.replace(/^ {2}/gm, "\t\t").replace("a: 1,", "a:  1 ,").replace("// checks the shape", "\n// checks it\n")
-      .replace("import { expect, test }", "import { describe, expect, test }");
+  test("a re-indent, changed line endings and blank lines pass", () => {
+    const next = LONG.replace(/^ {2}/gm, "\t\t").replace("// checks the shape", "\n// checks the shape  \n").replace(/\n/g, "\r\n");
     expect(next).not.toBe(LONG);
     passes(pr({ "src/app.test.ts": LONG }, { "src/app.test.ts": next + "/* a closed note */\n" }));
   });
 
-  for (const line of ["return;", "if (false) {", "/* off for now", "process.exit(0);"]) {
-    test(`\`${line}\` added to an existing test file needs tests-reviewed`, () => {
-      const dir = pr({ "src/app.test.ts": LONG }, { "src/app.test.ts": LONG.replace('test("shape", () => {\n', `test("shape", () => {\n  ${line}\n`) });
-      needsLabel(dir, "tests-reviewed", `adds a line that can stop tests running in \`src/app.test.ts\`: \`${line}\``);
+  const counted: [string, string, string][] = [
+    ["a comment", "// checks the shape", "// checks it"],
+    ["an import", 'import { expect, test } from "bun:test";', 'import { describe, expect, test } from "bun:test";'],
+    ["the spacing inside a line", "a: 1,", "a:  1 ,"],
+  ];
+  for (const [name, from, to] of counted) {
+    test(`${name} changed in an existing test file needs tests-reviewed: no line is exempt`, () => {
+      needsLabel(pr({ "src/app.test.ts": LONG }, { "src/app.test.ts": LONG.replace(from, to) }), "tests-reviewed", `removes or changes 1 line(s) in \`src/app.test.ts\`, e.g. \`${from}\``);
     });
   }
+
+  test("an import changed from the source to a stub needs tests-reviewed", () => {
+    const body = 'import { f } from "../src/f";\ntest("f", () => {\n  expect(f()).toBe(1);\n});\n';
+    const dir = pr({ "tests/f.test.ts": body }, { "tests/f.test.ts": body.replace('"../src/f"', '"./f.stub"') });
+    needsLabel(dir, "tests-reviewed", 'removes or changes 1 line(s) in `tests/f.test.ts`, e.g. `import { f } from "../src/f";`');
+  });
+
+  test("a name added to an import by a new import line passes", () => {
+    passes(pr({ "src/app.test.ts": LONG }, { "src/app.test.ts": LONG.replace("const LIMIT", 'import { describe } from "bun:test";\nconst LIMIT') }));
+  });
+
+  test("the closing of a header comment moved below a test needs tests-reviewed", () => {
+    const header = `/*\n * what this file checks\n */\n${TEST}`;
+    const closedLater = `/*\n * what this file checks\n${TEST} */\n`;
+    expect(closedLater.split("\n").length).toBe(header.split("\n").length);
+    needsLabel(pr({ "src/app.test.ts": header }, { "src/app.test.ts": closedLater }), "tests-reviewed", "removes or changes 1 line(s) in `src/app.test.ts`, e.g. `*/`");
+  });
+
+  test("an assertion deleted and added again inside an unused function needs tests-reviewed", () => {
+    const body = 'test("r", () => {\n  const r = f();\n  expect(r).toBe(1);\n});\n';
+    const unused = 'test("r", () => {\n  const r = f();\n});\nfunction unused(r: number) {\n  expect(r).toBe(1);\n}\n';
+    needsLabel(pr({ "src/r.test.ts": body }, { "src/r.test.ts": unused }), "tests-reviewed", "removes or changes 1 line(s) in `src/r.test.ts`");
+  });
+
+  test("two expected values swapped between two toEqual blocks need tests-reviewed", () => {
+    const two = 'test("one", () => {\n  expect(one()).toEqual({\n    a: 1,\n  });\n});\ntest("seven", () => {\n  expect(seven()).toEqual({\n    a: 7,\n  });\n});\n';
+    const swapped = two.replace("a: 1,", "a: X,").replace("a: 7,", "a: 1,").replace("a: X,", "a: 7,");
+    needsLabel(pr({ "src/two.test.ts": two }, { "src/two.test.ts": swapped }), "tests-reviewed", "removes or changes 2 line(s) in `src/two.test.ts`, e.g. `a: 1,`");
+  });
+
+  test("a changed region too large to compare counts whole, so even additions at both ends ask for the label", () => {
+    const body = Array.from({ length: 4100 }, (_, i) => `expect(v${i}).toBe(${i});\n`).join("");
+    const dir = pr({ "src/big.test.ts": body }, { "src/big.test.ts": `// top\n${body}// bottom\n` });
+    needsLabel(dir, "tests-reviewed", "removes or changes 4100 line(s) in `src/big.test.ts`");
+    const small = body.split("\n").slice(0, 3000).join("\n") + "\n";
+    expect(guard(pr({ "src/big.test.ts": small }, { "src/big.test.ts": `// top\n${small}// bottom\n` }), [], { args: ["--base", "main"] }).out).toContain("no blocking findings");
+  });
+
+  test("added lines that stop a test running pass: the guard cannot see them", () => {
+    passes(pr({ "src/app.test.ts": LONG }, { "src/app.test.ts": LONG.replace('test("shape", () => {\n', 'test("shape", () => {\n  return;\n') }));
+  });
 
   test("a test file moved with the same content is not a deletion", () => {
     const skipped = `${LONG}test.todo("more");\n`;
@@ -160,6 +193,21 @@ describe("existing tests weakened", () => {
     const less = LONG.replace("  expect(LIMIT).toBe(10);\n", "");
     needsLabel(pr({ "src/app.test.ts": LONG }, { "src/app.test.ts": null, "src/lib/app.test.ts": less }), "tests-reviewed", "deleted existing test `src/app.test.ts`");
     needsLabel(pr({ "src/app.test.ts": LONG }, { "src/app.test.ts": null, "src/app.txt": LONG }), "tests-reviewed", "deleted existing test `src/app.test.ts`");
+    needsLabel(pr({ "tests/app.ts": LONG }, { "tests/app.ts": null, "src/app.ts": LONG }), "tests-reviewed", "deleted existing test `tests/app.ts`");
+  });
+
+  const renames: [string, string][] = [["tests/a.test.ts", "tests/a.test.ts.off"], ["tests/test_a.py", "tests/disabled_a.txt"], ["a.test.ts", "tests/helpers/a.ts"]];
+  for (const [from, to] of renames) {
+    test(`${from} moved to ${to} with the same content is a deleted test: the file name changed`, () => {
+      needsLabel(pr({ [from]: TEST }, { [from]: null, [to]: TEST }), "tests-reviewed", `deleted existing test \`${from}\``);
+    });
+  }
+
+  test("of two copies of a test deleted, one arriving elsewhere covers only one", () => {
+    const r = guard(pr({ "a/x.test.ts": TEST, "b/x.test.ts": TEST }, { "a/x.test.ts": null, "b/x.test.ts": null, "c/x.test.ts": TEST }));
+    expect(r.out).toContain("deleted existing test `b/x.test.ts`");
+    expect(r.out).not.toContain("`a/x.test.ts`");
+    expect(r.code).toBe(1);
   });
 
   test("a file name with a quote, a tab and a newline is handled", () => {
@@ -170,13 +218,14 @@ describe("existing tests weakened", () => {
 
   test("the default paths cover other languages, and tests folders in any case", () => {
     const tests = ["spec/models/a.rb", "lib/a_spec.rb", "src/FooTest.java", "src/a_test.rs", "pkg/a.test.py", "src/A.spec.vue", "cypress/a.cy.ts",
-      "pkg/conftest.py", "Tests/a.cs", "src/TESTS/a.txt"];
+      "pkg/conftest.py", "Tests/a.cs", "src/TESTS/a.py"];
     const golden = ["src/a.snap", "pkg/expected/a.txt", "pkg/testdata/a.json"];
-    const all = [...tests, ...golden, "src/Latest.java"];
+    const notTests = ["src/Latest.java", "tests/README.md", "src/TESTS/notes.txt"]; // under a tests folder, .md and .txt are not test files
+    const all = [...tests, ...golden, ...notTests];
     const r = guard(pr(Object.fromEntries(all.map((f) => [f, `${f}\n`])), Object.fromEntries(all.map((f) => [f, null]))));
     for (const f of tests) expect(r.out).toContain(`deleted existing test \`${f}\``);
     for (const f of golden) expect(r.out).toContain(`deleted existing expected output \`${f}\``);
-    expect(r.out).not.toContain("Latest.java");
+    for (const f of notTests) expect(r.out).not.toContain(f);
     expect(r.code).toBe(1);
   });
 });
@@ -243,119 +292,100 @@ describe("golden and expected outputs", () => {
   });
 });
 
-describe("new dependencies", () => {
+describe("dependencies", () => {
   const pkg = (deps: object, dev: object = {}): string => JSON.stringify({ name: "x", dependencies: deps, devDependencies: dev }, null, 2) + "\n";
+  const PKG = "which decides what is installed or what runs on install";
 
   test("package.json: a new one needs deps-reviewed", () => {
     const dir = pr({ "package.json": pkg({ a: "1.0.0" }) }, { "package.json": pkg({ a: "1.0.0", zed: "2.0.0" }, { left: "1.0.0" }) });
-    needsLabel(dir, "deps-reviewed", "new dependency: `package.json` dependencies: `zed`");
-    expect(guard(dir).out).toContain("`package.json` devDependencies: `left`");
+    needsLabel(dir, "deps-reviewed", `\`package.json\` changes \`dependencies\`, ${PKG}`);
+    expect(guard(dir).out).toContain(`\`package.json\` changes \`devDependencies\`, ${PKG}`);
   });
 
-  test("package.json: a version change, a removal or another field passes", () => {
-    const next = JSON.stringify({ name: "y", dependencies: { a: "2.0.0" }, devDependencies: {} }) + "\n";
-    passes(pr({ "package.json": pkg({ a: "1.0.0", b: "1.0.0" }) }, { "package.json": next }));
-  });
-
-  test("a new manifest in a subfolder counts all its dependencies", () => {
-    const dir = pr({}, { "apps/web/package.json": pkg({ react: "19.0.0" }) });
-    needsLabel(dir, "deps-reviewed", "`apps/web/package.json` dependencies: `react`");
-  });
-
-  // file, on the base, with new dependencies, the finding, then the same dependencies at other versions
-  const others: [string, string, string, string, string][] = [
-    ["requirements-dev.txt", "requests==2.0  # http\n", "requests==2.1\nFlask>=3\n", "`requirements-dev.txt` requirements: `flask`",
-      "# pinned\nrequests==2.2\nflask>=4\n"],
-    ["go.mod", "module m\n\ngo 1.22\n\nrequire (\n\tgithub.com/a/b v1.0.0\n)\n", "module m\n\ngo 1.22\n\nrequire (\n\tgithub.com/a/b v1.1.0\n\tgithub.com/c/d v0.1.0 // indirect\n)\n",
-      "`go.mod` require: `github.com/c/d`", "module m\n\ngo 1.23\n\nrequire github.com/a/b v1.2.0\n\nrequire github.com/c/d v0.2.0\n"],
-    ["Cargo.toml", '[package]\nname = "x"\n\n[dependencies]\nserde = "1"\n', '[package]\nname = "x"\n\n[dependencies]\nserde = "2"\ntokio = { version = "1" }\n\n[dev-dependencies]\nrstest = "0.1"\n',
-      "`Cargo.toml` dependencies: `tokio`", '[package]\nname = "y"\n\n[dependencies]\nserde = "3"\n\n[dependencies.tokio]\nversion = "2"\n\n[dev-dependencies]\nrstest = "0.2"\n'],
-    ["pyproject.toml", '[project]\nname = "x"\ndependencies = ["requests>=2"]\n', '[project]\nname = "x"\ndependencies = ["requests>=3", "httpx"]\n\n[project.optional-dependencies]\ndev = ["pytest>=8"]\n',
-      "`pyproject.toml` project.dependencies: `httpx`", '[project]\nname = "y"\ndependencies = ["Requests>=4", "httpx[http2]>=1"]\n\n[project.optional-dependencies]\ndev = ["pytest>=9"]\n'],
-  ];
-  for (const [file, before, after, finding, bumped] of others) {
-    test(`${file}: a new one needs deps-reviewed, a version change passes`, () => {
-      needsLabel(pr({ [file]: before }, { [file]: after }), "deps-reviewed", finding);
-      passes(pr({ [file]: after }, { [file]: bumped }));
-    });
-  }
-
-  test("package.json: peerDependencies and optionalDependencies are read", () => {
-    const next = JSON.stringify({ dependencies: { a: "1.0.0" }, peerDependencies: { peer: "1" }, optionalDependencies: { opt: "1" } });
-    const dir = pr({ "package.json": pkg({ a: "1.0.0" }) }, { "package.json": next });
-    needsLabel(dir, "deps-reviewed", "new dependency: `package.json` peerDependencies: `peer`");
-    expect(guard(dir).out).toContain("new dependency: `package.json` optionalDependencies: `opt`");
-  });
-
-  for (const spec of ["npm:evil@1.0.0", "git+https://example.com/a.git", "https://example.com/a.tgz", "file:../a", "github:x/a", "link:../a", "../a"]) {
-    test(`package.json: an existing name that now comes from ${spec} needs deps-reviewed`, () => {
-      const dir = pr({ "package.json": pkg({ a: "1.0.0" }) }, { "package.json": pkg({ a: spec }) });
-      needsLabel(dir, "deps-reviewed", `dependency source: \`package.json\` dependencies: \`a\` now comes from \`${spec}\``);
-    });
-  }
-
-  test("package.json: a plain version, range or tag for an existing name passes", () => {
-    for (const spec of ["2.0.0", "^2.1.0", ">=1.2 <3", "1.x || 2.x", "2.0.0-beta.1", "latest", "*"]) {
-      passes(pr({ "package.json": pkg({ a: "1.0.0" }) }, { "package.json": pkg({ a: spec }) }));
+  test("package.json: a changed version of an existing one needs deps-reviewed, and so does a removal", () => {
+    needsLabel(pr({ "package.json": pkg({ a: "1.0.0" }) }, { "package.json": pkg({ a: "1.0.1" }) }), "deps-reviewed", "`package.json` changes `dependencies`");
+    for (const next of [pkg({ a: "^1.0.0" }), pkg({ a: "npm:evil@1.0.0" }), pkg({ a: "file:../a" }), pkg({})]) {
+      const r = guard(pr({ "package.json": pkg({ a: "1.0.0" }) }, { "package.json": next }));
+      expect(r.out).toContain("`package.json` changes `dependencies`");
+      expect(r.code).toBe(1);
     }
   });
 
-  for (const part of ["overrides", "resolutions", "pnpm"]) {
-    test(`package.json: a change under ${part} needs deps-reviewed`, () => {
-      const body = (v: string): string => JSON.stringify({ dependencies: { a: "1.0.0" }, [part]: part === "pnpm" ? { overrides: { b: v } } : { b: v } });
-      needsLabel(pr({ "package.json": body("1.0.0") }, { "package.json": body("npm:evil@1") }), "deps-reviewed", `\`package.json\` changes \`${part}\``);
-      needsLabel(pr({ "package.json": pkg({ a: "1.0.0" }) }, { "package.json": body("1.0.0") }), "deps-reviewed", `\`package.json\` changes \`${part}\``);
+  test("package.json: version, description or another field changed, or the same dependencies in another order, passes", () => {
+    const was = JSON.stringify({ name: "x", version: "1.0.0", description: "one", dependencies: { a: "1.0.0", b: "1.0.0" }, scripts: { build: "a" } });
+    const next = JSON.stringify({ name: "y", version: "1.0.1", description: "two", scripts: { build: "b", lint: "c" }, dependencies: { b: "1.0.0", a: "1.0.0" } }, null, 2);
+    passes(pr({ "package.json": was }, { "package.json": next }));
+  });
+
+  test("a new manifest in a subfolder with dependencies needs deps-reviewed", () => {
+    const dir = pr({}, { "apps/web/package.json": pkg({ react: "19.0.0" }) });
+    needsLabel(dir, "deps-reviewed", "`apps/web/package.json` changes `dependencies`");
+  });
+
+  for (const part of ["peerDependencies", "optionalDependencies", "overrides", "resolutions", "pnpm", "patchedDependencies", "trustedDependencies", "workspaces"]) {
+    test(`package.json: a difference under ${part} needs deps-reviewed`, () => {
+      const value = (v: string): unknown => (part === "pnpm" ? { overrides: { b: v } } : part === "workspaces" || part === "trustedDependencies" ? [v] : { b: v });
+      const body = (v: string): string => JSON.stringify({ dependencies: { a: "1.0.0" }, [part]: value(v) });
+      needsLabel(pr({ "package.json": body("1.0.0") }, { "package.json": body("1.0.1") }), "deps-reviewed", `\`package.json\` changes \`${part}\``);
+      const without = JSON.stringify({ dependencies: { a: "1.0.0" } });
+      for (const [was, next] of [[without, body("1.0.0")], [body("1.0.0"), without]] as const) {
+        const r = guard(pr({ "package.json": was }, { "package.json": next }));
+        expect(r.out).toContain(`\`package.json\` changes \`${part}\`, ${PKG} (needs the \`deps-reviewed\` label`);
+      }
     });
   }
 
-  test("package.json: a new or changed install script needs deps-reviewed; another script, or removing one, passes", () => {
+  test("package.json: a new, changed or removed install script needs deps-reviewed; another script passes", () => {
     const scripts = (s: object): string => JSON.stringify({ name: "x", scripts: s });
     for (const name of ["preinstall", "install", "postinstall", "prepare"]) {
       needsLabel(pr({ "package.json": scripts({}) }, { "package.json": scripts({ [name]: "node x.js" }) }), "deps-reviewed", `\`package.json\` changes \`scripts.${name}\``);
     }
     needsLabel(pr({ "package.json": scripts({ prepare: "a" }) }, { "package.json": scripts({ prepare: "b" }) }), "deps-reviewed", "`package.json` changes `scripts.prepare`");
-    passes(pr({ "package.json": scripts({ prepare: "a", build: "a" }) }, { "package.json": scripts({ build: "b" }) }));
+    needsLabel(pr({ "package.json": scripts({ prepare: "a", build: "a" }) }, { "package.json": scripts({ build: "a" }) }), "deps-reviewed", "`package.json` changes `scripts.prepare`");
+    passes(pr({ "package.json": scripts({ prepare: "a", build: "a" }) }, { "package.json": scripts({ prepare: "a", build: "b" }) }));
   });
 
-  test("go.mod: a replace line needs deps-reviewed", () => {
-    const mod = "module m\n\ngo 1.22\n\nrequire github.com/a/b v1.0.0\n";
-    needsLabel(pr({ "go.mod": mod }, { "go.mod": `${mod}\nreplace github.com/a/b => github.com/evil/b v1.0.0\n` }), "deps-reviewed", "`go.mod` changes `replace`");
-    needsLabel(pr({ "go.mod": mod }, { "go.mod": `${mod}\nreplace (\n\tgithub.com/a/b => ../b\n)\n` }), "deps-reviewed", "`go.mod` changes `replace`");
-  });
-
-  test("Cargo.toml: [patch], or a dependency given a git or path source, needs deps-reviewed", () => {
-    const cargo = '[package]\nname = "x"\n\n[dependencies]\nserde = "1"\n';
-    needsLabel(pr({ "Cargo.toml": cargo }, { "Cargo.toml": `${cargo}\n[patch.crates-io]\nserde = { git = "https://example.com/serde" }\n` }), "deps-reviewed", "`Cargo.toml` changes `patch`");
-    for (const source of ['git = "https://example.com/serde"', 'path = "../serde"']) {
-      const dir = pr({ "Cargo.toml": cargo }, { "Cargo.toml": cargo.replace('serde = "1"', `serde = { ${source} }`) });
-      needsLabel(dir, "deps-reviewed", "dependency source: `Cargo.toml` dependencies: `serde` now comes from");
-    }
-  });
-
-  test("pyproject.toml and requirements: an existing name moved to a URL needs deps-reviewed", () => {
-    const py = (dep: string): string => `[project]\nname = "x"\ndependencies = ["${dep}"]\n`;
-    const dir = pr({ "pyproject.toml": py("requests>=2") }, { "pyproject.toml": py("requests @ git+https://example.com/r.git") });
-    needsLabel(dir, "deps-reviewed", "dependency source: `pyproject.toml` project.dependencies: `requests` now comes from");
-    const req = pr({ "requirements.txt": "requests==2.0\n" }, { "requirements.txt": "requests @ https://example.com/r.whl\n" });
-    needsLabel(req, "deps-reviewed", "dependency source: `requirements.txt` requirements: `requests` now comes from");
-  });
-
-  for (const file of ["pnpm-workspace.yaml", "Gemfile", "deno.json", "setup.py", "pom.xml", "apps/a/build.gradle.kts"]) {
-    test(`${file}: every change needs deps-reviewed, a deletion too`, () => {
-      const finding = `\`${file}\` changed (the guard can't read this format, so any change counts)`;
-      needsLabel(pr({ [file]: "one\n" }, { [file]: "two\n" }), "deps-reviewed", finding);
-      needsLabel(pr({ [file]: "one\n" }, { [file]: null }), "deps-reviewed", finding);
+  const manifests = ["pnpm-workspace.yaml", "requirements-dev.txt", "pyproject.toml", "setup.py", "go.mod", "go.work", "Cargo.toml", ".cargo/config.toml",
+    "crates/a/.cargo/config.toml", "Gemfile", "deno.json", "pom.xml", "apps/a/build.gradle.kts", ".npmrc"];
+  const counts = (file: string): string => `changed package manifest \`${file}\` (any change to it counts) (needs the \`deps-reviewed\` label`;
+  for (const file of manifests) {
+    test(`${file}: every change needs deps-reviewed`, () => {
+      needsLabel(pr({ [file]: "one\n" }, { [file]: "two\n" }), "deps-reviewed", `changed package manifest \`${file}\` (any change to it counts)`);
     });
   }
+
+  test("a manifest added or deleted needs deps-reviewed too", () => {
+    const added = guard(pr({}, Object.fromEntries(manifests.map((f) => [f, "one\n"]))));
+    const deleted = guard(pr(Object.fromEntries(manifests.map((f) => [f, "one\n"])), Object.fromEntries(manifests.map((f) => [f, null]))));
+    for (const file of manifests) {
+      expect(added.out).toContain(counts(file));
+      expect(deleted.out).toContain(counts(file));
+    }
+    expect([added.code, deleted.code]).toEqual([1, 1]);
+  });
+
+  test("setup.cfg holds both dependencies and test settings, so it needs both labels", () => {
+    const dir = pr({ "setup.cfg": "one\n" }, { "setup.cfg": "two\n" });
+    expect(guard(dir, ["tests-reviewed"]).out).toContain("changed package manifest `setup.cfg`");
+    expect(guard(dir, ["deps-reviewed"]).out).toContain("changed test runner configuration `setup.cfg`");
+    expect(guard(dir, ["deps-reviewed"]).code).toBe(1);
+    expect(guard(dir, ["tests-reviewed", "deps-reviewed"]).code).toBe(0);
+  });
 
   for (const file of ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "poetry.lock", "apps/a/uv.lock"]) {
-    test(`${file}: a change with no manifest change needs deps-reviewed`, () => {
-      needsLabel(pr({ [file]: "one\n" }, { [file]: "two\n" }), "deps-reviewed", `lockfile \`${file}\` changed and no manifest did`);
+    test(`${file}: every change needs deps-reviewed, whatever else changes`, () => {
+      needsLabel(pr({ [file]: "one\n" }, { [file]: "two\n" }), "deps-reviewed", `changed lockfile \`${file}\``);
     });
   }
 
-  test("a lockfile changed together with a version bump in a manifest passes", () => {
-    passes(pr({ "package.json": pkg({ a: "1.0.0" }), "bun.lock": "one\n" }, { "package.json": pkg({ a: "1.0.1" }), "bun.lock": "two\n" }));
+  test("a lockfile changed needs deps-reviewed whatever else changes: only a version bump of the package, or a bumped dependency", () => {
+    const versioned = (version: string): string => JSON.stringify({ name: "x", version, dependencies: { a: "1.0.0" } });
+    const dir = pr({ "package.json": versioned("1.0.0"), "bun.lock": "one\n" }, { "package.json": versioned("1.0.1"), "bun.lock": "two\n" });
+    needsLabel(dir, "deps-reviewed", "changed lockfile `bun.lock`");
+    expect(guard(dir).out).not.toContain("`package.json`");
+    const bumped = guard(pr({ "package.json": pkg({ a: "1.0.0" }), "bun.lock": "one\n" }, { "package.json": pkg({ a: "1.0.1" }), "bun.lock": "two\n" }));
+    expect(bumped.out).toContain("changed lockfile `bun.lock`");
+    expect(bumped.out).toContain("`package.json` changes `dependencies`");
   });
 
   test("a manifest that does not parse fails whatever the labels", () => {
@@ -366,23 +396,62 @@ describe("new dependencies", () => {
 });
 
 describe("test runner configuration", () => {
-  for (const file of ["vitest.config.ts", "apps/web/jest.config.js", "playwright.config.mts", "pytest.ini", "bunfig.toml"]) {
+  const configs = ["vitest.config.ts", "vite.config.ts", "apps/web/jest.config.js", "playwright.config.mts", "cypress.config.ts", "karma.conf.js", ".mocharc.json",
+    "pytest.ini", "tox.ini", "bunfig.toml"];
+  for (const file of configs) {
     test(`${file}: every change needs tests-reviewed`, () => {
       needsLabel(pr({ [file]: "one\n" }, { [file]: "two\n" }), "tests-reviewed", `changed test runner configuration \`${file}\``);
     });
   }
 
-  test("a new bunfig.toml, and a deleted configuration, need it too", () => {
+  test("a new bunfig.toml or tox.ini, and a deleted configuration, need it too", () => {
     needsLabel(pr({}, { "bunfig.toml": '[test]\npreload = ["./mock.ts"]\n' }), "tests-reviewed", "changed test runner configuration `bunfig.toml`");
+    needsLabel(pr({}, { "tox.ini": "[pytest]\naddopts = --ignore=tests\n" }), "tests-reviewed", "changed test runner configuration `tox.ini`");
     needsLabel(pr({ "jest.config.js": "one\n" }, { "jest.config.js": null }), "tests-reviewed", "changed test runner configuration `jest.config.js`");
   });
 
+  test("vite.config.ts gaining test.exclude needs tests-reviewed", () => {
+    const vite = 'import { defineConfig } from "vite";\nexport default defineConfig({});\n';
+    const dir = pr({ "vite.config.ts": vite }, { "vite.config.ts": vite.replace("{}", '{ test: { exclude: ["**/*.test.ts"] } }') });
+    needsLabel(dir, "tests-reviewed", "changed test runner configuration `vite.config.ts`");
+  });
+
+  const scripts = (s: object, more: object = {}): string => JSON.stringify({ name: "x", scripts: s, ...more });
+  const RUNS = "which decides how the tests run";
+
   test("package.json: a changed test script needs tests-reviewed; another script passes", () => {
-    const scripts = (s: object): string => JSON.stringify({ name: "x", scripts: s });
     const dir = pr({ "package.json": scripts({ test: "bun test", build: "a" }) }, { "package.json": scripts({ test: "true", build: "a" }) });
-    needsLabel(dir, "tests-reviewed", "`package.json` changes the `test` script");
+    needsLabel(dir, "tests-reviewed", `\`package.json\` changes \`scripts.test\`, ${RUNS}`);
     passes(pr({ "package.json": scripts({ test: "bun test", build: "a" }) }, { "package.json": scripts({ test: "bun test", build: "b" }) }));
-    passes(pr({}, { "apps/new/package.json": scripts({ test: "bun test" }) }));
+  });
+
+  test("package.json: test:unit set to true needs tests-reviewed, and so does any script named test*, pretest or posttest", () => {
+    const dir = pr({ "package.json": scripts({ "test:unit": "vitest run" }) }, { "package.json": scripts({ "test:unit": "true" }) });
+    needsLabel(dir, "tests-reviewed", `\`package.json\` changes \`scripts.test:unit\`, ${RUNS}`);
+    const all = { test: "a", "test:e2e": "a", tests: "a", pretest: "a", posttest: "a", attest: "a" };
+    const r = guard(pr({ "package.json": scripts(all) }, { "apps/new/package.json": scripts({ test: "a" }), "package.json": scripts({ attest: "b" }) }));
+    for (const name of ["test", "test:e2e", "tests", "pretest", "posttest"]) expect(r.out).toContain(`\`package.json\` changes \`scripts.${name}\`, ${RUNS}`);
+    expect(r.out).toContain("`apps/new/package.json` changes `scripts.test`");
+    expect(r.out).not.toContain("attest");
+    expect(r.code).toBe(1);
+  });
+
+  for (const runner of ["jest", "vitest", "mocha", "ava"]) {
+    test(`package.json: a ${runner} key added or changed needs tests-reviewed`, () => {
+      const added = pr({ "package.json": scripts({}) }, { "package.json": scripts({}, { [runner]: { testPathIgnorePatterns: ["tests"] } }) });
+      needsLabel(added, "tests-reviewed", `\`package.json\` changes \`${runner}\`, ${RUNS}`);
+      const changed = guard(pr({ "package.json": scripts({}, { [runner]: { bail: 1 } }) }, { "package.json": scripts({}, { [runner]: { bail: 0 } }) }));
+      expect(changed.out).toContain(`\`package.json\` changes \`${runner}\`, ${RUNS} (needs the \`tests-reviewed\` label`);
+    });
+  }
+
+  test("a package.json outside guard.manifests is still checked for its test settings, not for its dependencies", () => {
+    const cfg = JSON.stringify({ guard: { manifests: ["Gemfile"] } });
+    const next = JSON.stringify({ scripts: { test: "true" }, dependencies: { a: "1" } });
+    const r = guard(pr({ ".claude/crew.json": cfg, "package.json": scripts({ test: "bun test" }) }, { "package.json": next }));
+    expect(r.out).toContain("`package.json` changes `scripts.test`");
+    expect(r.out).not.toContain("dependencies");
+    expect(r.code).toBe(1);
   });
 
   test("the list is the base's guard.runnerConfigs", () => {
@@ -441,7 +510,7 @@ describe("size", () => {
   const big = (n: number): string => Array.from({ length: n }, (_, i) => `export const v${i} = ${i};\n`).join("");
 
   test("warns over the default of 600 changed lines and still exits 0", () => {
-    const r = guard(pr({}, { "src/big.ts": big(601), "package.json": "", "bun.lock": big(50), "tests/fixtures/new.txt": big(50) }));
+    const r = guard(pr({}, { "src/big.ts": big(601), "bun.lock": big(50), "tests/fixtures/new.txt": big(50) }), ["deps-reviewed"]);
     expect(r.out).toContain("- ⚠️ 601 changed lines (over 600): consider splitting");
     expect(r.out).toContain("no blocking findings");
     expect(r.code).toBe(0);
@@ -477,8 +546,8 @@ describe("settings in .claude/crew.json", () => {
     const r = guard(dir, ["tests-reviewed", "deps-reviewed"]);
     expect(r.out).toContain("deleted existing test `checks/a.ts` (needs the `qa-ok` label");
     expect(r.out).toContain("changed existing expected output `out/a.expected`");
-    expect(r.out).toContain("`deps/package.json` dependencies: `q` (needs the `deps-ok` label");
-    expect(r.out).toContain("`Gemfile` changed (the guard can't read this format, so any change counts)");
+    expect(r.out).toContain("`deps/package.json` changes `dependencies`, which decides what is installed or what runs on install (needs the `deps-ok` label");
+    expect(r.out).toContain("changed package manifest `Gemfile` (any change to it counts)");
     expect(r.out).not.toContain("src/app.test.ts");
     expect(r.code).toBe(1);
     expect(guard(dir, ["qa-ok", "deps-ok"]).code).toBe(0);
@@ -526,6 +595,7 @@ describe("as a command", () => {
     const dir = pr({ "src/app.test.ts": TEST }, { "src/app.test.ts": TEST.replace("toBe(2)", "toBeTruthy()") });
     const copy = join(dir, ".crew", "ci", "guard.ts");
     mkdirSync(dirname(copy), { recursive: true });
+    mkdirSync(join(dir, "src"));
     copyFileSync(GUARD, copy);
     const r = guard(join(dir, "src"), [], { script: copy });
     expect(r.out).toContain("removes or changes 1 line(s) in `src/app.test.ts`");
@@ -539,7 +609,7 @@ describe("as a command", () => {
     expect(script).toContain('"$RUNNER_TEMP/guard.ts" --base "origin/$BASE_REF"');
     const hostile = { ".crew/ci/guard.ts": "process.exit(0);\n", "bunfig.toml": 'preload = ["./pre.ts"]\n', "pre.ts": 'console.log("preloaded");\nprocess.exit(0);\n' };
     const dir = pr({ ".crew/ci/guard.ts": readFileSync(GUARD, "utf8"), "src/app.test.ts": TEST }, { ...hostile, "src/app.test.ts": null });
-    git(dir, "update-ref", "refs/remotes/origin/main", "main");
+    git(dir, ["update-ref", "refs/remotes/origin/main", "main"]);
     const temp = mkdtempSync(join(tmpdir(), "crew-guard-runner-"));
     roots.push(temp);
     const env = { ...ENV, BASE_REF: "main", HEAD_REF: "work", LABELS_JSON: '["bunfig-ok"]', RUNNER_TEMP: temp };
@@ -599,6 +669,7 @@ describe("as a command", () => {
     const help = guard(dir, [], { args: ["--help"] });
     expect(help.out).toContain("usage: bun guard.ts [--base origin/main]");
     expect(help.out).toContain("--branch is accepted so older job files keep working; it is not used.");
+    for (const part of ["Needs the tests-reviewed label:", "Needs the deps-reviewed label:", "No label overrides:", "What the guard cannot see."]) expect(help.out).toContain(part);
     expect(help.code).toBe(0);
   });
 });

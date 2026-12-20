@@ -44,57 +44,63 @@ workflow, and make the job `Crew guard` a required check on main. Create the two
 The job runs the base branch's copy of the guard, without the project's `bunfig.toml` or `.env`, so a pull request
 that edits `.crew/ci/guard.ts` or adds a preload is still checked by the old guard.
 
-It fails a pull request until a reviewer adds `tests-reviewed` when it:
-- deletes a test file (a file moved with the same content is not a deletion);
-- removes or changes any line of a test file that is on the base. Lines are compared without whitespace, and blank
-  lines, comment lines and import lines are not counted, so a re-indent passes and a changed expected value, constant
-  or inline snapshot, or an assertion commented out, does not. Adding lines is fine;
-- adds, in a test file that is on the base, a line that is `return;`, starts `if (false`, opens a `/*` it does not
-  close, or calls `process.exit`;
-- adds a skip marker in a test file: `skip`, `only`, `todo`, `fixme`, `failing`, `xfail`, `skipIf`, `test.if`,
-  `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`, `@skip`, `@Disabled`, `#[ignore]`, however it is written
-  (`it['skip']`, `it . skip`, `const t = it.skip`);
-- changes or deletes a golden or expected output that was on the base;
-- adds, changes or deletes a test runner's configuration (`runnerConfigs`), or changes the `test` script of an
-  existing `package.json`.
+The rules are few and coarse on purpose. They ask for a label more often than a finer rule would, and they are
+hard to get around. A reviewer adds a label after reading the change; the builder never does. A label counts only
+by its exact name.
 
-It fails until a reviewer adds `deps-reviewed` when it:
-- adds a dependency to a package manifest;
-- points an existing dependency at anything but a version, a range or a tag: an `npm:` alias, git, a URL, `file:`,
-  `github:`, `link:`, a path, a Cargo `git`, `path` or `package`;
-- changes `overrides`, `resolutions` or `pnpm` in a `package.json`, a `replace` in `go.mod`, `[patch]` or `[replace]`
-  in `Cargo.toml`, or `[tool.uv.sources]`;
-- adds or changes a `preinstall`, `install`, `postinstall` or `prepare` script;
-- changes a lockfile while changing no manifest;
-- changes, in any way, a manifest the guard can't read (see `manifests`).
+It fails a pull request until a reviewer adds `tests-reviewed` when the pull request:
+- deletes an existing test file, or moves it to another file name or out of the test paths. A move that keeps the
+  file name and the exact content is fine. Under a tests folder, `*.md` and `*.txt` are not test files;
+- removes any line from an existing test file, by a line diff that ignores only blank lines and the spaces around
+  a line. A changed line, a moved line, a changed import and a changed comment all count. A change that only adds
+  lines is fine. A changed region too large to compare (more than 16,000,000 pairs of old and new lines) counts
+  whole;
+- adds a skip marker on an added line of a test file: `skip`, `only`, `todo`, `fixme`, `failing`, `xfail`,
+  `skipIf`, `test.if`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`, `@skip`, `@Disabled`, `#[ignore]`, however
+  it is written (`it['skip']`, `it . skip`, `const t = it.skip`);
+- changes or deletes an existing golden or expected output;
+- adds, changes or deletes test runner configuration (`runnerConfigs`); or, in any `package.json`, changes a script
+  whose name starts with `test` or is `pretest` or `posttest`, or the `jest`, `vitest`, `mocha` or `ava` key.
 
-A plain version bump of an existing dependency passes. `pull_request_target` on a line that is not a comment, in a
-workflow file the pull request adds or changes, fails whatever the labels. It warns, without failing, above
-`sizeWarn` changed lines. A reviewer adds a label after reading the change; the builder never does. A label counts
-only by its exact name.
+It fails until a reviewer adds `deps-reviewed` when the pull request:
+- changes a lockfile, whatever else it changes;
+- makes any difference in a `package.json` to `dependencies`, `devDependencies`, `peerDependencies`,
+  `optionalDependencies`, `overrides`, `resolutions`, `pnpm`, `patchedDependencies`, `trustedDependencies`,
+  `workspaces`, or the `preinstall`, `install`, `postinstall` or `prepare` script. The values are compared as they
+  are, so a changed version of an existing dependency asks for the label too;
+- adds, changes or deletes any other package manifest (`manifests`). The guard does not read these formats.
 
-**What the guard cannot close by itself:**
-- Under `pull_request`, GitHub runs the pull request's own workflow file, so a pull request can remove the guard job
-  or change its command. Protect `.github/workflows/**` and `.crew/ci/**` on GitHub: a required workflow pinned to
-  the default branch (a ruleset), or code owners for those paths with required review.
-- The token the agents use must not be able to add labels. On GitHub a token with Issues or Pull requests write
-  can add any label, and `crew-writer` has both, so today nothing stops the orchestrator's token from adding one.
-  Until builders run on a token without those permissions, whoever merges checks in the pull request's timeline
-  that a person added the label.
-- The rules compare lines. A pure addition that weakens a test passes: mocking the unit under test, an early
-  `expect.assertions(0)`, a looser matcher added next to the old one. Review still reads the tests.
-- A dependency with the same name and a plain version is not checked for what it contains.
+`pull_request_target` on a line that is not a comment, in a workflow file the pull request adds or changes, fails
+whatever the labels. Above `sizeWarn` changed lines the guard warns and does not fail.
+
+### What the guard cannot see
+
+A line rule cannot judge intent, so these stay with the reviewer:
+- Added lines that stop an existing test running: an early return, a wrapping `if`, a block comment or a string
+  opened around existing lines, a mock of the unit under test.
+- New or changed helper, fixture-loader or source files that tests import.
+- A test reached through a symlink whose target changes.
+- Workflow file edits. Under `pull_request`, GitHub runs the pull request's own workflow file, so a pull request
+  can remove the guard job or change its command. Protect `.github/workflows/**` and `.crew/ci/**` on GitHub: a
+  required workflow pinned to the default branch (a ruleset), or code owners for those paths with required review.
+- Labels added by an agent's own token. On GitHub a token with Issues or Pull requests write can add any label,
+  and `crew-writer` has both, so today nothing stops the orchestrator's token from adding one. Until builders run
+  on a token without those permissions, whoever merges checks in the pull request's timeline that a person added
+  the label.
+
+### Settings
 
 Settings are the optional `guard` object in `.claude/crew.json`. `crew.example.json` shows every key with its
 default; a key left out keeps its default:
 - `testPaths`, `goldenPaths`, `manifests`, `runnerConfigs`: globs. `**` crosses folders, `*` stays in one, `{a,b}`
   is either; a glob without `/` matches that file name in any folder; a glob that starts with `(?i)` ignores case
   (the defaults match `tests`, `Tests` and `TESTS`).
-- `manifests`: the guard reads dependencies from `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod` and
-  `requirements*.txt`; in any other manifest (by default `pnpm-workspace.yaml`, `Gemfile`, `deno.json`, `setup.py`,
-  `pom.xml`, `build.gradle*`), every change counts.
-- `runnerConfigs`: test runner configuration, where every change needs `tests-reviewed`. By default
-  `vitest.config.*`, `jest.config.*`, `playwright.config.*`, `pytest.ini` and `bunfig.toml`.
+- `manifests`: package manifests and files that say where packages come from. By default `package.json`,
+  `pnpm-workspace.yaml`, `requirements*.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, `go.mod`, `go.work`,
+  `Cargo.toml`, `.cargo/config.toml`, `Gemfile`, `deno.json`, `pom.xml`, `build.gradle*` and `.npmrc`.
+- `runnerConfigs`: test runner configuration. By default `vitest.config.*`, `vite.config.*`, `jest.config.*`,
+  `playwright.config.*`, `cypress.config.*`, `karma.conf.*`, `.mocharc*`, `pytest.ini`, `setup.cfg`, `tox.ini` and
+  `bunfig.toml`. `setup.cfg` is in both lists, so a change to it needs both labels.
 - `sizeWarn`: the changed-line count above which it warns (lock files and expected outputs are not counted).
 - `labels`: `{ "tests": ..., "deps": ... }`, the two label names.
 
@@ -102,7 +108,7 @@ The lockfile names are fixed: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`
 `Cargo.lock`, `go.sum`, `poetry.lock`, `uv.lock`.
 
 The guard reads these from the base branch, so a pull request that changes them is still checked by the old ones;
-it says so, and they apply after the merge.
+it says so, and they apply after the merge. `bun .crew/ci/guard.ts --help` prints the rules.
 
 **Once per machine:** see `machines.md`.
 
