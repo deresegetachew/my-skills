@@ -194,6 +194,12 @@ Rules:
 - The handler class carries a decorator that validates the runtime values with that schema before `execute` runs:
   `@ValidateWith(createBrandSchema)`. One shared decorator for the whole application layer; handlers do not
   parse by hand. The decorator goes on the HANDLER class, never on a controller method.
+- The decorator must do the check itself, at the handler: it wraps `execute` (or the command and query bus calls
+  it for every handler), parses the command with the schema, and only then runs the handler. Attaching the schema
+  as metadata for an HTTP interceptor to read does NOT satisfy this rule: an interceptor sees the request body of a
+  route, not the command, and never runs for a job, a webhook or a handler calling another.
+- Proof is a test, not the decorator's presence: calling `handler.execute(badCommand)` directly, with no HTTP
+  request anywhere, raises the validation error.
 - A failed check stops the handler and raises the application's typed validation error (`{code, message, fix}`),
   which the interface layer turns into a 400 and a job runner into a failed job. It is never swallowed.
 - The schema checks shape and application-level limits (lengths, formats, allowed values). Rules of the business
