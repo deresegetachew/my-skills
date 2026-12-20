@@ -22,6 +22,7 @@ import {
 } from "./git.ts";
 import {
   appendUsage,
+  cancelMarkerPath,
   crewDir,
   ensureCrewDirs,
   generateJobId,
@@ -782,11 +783,15 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     );
   }
 
-  let cancelRequested = false;
+  let signalSeen = false;
+  // `cancel` writes the marker before it signals the group: the worker can die, and be seen dead here, before
+  // this process has run its own signal handler (seen on Linux), so the handler's flag alone is not enough.
+  const cancelMarker = isValidJobId(jobId) ? cancelMarkerPath(repoRoot, jobId) : null;
+  const cancelRequested = (): boolean => signalSeen || (cancelMarker !== null && existsSync(cancelMarker));
   let activeProc: Bun.Subprocess<"ignore", "pipe", "pipe"> | null = null;
   const forwardedSignals = new Set<NodeJS.Signals>();
   const onSignal = (sig: NodeJS.Signals): void => {
-    cancelRequested = true;
+    signalSeen = true;
     if (forwardedSignals.has(sig)) return;
     forwardedSignals.add(sig);
     if (activeProc) {
@@ -818,7 +823,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
   if (job.status !== "running") {
     return exitCodeForStatus(job.status);
   }
-  if (cancelRequested) {
+  if (cancelRequested()) {
     const latest = readJob(repoRoot, job.id);
     if (latest && latest.status !== "running") {
       return exitCodeForStatus(latest.status);
@@ -875,7 +880,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     if (latestBefore && latestBefore.status !== "running") {
       return exitCodeForStatus(latestBefore.status);
     }
-    if (cancelRequested) {
+    if (cancelRequested()) {
       writeJob(repoRoot, {
         ...(latestBefore ?? job),
         pid: process.pid,
@@ -925,7 +930,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     );
 
     const latest = readJob(repoRoot, job.id);
-    if (cancelRequested || (latest && latest.status === "canceled")) {
+    if (cancelRequested() || (latest && latest.status === "canceled")) {
       if (!latest || latest.status !== "canceled") {
         writeJob(repoRoot, {
           ...(latest ?? job),
@@ -1023,7 +1028,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     if (latest && latest.status !== "running") {
       return exitCodeForStatus(latest.status);
     }
-    if (cancelRequested) {
+    if (cancelRequested()) {
       writeJob(repoRoot, {
         ...(latest ?? job),
         pid: process.pid,
@@ -1430,6 +1435,17 @@ async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
     );
   }
 
+  // Written before the signal, so the supervisor reads its worker's death as this cancel (see cmdExec).
+  const cancelMarker = cancelMarkerPath(repoRoot, job.id);
+  writeFileSync(cancelMarker, `${new Date().toISOString()}\n`, "utf8");
+  try {
+    return await signalAndRecordCancel(repoRoot, job, pid);
+  } finally {
+    rmSync(cancelMarker, { force: true });
+  }
+}
+
+async function signalAndRecordCancel(repoRoot: string, job: JobRecord, pid: number): Promise<number> {
   try {
     process.kill(-pid, "SIGTERM");
   } catch {
