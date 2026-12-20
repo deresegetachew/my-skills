@@ -84,3 +84,6 @@ jobs:
       - name: Crew runner tests
         working-directory: claude-agent-crew/runner
         run: bun test
+      - name: Crew guard tests
+        working-directory: claude-agent-crew/ci
+        run: bun test

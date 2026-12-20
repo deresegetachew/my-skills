@@ -35,6 +35,33 @@ key back, so nobody copies secrets.
 6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40
    lines; and one line in the project's CLAUDE.md telling every agent to read it first.
 
+## The pull-request guard
+
+`ci/guard.ts` is one file that imports only Bun and Node built-ins. Copy it to `.crew/ci/guard.ts` in the project
+and commit it (`git add -f`, since `.crew/` is excluded), paste the job from `ci/guard-job.yml` into the project's
+workflow, and make the job `Crew guard` a required check on main. Create the two labels once.
+
+It fails a pull request that:
+- deletes a test file, or removes or rewrites a line with an assertion or a test case (adding is fine); adds
+  `.skip`, `.only`, `xit`, `xdescribe` or `test.todo`; or changes or deletes a golden or expected output that was on
+  the base: until a reviewer adds `tests-reviewed`;
+- adds a dependency to a package manifest: until a reviewer adds `deps-reviewed`;
+- has a workflow using `pull_request_target`: no label overrides this.
+
+It warns, without failing, above `sizeWarn` changed lines. A reviewer adds a label after reading the change; the
+builder never does.
+
+Settings are the optional `guard` object in `.claude/crew.json`. `crew.example.json` shows every key with its
+default; a key left out keeps its default:
+- `testPaths`, `goldenPaths`, `manifests`: globs. `**` crosses folders, `*` stays in one, `{a,b}` is either; a glob
+  without `/` matches that file name in any folder. The guard reads dependencies from `package.json`,
+  `pyproject.toml`, `Cargo.toml`, `go.mod` and `requirements*.txt`; in any other manifest, every change counts.
+- `sizeWarn`: the changed-line count above which it warns (lock files and expected outputs are not counted).
+- `labels`: `{ "tests": ..., "deps": ... }`, the two label names.
+
+The guard reads these from the base branch, so a pull request that changes them is still checked by the old ones;
+it says so, and they apply after the merge.
+
 **Once per machine:** see `machines.md`.
 
 Re-running: report what is in place, fix what is missing, and show a diff before changing an existing rule.

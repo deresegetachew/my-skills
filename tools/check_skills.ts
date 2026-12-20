@@ -11,6 +11,7 @@
 //   core/ports/ only the domain and the ports, and only core/compose.ts (and tests) import core/adapters/.
 // - The message board (software-factory/message-board/, decision 0007) imports only built-ins and its own files, and
 //   the rest of the repo imports from it only its public entry, message-board/src/index.ts.
+// - The crew (claude-agent-crew/) imports no file outside its own folder: a project uses it without the factory.
 // - No compiled .pyc file is tracked by git.
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
@@ -69,6 +70,7 @@ const CORE = "software-factory/hooks/core/";
 const BOARD = "software-factory/message-board/";
 const BOARD_ENTRY = BOARD + "src/index.ts";
 const BUILTINS = new Set(builtinModules);
+const CREW = "claude-agent-crew/";
 
 /** Why the file at `from` may not import `spec` across the message board's boundary, or null. */
 function crossesBoard(from: string, spec: string): string | null {
@@ -81,6 +83,12 @@ function crossesBoard(from: string, spec: string): string | null {
   }
   if (target !== null && target.startsWith(BOARD) && target !== BOARD_ENTRY) return "the factory imports only message-board/src/index.ts";
   return null;
+}
+
+/** Why the crew's file at `from` may not import `spec`, or null: the crew is used without the factory (#706). */
+function crossesCrew(from: string, spec: string): string | null {
+  if (!from.startsWith(CREW) || !(spec.startsWith("./") || spec.startsWith("../"))) return null;
+  return normalize(join(dirname(from), spec)).startsWith(CREW) ? null : "the crew imports only built-ins and its own files";
 }
 
 /** Why importing `spec` from the file at `from` (both relative to the repo) crosses the core's boundary, or null. */
@@ -131,6 +139,8 @@ for (const f of files) {
         if (why) errors.push(`${rel(f)}: imports ${spec}; ${why} (decision 0003)`);
         const board = crossesBoard(rel(f), spec);
         if (board) errors.push(`${rel(f)}: imports ${spec}; ${board} (decision 0007)`);
+        const crew = crossesCrew(rel(f), spec);
+        if (crew) errors.push(`${rel(f)}: imports ${spec}; ${crew} (#706)`);
       }
     } catch (e) {
       errors.push(`${rel(f)}: does not parse: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);

@@ -11,5 +11,12 @@
     "design-check":          { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" },
     "researcher":            { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" }
   },
-  "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" }
+  "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" },
+  "guard": {
+    "testPaths": ["**/__tests__/**", "**/tests/**", "**/test/**", "**/e2e/**", "*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}", "*_test.py", "test_*.py", "*_test.go"],
+    "goldenPaths": ["**/__snapshots__/**", "**/fixtures/**", "**/fixture/**", "**/golden*/**"],
+    "manifests": ["package.json", "pyproject.toml", "requirements*.txt", "go.mod", "Cargo.toml"],
+    "sizeWarn": 600,
+    "labels": { "tests": "tests-reviewed", "deps": "deps-reviewed" }
+  }
 }
