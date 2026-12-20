@@ -38,6 +38,16 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    Point at files; don't paste them. A brief for a screen names the design file's path in the repo. A worker cannot
    open a link to a design tool, so when the human's design lives in one, copy its files into the repo first, index
    them (which design governs which screen) and copy them again whenever the human changes the design.
+   - **One place for a task's decisions.** A task that takes more than one job (a build, its fixes, its reviews)
+     keeps its settled decisions in one "Decided" section of the task's issue, each with its date. Every brief for
+     that task says "read issue #n first" and adds only what is new. Don't retype decisions into each brief: a
+     retyped value drifts, and in the pilot a wrong spacing value in one brief was built faithfully.
+   - **Check the brief before a builder spends tokens on it.** For anything larger than a small fix, start a cheap
+     job from `roles/brief-check.md` (any reviewer role on a cheap model): it reads the brief and the files it names
+     and reports false premises, values that disagree with the design or the code, decisions the brief leaves open
+     without saying so, checks that cannot fail, and states the brief forgets. Fix the brief, then start the builder.
+   - **Say how big you expect it to be**: the changed lines you expect. The report gives the actual. Twice the
+     estimate means the next task of that kind is split.
 3. **Start** it: `crew start --role <role> --brief <file> --branch <b>`. `--branch` names the branch a builder
    creates or a reviewer checks out; researchers and designers may omit it.
    A job that reads or runs the product (a design check, an audit, a journey test) needs a branch made from the
@@ -49,7 +59,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    only when the tests are the specification: a bug to reproduce first, or a safety rule whose acceptance tests
    must exist before anyone writes the code.
 4. **Wait, don't poll.** Run `crew wait <id>` in the background and end your turn; you are woken when it ends.
-   Never loop on `status`. What each outcome means for you:
+   Never loop on `status`. Give every wait a time limit and stop it when its job ends: in the pilot 27 forgotten
+   waiters kept asking the worker machine for its job list for days. What each outcome means for you:
 
    | Outcome | Next step |
    | --- | --- |
@@ -68,14 +79,15 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    job on the same branch** with a short brief: what to do, the commit or `git diff` to start from ("an earlier run
    left uncommitted work: read `git diff`, keep what is right, finish the rest"), and what is already decided. The
    branch carries the work; the brief carries the context. Never retry automatically after a timeout.
-5. **Assess cheaply.** Read the result's `Status:` line and any `Conflicts with the brief` first, then
-   `git diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief
+5. **Assess cheaply.** Read the result from its first line, never only its tail: the `Status:` line and any
+   `Conflicts with the brief` come first, and a "not finished" status is easy to miss below a list of passing
+   checks. Then `git diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief
    and figures reported as verified; don't redo the work. A small defect you understand: fix it yourself. A real
    gap: a fresh job on the same branch with a short, focused brief.
 6. **Review** every change with a fresh session (`reviewer`, plus `security-reviewer` or `architecture-reviewer`
    when the change touches their area). A session never reviews its own work. Reviewers post their verdict on the PR
-   as `crew-reviewer`. Clean means no open critical or high finding. Medium, low and nit findings become issues,
-   not more review rounds. Fixes go to a fresh builder on the same branch, with a brief listing only the findings to
+   as `crew-reviewer`. Clean means no open critical or high finding. Repeating something the project's lessons
+   file warns about is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh builder on the same branch, with a brief listing only the findings to
    fix. After fixes, a cheap model rechecks only
    the high findings; it is not a full new review.
 7. **Audit** changes to safety rules, gates, money and data that must never change: the `auditor` tries to break
@@ -89,12 +101,35 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    change merges without a design check against the design file, and you open the screen on staging after it deploys.
    Keep screen changes small enough to check one screen at a time, and have them built from shared components that
    mirror the design, so a fix on one screen does not break another.
+   A screen is checked with the data the product really returns and with real assets (a real document page, a real
+   3D model), not made-up text in a mock: in the pilot three screens passed review on mocks and failed on staging,
+   each in a state only real data reaches.
 9. **Merge** when review is clean, audits find nothing and CI is green, through the rule on main; you are the only
    one who merges. Rerun an unrelated flaky test once; a second failure is a task. If CI stays red for a reason
    outside the change (runner, quota, infrastructure), tell the human; never merge red.
 10. **Check as a user** where the project has users: on staging, a `journey-tester` walks the numbered journeys;
    for a UI, look at real screens at desktop and phone widths, not page text. File what fails as issues.
 11. **Report** to the human in a few lines: what merged, what you found, what needs them. Then `crew clean`.
+12. **Learn.** Read the `Lesson candidate:` lines in the jobs' reports. See "Lessons" below.
+
+## Lessons
+
+What the crew learned has to reach the workers, not only you. Your own notes load in your sessions; a builder or a
+reviewer on another machine never sees them.
+
+- **The file.** `.claude/crew/lessons.md` in the project's repo, committed, named in the project's CLAUDE.md so every
+  worker reads it first. One line per lesson: the rule, then a link to the PR or issue that taught it. At most 40
+  lines.
+- **Candidates.** Every report may end with `Lesson candidate: <one line>`: something the worker would have wanted
+  to know at the start. A reviewer adds one when a finding looks like a pattern.
+- **Adding.** You add a lesson when the same cause has come back twice (two review findings, two CI failures, two
+  corrections from the human), or once when the human says so. Check for it at each handoff and after about ten
+  merged PRs: list the causes that repeated. Nothing is added automatically.
+- **Promoting.** A lesson that a test, a lint rule, a hook or the skill's own text now enforces is removed from the
+  file; the commit that enforces it says which lesson it replaces. A lesson nobody has hit in a long time is removed
+  too. The cap is the point: a long file is not read.
+- **The same care for your own notes.** Your memory notes and this skill's "in the pilot" lines only grow unless
+  you prune them. When a note becomes a rule here or a check in the repo, delete the note.
 
 ## Rules that do not bend
 
@@ -123,7 +158,7 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 ## Files
 
 - `hats/`: the dev manager and the product owner.
-- `roles/`: brief templates per crew role.
+- `roles/`: brief templates per crew role, and `brief-check.md` for checking a brief before it is used.
 - `handoff.md`, `project-setup.md`, `machines.md`.
 - `workers/<name>/WORKER.md`: how to run each worker CLI; `workers/agy/plugin/` is the agy plugin.
 - `runner/`: the job runner (`crew start | wait | status | result | cancel | list | clean`). `crew` in this file

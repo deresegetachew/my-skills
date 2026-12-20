@@ -10,3 +10,5 @@ reads it first, then checks it against live state: notes go stale; `crew status`
 4. **Known problems:** failing checks, flaky tests, quota or limit states, with their reset times.
 5. **Next:** the next two or three tasks in order.
 6. **Where things are:** design docs, review artifacts, logs.
+7. **Lessons:** causes that came back twice since the last note, and what you added to or removed from the
+   project's lessons file (`.claude/crew/lessons.md`).
