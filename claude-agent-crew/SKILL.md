@@ -48,15 +48,20 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    tests; don't split implement, test and review into separate handoffs. Use a `test-writer` before the builder
    only when the tests are the specification: a bug to reproduce first, or a safety rule whose acceptance tests
    must exist before anyone writes the code.
-4. **Wait, don't poll.** Run `crew wait <id>` in the background and end your turn; you are woken when it ends.
-   Never loop on `status`. What each outcome means for you:
+4. **Wait, don't poll.** Steps 3 and 4 are one command: `crew run --role <role> --brief <file> --branch <b>`
+   starts the job, waits for it and prints its report from the first line (job id, `Status:` line, `Conflicts with
+   the brief`, then at most 60 more lines; `crew result <id>` has the rest). Run it in the background and end your
+   turn; you are woken when it ends. Never write your own start-wait-tail loop, and never loop on `status`: a
+   forgotten loop runs for days, and the tail of a report hides a first line that says the job is not finished.
+   `crew run` exits with the same codes as `crew wait <id>` (which still exists, to keep waiting after exit 2).
+   What each outcome means for you:
 
    | Outcome | Next step |
    | --- | --- |
    | exit 0, `Status: DONE` | Assess (step 5) |
    | exit 0, `DONE_WITH_CONCERNS` | Read the concerns first; they may overturn a decision |
    | exit 0, `BLOCKED` | Answer what it needs from settled facts and continue the job, or take the question to the human |
-   | exit 2 | Still running: wait again on the same job |
+   | exit 2 | Still running: wait again on the same job (the printed `Next:` command) |
    | exit 3 | Read `crew result <id>`. A quota or usage limit: note the reset time and continue the job after it. Anything else: fix the cause, then continue or restart |
    | exit 4 | Canceled: account for partial edits (`git status`) before anything else |
    | exit 5 | Timed out: the work so far is in the worktree. Start a fresh job on the same branch (see below) |
@@ -68,8 +73,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    job on the same branch** with a short brief: what to do, the commit or `git diff` to start from ("an earlier run
    left uncommitted work: read `git diff`, keep what is right, finish the rest"), and what is already decided. The
    branch carries the work; the brief carries the context. Never retry automatically after a timeout.
-5. **Assess cheaply.** Read the result's `Status:` line and any `Conflicts with the brief` first, then
-   `git diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief
+5. **Assess cheaply.** Read the result's `Status:` line and any `Conflicts with the brief` first (`crew run` prints
+   them first; never read only the end of a report), then `git diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief
    and figures reported as verified; don't redo the work. A small defect you understand: fix it yourself. A real
    gap: a fresh job on the same branch with a short, focused brief.
 6. **Review** every change with a fresh session (`reviewer`, plus `security-reviewer` or `architecture-reviewer`
@@ -92,6 +97,15 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 9. **Merge** when review is clean, audits find nothing and CI is green, through the rule on main; you are the only
    one who merges. Rerun an unrelated flaky test once; a second failure is a task. If CI stays red for a reason
    outside the change (runner, quota, infrastructure), tell the human; never merge red.
+   Do not type the wait-and-merge loop by hand; one command does it:
+   `crew merge-when-green <pr> --require "<check name>" [--require ...] --match-head <sha you reviewed> --rerun-once`.
+   Name every check that must have passed (the build, the tests): it merges only when each of them is in the list
+   and passed on that head, nothing failed and nothing is pending. A required check that is missing (a newer,
+   smaller run can replace the check list), a moved head, a second failure after the one rerun, or `gh` not
+   answering all end without a merge and say why (exit 3; exit 5 when the timeout passes with checks still pending).
+   It never bypasses the rule on main. `--dry-run` shows what it would do.
+   When CI is red, `crew ci <pr | sha | branch>` lists each failed or cancelled job with its first real error line
+   and a guess, `runner` or `code`. It is a guess from log patterns: read the error line before you act on it.
 10. **Check as a user** where the project has users: on staging, a `journey-tester` walks the numbered journeys;
    for a UI, look at real screens at desktop and phone widths, not page text. File what fails as issues.
 11. **Report** to the human in a few lines: what merged, what you found, what needs them. Then `crew clean`.
@@ -126,7 +140,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 - `roles/`: brief templates per crew role.
 - `handoff.md`, `project-setup.md`, `machines.md`.
 - `workers/<name>/WORKER.md`: how to run each worker CLI; `workers/agy/plugin/` is the agy plugin.
-- `runner/`: the job runner (`crew start | wait | status | result | cancel | list | clean`). `crew` in this file
+- `runner/`: the job runner (`crew run | start | wait | status | result | cancel | list | clean`, and for pull
+  requests `crew merge-when-green | ci`). `crew` in this file
   means `bun ~/.claude/skills/claude-agent-crew/runner/crew.ts`, run from the project's repo; each job's
   `Next:` line prints the exact command.
 

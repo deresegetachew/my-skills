@@ -1,0 +1,409 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { type FakeGh, makeFakeGh } from "./gh_fake.ts";
+
+const HEAD = "1111111111111111111111111111111111111111";
+const OTHER = "2222222222222222222222222222222222222222";
+
+const fakes: FakeGh[] = [];
+afterEach(() => {
+  while (fakes.length > 0) fakes.pop()?.remove();
+});
+
+function fake(): FakeGh {
+  const gh = makeFakeGh();
+  fakes.push(gh);
+  return gh;
+}
+
+interface CheckOpts {
+  workflow?: string;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+function check(name: string, status: string, conclusion = "", opts: CheckOpts = {}): Record<string, string> {
+  return {
+    __typename: "CheckRun",
+    name,
+    workflowName: opts.workflow ?? "check",
+    status,
+    conclusion,
+    startedAt: opts.startedAt ?? "2026-12-20T10:00:00Z",
+    completedAt: opts.completedAt ?? (status === "COMPLETED" ? "2026-12-20T10:05:00Z" : ""),
+    detailsUrl: `https://example.test/${name}`,
+  };
+}
+
+const passed = (name: string, opts: CheckOpts = {}): Record<string, string> => check(name, "COMPLETED", "SUCCESS", opts);
+const failed = (name: string, opts: CheckOpts = {}): Record<string, string> => check(name, "COMPLETED", "FAILURE", opts);
+const pending = (name: string): Record<string, string> => check(name, "IN_PROGRESS");
+
+function view(checks: Record<string, string>[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { number: 12, state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: checks, ...extra };
+}
+
+function errorOf(stderr: string): { code: string; message: string; fix: string } {
+  const line = stderr.trim().split("\n").pop() ?? "{}";
+  return JSON.parse(line) as { code: string; message: string; fix: string };
+}
+
+const merges = (gh: FakeGh): string[] => gh.calls().filter((c) => c.startsWith("pr merge"));
+const reruns = (gh: FakeGh): string[] => gh.calls().filter((c) => c.startsWith("run rerun"));
+
+describe("crew merge-when-green", () => {
+  test("merges once every required check passed, pinned to the head it checked, and never with --admin", () => {
+    const gh = fake();
+    gh.reply("pr view", view([passed("build"), passed("lint")]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--require", "lint"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout.trim()).toBe(`Merged #12 (squash) at ${HEAD}`);
+    expect(merges(gh)).toEqual([`pr merge 12 --squash --match-head-commit ${HEAD}`]);
+    expect(gh.calls().join("\n")).not.toContain("--admin");
+  });
+
+  test("waits while a check is pending, then merges", () => {
+    const gh = fake();
+    gh.reply("pr view", view([pending("build")]), { nth: 1 });
+    gh.reply("pr view", view([pending("build")]), { nth: 2 });
+    gh.reply("pr view", view([passed("build")]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rebase", "--repo", "acme/shop"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toContain(`Merged #12 (rebase) at ${HEAD}`);
+    expect(merges(gh)).toEqual([`pr merge 12 --rebase --match-head-commit ${HEAD} --repo acme/shop`]);
+    expect(gh.calls().filter((c) => c.startsWith("pr view")).length).toBeGreaterThanOrEqual(3);
+    expect(gh.calls().every((c) => c.includes("--repo acme/shop"))).toBe(true);
+  });
+
+  test("a failed, empty or invalid gh answer is retried, never read as nothing pending", () => {
+    const gh = fake();
+    gh.reply("pr view", "", { nth: 1, exit: 1, stderr: "error connecting to api.github.com" });
+    gh.reply("pr view", "", { nth: 2 });
+    gh.reply("pr view", "<html>bad gateway</html>", { nth: 3 });
+    gh.reply("pr view", view([pending("build")]), { nth: 4 });
+    gh.reply("pr view", {}, { nth: 5 });
+    gh.reply("pr view", view([passed("build")]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(merges(gh).length).toBe(1);
+    // The merge came only after the first usable all-green answer (call 6), not after any broken one.
+    const calls = gh.calls();
+    expect(calls.indexOf(merges(gh)[0] ?? "")).toBe(6);
+  });
+
+  test("gh failing again and again ends with exit 3 and says what failed; nothing is merged", () => {
+    const gh = fake();
+    gh.reply("pr view", view([pending("build")]), { nth: 1 });
+    gh.reply("pr view", "", { exit: 1, stderr: "error connecting to api.github.com" });
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("GH_FAILED");
+    expect(err.message).toContain("gh pr view 12");
+    expect(err.message).toContain("error connecting to api.github.com");
+    expect(err.fix).toContain("gh auth status");
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("an empty answer every time ends with exit 3, not a merge", () => {
+    const gh = fake();
+    gh.reply("pr view", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    expect(errorOf(res.stderr).message).toContain("empty answer");
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("a required check missing from the list blocks the merge and is named", () => {
+    const gh = fake();
+    // A newer, smaller run replaced the check list: only lint is left, and it passed.
+    gh.reply("pr view", view([passed("lint")]));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--require", "lint"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("REQUIRED_CHECK_MISSING");
+    expect(err.message).toContain('"build"');
+    expect(err.message).not.toContain('"lint"');
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("an empty check list is not green", () => {
+    const gh = fake();
+    gh.reply("pr view", view([]));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    expect(errorOf(res.stderr).code).toBe("REQUIRED_CHECK_MISSING");
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("a required check that has not shown up yet is waited for during the grace period", () => {
+    const gh = fake();
+    gh.reply("pr view", view([]), { nth: 1 });
+    gh.reply("pr view", view([]), { nth: 2 });
+    gh.reply("pr view", view([passed("build")]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"], { CREW_MISSING_GRACE_MS: "60000" });
+
+    expect(res.exitCode).toBe(0);
+    expect(merges(gh).length).toBe(1);
+  });
+
+  test("a required check that was skipped did not pass: no merge", () => {
+    const gh = fake();
+    gh.reply("pr view", view([check("build", "COMPLETED", "SKIPPED"), passed("lint")]));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("REQUIRED_CHECK_NOT_PASSED");
+    expect(err.message).toContain("build");
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("any failed check blocks the merge, required or not; without --rerun-once nothing is rerun", () => {
+    const gh = fake();
+    gh.reply("pr view", view([passed("build"), failed("e2e")]));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("CHECKS_FAILED");
+    expect(err.message).toContain("e2e");
+    expect(err.fix).toContain("ci 12");
+    expect(reruns(gh)).toEqual([]);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("only the latest run of a check counts: an older failure of the same check does not block", () => {
+    const gh = fake();
+    gh.reply(
+      "pr view",
+      view([
+        failed("build", { startedAt: "2026-12-20T09:00:00Z" }),
+        passed("build", { startedAt: "2026-12-20T10:00:00Z" }),
+      ]),
+    );
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(merges(gh).length).toBe(1);
+  });
+
+  test("--rerun-once reruns the failed jobs of the failed runs for the head once, waits, then merges", () => {
+    const gh = fake();
+    const firstFailure = failed("build", { completedAt: "2026-12-20T10:05:00Z" });
+    gh.reply("pr view", view([firstFailure, passed("lint")]), { nth: 1 });
+    // Right after the rerun GitHub still shows the old failure: that is not a second failure.
+    gh.reply("pr view", view([firstFailure, passed("lint")]), { nth: 2 });
+    gh.reply("pr view", view([pending("build"), passed("lint")]), { nth: 3 });
+    gh.reply("pr view", view([passed("build"), passed("lint")]));
+    gh.reply("run list", [
+      { databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check" },
+      { databaseId: 502, status: "completed", conclusion: "success", workflowName: "deploy" },
+    ]);
+    gh.reply("run rerun", "");
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rerun-once"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
+    expect(gh.calls().find((c) => c.startsWith("run list"))).toContain(`--commit ${HEAD}`);
+    expect(res.stdout).toContain("501");
+    expect(res.stdout.trim().split("\n").pop()).toBe(`Merged #12 (squash) at ${HEAD}`);
+  });
+
+  test("--rerun-once never reruns twice: a second failure ends with exit 3 and lists the failed checks", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build", { completedAt: "2026-12-20T10:05:00Z" })]), { nth: 1 });
+    gh.reply("pr view", view([pending("build")]), { nth: 2 });
+    gh.reply("pr view", view([failed("build", { completedAt: "2026-12-20T10:20:00Z" })]));
+    gh.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check" }]);
+    gh.reply("run rerun", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rerun-once"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("CHECKS_FAILED");
+    expect(err.message).toContain("build");
+    expect(err.message).toContain("after one rerun");
+    expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("--rerun-once with no failed run to rerun stops with the failed checks", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build")]));
+    gh.reply("run list", []);
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rerun-once"]);
+
+    expect(res.exitCode).toBe(3);
+    expect(errorOf(res.stderr).code).toBe("CHECKS_FAILED");
+    expect(reruns(gh)).toEqual([]);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("--match-head: a different head at the start means no merge, and it says the head moved", () => {
+    const gh = fake();
+    gh.reply("pr view", view([passed("build")]));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--match-head", OTHER]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("HEAD_MOVED");
+    expect(err.message).toContain("head moved");
+    expect(err.message).toContain(HEAD);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("--match-head accepts a short sha of the current head", () => {
+    const gh = fake();
+    gh.reply("pr view", view([passed("build")]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--match-head", HEAD.slice(0, 8)]);
+
+    expect(res.exitCode).toBe(0);
+    expect(merges(gh)).toEqual([`pr merge 12 --squash --match-head-commit ${HEAD}`]);
+  });
+
+  test("without --match-head the head seen at the start is the one that must still be there", () => {
+    const gh = fake();
+    gh.reply("pr view", view([pending("build")]), { nth: 1 });
+    gh.reply("pr view", view([pending("build")]), { nth: 2 });
+    gh.reply("pr view", view([passed("build")], { headRefOid: OTHER }));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("HEAD_MOVED");
+    expect(err.message).toContain(OTHER);
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("a head that moves between the last look and the merge is refused by gh, and reported", () => {
+    const gh = fake();
+    gh.reply("pr view", view([passed("build")]));
+    gh.reply("pr merge", "", { exit: 1, stderr: "Head branch was modified. Review and try the merge again." });
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    const err = errorOf(res.stderr);
+    expect(err.code).toBe("MERGE_FAILED");
+    expect(err.message).toContain("Head branch was modified");
+    expect(res.stdout).not.toContain("Merged");
+    expect(merges(gh).length).toBe(1);
+  });
+
+  test("timeout ends with exit 5 and prints what was still pending", () => {
+    const gh = fake();
+    gh.reply("pr view", view([pending("build"), passed("lint"), pending("e2e")]));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--timeout", "150ms"]);
+
+    expect(res.exitCode).toBe(5);
+    expect(res.stdout).toContain("Still pending: check / build, check / e2e");
+    expect(errorOf(res.stderr).code).toBe("CHECKS_TIMEOUT");
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("a draft, closed or already merged pull request is not merged", () => {
+    const draft = fake();
+    draft.reply("pr view", view([passed("build")], { isDraft: true }));
+    const d = draft.run(["merge-when-green", "12", "--require", "build"]);
+    expect(d.exitCode).toBe(3);
+    expect(errorOf(d.stderr).code).toBe("PR_IS_DRAFT");
+    expect(merges(draft)).toEqual([]);
+
+    const closed = fake();
+    closed.reply("pr view", view([passed("build")], { state: "CLOSED" }));
+    const c = closed.run(["merge-when-green", "12", "--require", "build"]);
+    expect(c.exitCode).toBe(3);
+    expect(errorOf(c.stderr).code).toBe("PR_NOT_OPEN");
+    expect(merges(closed)).toEqual([]);
+  });
+
+  test("--dry-run says what it would do and why, without rerunning or merging", () => {
+    const green = fake();
+    green.reply("pr view", view([passed("build")]));
+    const g = green.run(["merge-when-green", "12", "--require", "build", "--dry-run"]);
+    expect(g.exitCode).toBe(0);
+    expect(g.stdout).toContain("would merge #12 (squash)");
+    expect(g.stdout).toContain(HEAD);
+    expect(merges(green)).toEqual([]);
+
+    const red = fake();
+    red.reply("pr view", view([failed("build")]));
+    red.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check" }]);
+    const r = red.run(["merge-when-green", "12", "--require", "build", "--rerun-once", "--dry-run"]);
+    expect(r.exitCode).toBe(2);
+    expect(r.stdout).toContain("would rerun the failed jobs of run 501");
+    expect(r.stdout).toContain("check / build");
+    expect(reruns(red)).toEqual([]);
+    expect(merges(red)).toEqual([]);
+
+    const waiting = fake();
+    waiting.reply("pr view", view([pending("build")]));
+    const w = waiting.run(["merge-when-green", "12", "--require", "build", "--dry-run"]);
+    expect(w.exitCode).toBe(2);
+    expect(w.stdout).toContain("would wait");
+    expect(w.stdout).toContain("check / build");
+
+    const missing = fake();
+    missing.reply("pr view", view([passed("lint")]));
+    const m = missing.run(["merge-when-green", "12", "--require", "build", "--dry-run"]);
+    expect(m.exitCode).toBe(3);
+    expect(m.stdout).toContain("would not merge");
+    expect(m.stdout).toContain('"build"');
+  });
+
+  test("usage errors exit 1 before gh is asked anything", () => {
+    const gh = fake();
+    const noRequire = gh.run(["merge-when-green", "12"]);
+    expect(noRequire.exitCode).toBe(1);
+    expect(errorOf(noRequire.stderr).code).toBe("MISSING_REQUIRE");
+
+    const noPr = gh.run(["merge-when-green", "--require", "build"]);
+    expect(noPr.exitCode).toBe(1);
+    expect(errorOf(noPr.stderr).code).toBe("MISSING_PR");
+
+    const twoMethods = gh.run(["merge-when-green", "12", "--require", "build", "--squash", "--merge"]);
+    expect(twoMethods.exitCode).toBe(1);
+
+    const admin = gh.run(["merge-when-green", "12", "--require", "build", "--admin"]);
+    expect(admin.exitCode).toBe(1);
+    expect(errorOf(admin.stderr).code).toBe("UNKNOWN_FLAG");
+
+    const badTimeout = gh.run(["merge-when-green", "12", "--require", "build", "--timeout", "soon"]);
+    expect(badTimeout.exitCode).toBe(1);
+    expect(errorOf(badTimeout.stderr).code).toBe("INVALID_TIMEOUT");
+
+    expect(gh.calls()).toEqual([]);
+  });
+});

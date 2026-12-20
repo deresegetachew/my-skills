@@ -6,7 +6,11 @@
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { CI_USAGE, cmdCi } from "./ci.ts";
+import { RUNNER_CMD, envMs, parseFlags, stringFlag } from "./cli.ts";
+import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
+import { RUN_USAGE, cmdRun } from "./run.ts";
 import {
   type CleanResult,
   cleanFinishedWorktrees,
@@ -47,15 +51,6 @@ import {
   toRemoteBriefPath,
   workerTimeoutMs,
 } from "./worker.ts";
-
-// How to call this runner again: relative inside the repo that holds it (my-skills), else its absolute path
-// (a project using the installed skill).
-const RUNNER_REL = relative(process.cwd(), import.meta.path);
-const RUNNER_CMD = `bun ${
-  RUNNER_REL && !RUNNER_REL.startsWith("..") && !isAbsolute(RUNNER_REL) && /^[A-Za-z0-9_./-]+$/.test(RUNNER_REL)
-    ? RUNNER_REL
-    : shellQuote(import.meta.path)
-}`;
 
 /** A remote runner prints its own path in "Next:" lines; the orchestrator must see this machine's runner. */
 function localizeNext(remoteOut: string): string {
@@ -127,12 +122,6 @@ function inspectJobPgid(pid: number, jobId: string): "alive" | "mismatch" | "exi
   return liveInGroup ? "alive" : "exited";
 }
 
-function envMs(name: string, fallback: number): number {
-  const raw = process.env[name];
-  const n = raw === undefined ? NaN : Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
-}
-
 /** How long a `running` job may go without `_exec` recording its pid before it counts as never started. */
 function pidGraceMs(): number {
   return envMs("CREW_PID_GRACE_MS", 30_000);
@@ -191,80 +180,6 @@ function exitCodeForStatus(status: JobStatus): number {
     case "attention":
       return 5;
   }
-}
-
-interface ParseSpec {
-  booleanFlags?: string[];
-  valueFlags?: string[];
-  maxPositionals?: number;
-  usage: string;
-}
-
-function parseFlags(
-  args: string[],
-  spec: ParseSpec,
-): { positionals: string[]; flags: Map<string, string | boolean>; help: boolean } {
-  const booleanSet = new Set(spec.booleanFlags ?? []);
-  const valueSet = new Set(spec.valueFlags ?? []);
-  const positionals: string[] = [];
-  const flags = new Map<string, string | boolean>();
-  let help = false;
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? "";
-    if (arg === "--help" || arg === "-h") {
-      help = true;
-      continue;
-    }
-    if (!arg.startsWith("-")) {
-      positionals.push(arg);
-      continue;
-    }
-    if (!arg.startsWith("--")) {
-      throw new CrewCliError(
-        "UNKNOWN_FLAG",
-        `Unknown flag "${arg}".`,
-        spec.usage,
-      );
-    }
-    const key = arg.slice(2);
-    if (booleanSet.has(key)) {
-      flags.set(key, true);
-      continue;
-    }
-    if (!valueSet.has(key)) {
-      throw new CrewCliError(
-        "UNKNOWN_FLAG",
-        `Unknown flag "--${key}".`,
-        spec.usage,
-      );
-    }
-    const next = args[i + 1];
-    if (next === undefined || next.startsWith("--")) {
-      throw new CrewCliError(
-        "MISSING_FLAG_VALUE",
-        `Flag "--${key}" requires a value.`,
-        `Pass a value after "--${key}".`,
-      );
-    }
-    flags.set(key, next);
-    i++;
-  }
-
-  if (!help && spec.maxPositionals !== undefined && positionals.length > spec.maxPositionals) {
-    throw new CrewCliError(
-      "UNEXPECTED_ARGUMENT",
-      `Unexpected argument "${positionals[spec.maxPositionals]}".`,
-      spec.usage,
-    );
-  }
-
-  return { positionals, flags, help };
-}
-
-function stringFlag(flags: Map<string, string | boolean>, name: string): string | undefined {
-  const v = flags.get(name);
-  return typeof v === "string" ? v : undefined;
 }
 
 function formatContinueCmd(job: JobRecord): string {
@@ -1641,7 +1556,27 @@ Commands:
   result <job-id>
   cancel <job-id>
   list
-  clean`);
+  clean
+  ${RUN_USAGE}
+  ${MERGE_USAGE}
+  ${CI_USAGE}
+
+run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
+merge-when-green waits for a pull request's checks and merges only when every --require check passed.
+ci says why CI is red for a pull request, commit or branch.`);
+}
+
+/** Commands that only talk to GitHub: they need no crew repository around them. */
+async function runGithubCommand(command: string, rest: string[]): Promise<number | "help" | null> {
+  if (command === "merge-when-green") return cmdMergeWhenGreen(rest);
+  if (command === "ci") return cmdCi(rest);
+  return null;
+}
+
+function helpOr(outcome: number | "help"): number {
+  if (outcome !== "help") return outcome;
+  printHelp();
+  return 0;
 }
 
 async function main(): Promise<number> {
@@ -1663,6 +1598,9 @@ async function main(): Promise<number> {
     "cancel",
     "list",
     "clean",
+    "run",
+    "merge-when-green",
+    "ci",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1677,8 +1615,13 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  const github = await runGithubCommand(command, rest);
+  if (github !== null) return helpOr(github);
+
   const repoRoot = getRepoRoot(process.cwd());
   switch (command) {
+    case "run":
+      return helpOr(await cmdRun(rest));
     case "start":
       return await cmdStart(repoRoot, rest);
     case "_exec":
