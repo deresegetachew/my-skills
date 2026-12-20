@@ -855,6 +855,35 @@ echo '{"conversation_id":"rev-1","result":"Status: DONE\\nreviewed"}'
     expect(runCrew(t, ["cancel", id1]).exitCode).toBe(0);
   });
 
+  test("cancel right after start always ends the job as canceled, never as a worker error, and leaves only job records", () => {
+    // On Linux the supervisor often sees its worker die of the cancel's signal before its own signal handler has
+    // run. It then recorded WORKER_FAILED (exit 143) and `cancel` exited 1. The race is in timing, so repeat it.
+    const t = setupRepo();
+    installFakeAgy(t.binDir, `sleep 30\necho '{"result":"Status: DONE"}'`);
+    const briefPath = join(t.repo, "brief.md");
+    writeFileSync(briefPath, "Task.\n", "utf8");
+
+    for (let n = 0; n < 8; n++) {
+      const start = runCrew(t, ["start", "--role", "builder", "--brief", briefPath, "--branch", `feat/cancel-${n}`]);
+      expect(start.exitCode).toBe(0);
+      const id = extractJobId(start.stdout);
+
+      const cancel = runCrew(t, ["cancel", id]);
+      expect(cancel.stderr).toBe("");
+      expect(cancel.exitCode).toBe(0);
+      expect(cancel.stdout).toContain(`Canceled job ${id}`);
+
+      const record = JSON.parse(readFileSync(join(t.repo, ".crew", "jobs", `${id}.json`), "utf8")) as {
+        status: string;
+        error: unknown;
+      };
+      expect(record.status).toBe("canceled");
+      expect(record.error).toBeNull();
+      expect(runCrew(t, ["wait", id, "--timeout", "1s"]).exitCode).toBe(4);
+    }
+    expect(readdirSync(join(t.repo, ".crew", "jobs")).filter((name) => !name.endsWith(".json"))).toEqual([]);
+  }, 30_000);
+
   test("cancel kills grandchild processes in the process group even if worker ignores SIGTERM, and refuses finished jobs", async () => {
     const t = setupRepo();
     const grandchildPidFile = join(t.root, "grandchild.pid");

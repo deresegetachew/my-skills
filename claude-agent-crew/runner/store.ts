@@ -80,6 +80,15 @@ export function jobFilePath(repoRoot: string, jobId: string): string {
   return join(jobsDir(repoRoot), `${jobId}.json`);
 }
 
+/**
+ * A file `cancel` writes before it signals a job. The supervisor can see its worker die before its own signal
+ * handler has run, so it reads this file to know the stop was a cancel and not a worker failure.
+ */
+export function cancelMarkerPath(repoRoot: string, jobId: string): string {
+  assertValidJobId(jobId);
+  return join(jobsDir(repoRoot), `${jobId}.cancel`);
+}
+
 export function writeJob(repoRoot: string, job: JobRecord): void {
   ensureCrewDirs(repoRoot);
   const target = jobFilePath(repoRoot, job.id);
