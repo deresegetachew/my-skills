@@ -745,6 +745,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
 
   const branchInfo = assignment.branch ? `, branch: ${assignment.branch}` : "";
   console.log(`Started job ${jobId} (role: ${role}, machine: ${machineName}${branchInfo})`);
+  if (assignment.notice) console.log(assignment.notice);
   console.log(`Next: ${RUNNER_CMD} wait ${jobId}`);
   return 0;
 }

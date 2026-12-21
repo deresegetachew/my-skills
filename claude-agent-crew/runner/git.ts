@@ -239,6 +239,8 @@ export interface WorktreeAssignment {
   worktree: string;
   branch: string | null;
   reused: boolean;
+  /** Said to the person when the branch did not start where it was: moved up to the remote, or a diverged tip saved. */
+  notice?: string;
 }
 
 function findWorktreeHolder(
@@ -402,12 +404,8 @@ export function prepareWorktree(
     );
   }
 
-  const branchExists =
-    runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`]).exitCode === 0;
-  const addArgs = branchExists
-    ? ["worktree", "add", "--", wtPath, branchName]
-    : ["worktree", "add", "-b", branchName, "--", wtPath, "HEAD"];
-  const addRes = runGit(repoRoot, addArgs);
+  const start = chooseBranchStart(repoRoot, branchName);
+  const addRes = runGit(repoRoot, start.addArgs(wtPath));
   if (addRes.exitCode !== 0) {
     throw new CrewCliError(
       "WORKTREE_CREATE_FAILED",
@@ -415,7 +413,129 @@ export function prepareWorktree(
       `Check git worktree state with \`git worktree list\` and try again.`,
     );
   }
-  return { worktree: wtPath, branch: branchName, reused: false };
+  return { worktree: wtPath, branch: branchName, reused: false, notice: start.notice };
+}
+
+const CREW_REMOTE = "origin";
+const FETCH_TIMEOUT_MS = 120_000;
+
+interface BranchStart {
+  addArgs: (wtPath: string) => string[];
+  notice?: string;
+}
+
+function hasRef(repoRoot: string, ref: string): boolean {
+  return runGit(repoRoot, ["show-ref", "--verify", "--quiet", ref]).exitCode === 0;
+}
+
+function commitOf(repoRoot: string, ref: string): string {
+  return runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).stdout.trim();
+}
+
+function isAncestor(repoRoot: string, older: string, newer: string): boolean {
+  return runGit(repoRoot, ["merge-base", "--is-ancestor", older, newer]).exitCode === 0;
+}
+
+/** Fetches the remote so a job branch starts from what the remote has now, not from a stale checkout (#698). */
+function fetchRemote(repoRoot: string, remote: string): void {
+  const proc = Bun.spawnSync(["git", "fetch", "--quiet", remote], {
+    cwd: repoRoot,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: FETCH_TIMEOUT_MS,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  if (proc.exitCode === 0) return;
+  const detail = proc.stderr.toString().trim() || `git fetch exited ${proc.exitCode ?? "on a timeout"}`;
+  throw new CrewCliError(
+    "FETCH_FAILED",
+    `Could not fetch "${remote}" before creating the job branch, so it would start from a stale base: ${detail}`,
+    `Check the network and your access to the remote with \`git -C ${repoRoot} fetch ${remote}\`, then start the job again.`,
+  );
+}
+
+/** The remote's default branch: refs/remotes/<remote>/HEAD, else what the remote says its HEAD is, else main. */
+function remoteDefaultBranch(repoRoot: string, remote: string): string {
+  const prefix = `refs/remotes/${remote}/`;
+  const sym = runGit(repoRoot, ["symbolic-ref", "--quiet", `${prefix}HEAD`]).stdout.trim();
+  if (sym.startsWith(prefix) && sym.length > prefix.length) return sym.slice(prefix.length);
+  const ls = runGit(repoRoot, ["ls-remote", "--symref", remote, "HEAD"]);
+  const m = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(ls.stdout);
+  if (ls.exitCode === 0 && m?.[1]) return m[1];
+  return "main";
+}
+
+/**
+ * Where a builder job's branch starts. With no origin remote (a local-only repo) it is HEAD, as before.
+ * Otherwise the remote is fetched first, and a refusal is better than a stale base:
+ * - a new branch starts at refs/remotes/origin/<default>, the full ref, so a local branch that happens
+ *   to be named "origin/main" cannot be picked up;
+ * - a branch only on the remote (a job on an open PR) is checked out at the remote head;
+ * - a local branch behind the remote is moved up to it; one ahead keeps its unpushed commits;
+ *   one that diverged is saved under crew-backup/ and the job starts from the remote head.
+ */
+function chooseBranchStart(repoRoot: string, branchName: string): BranchStart {
+  const localRef = `refs/heads/${branchName}`;
+  const localExists = hasRef(repoRoot, localRef);
+  const checkoutLocal: BranchStart = { addArgs: (wt) => ["worktree", "add", "--", wt, branchName] };
+  const remote = CREW_REMOTE;
+  if (runGit(repoRoot, ["remote", "get-url", remote]).exitCode !== 0) {
+    return localExists
+      ? checkoutLocal
+      : { addArgs: (wt) => ["worktree", "add", "-b", branchName, "--", wt, "HEAD"] };
+  }
+
+  fetchRemote(repoRoot, remote);
+  const remoteRef = `refs/remotes/${remote}/${branchName}`;
+  const remoteExists = hasRef(repoRoot, remoteRef);
+
+  if (!localExists && remoteExists) {
+    return { addArgs: (wt) => ["worktree", "add", "--track", "-b", branchName, "--", wt, remoteRef] };
+  }
+
+  if (!localExists) {
+    const defaultBranch = remoteDefaultBranch(repoRoot, remote);
+    const baseRef = `refs/remotes/${remote}/${defaultBranch}`;
+    if (!hasRef(repoRoot, baseRef)) {
+      throw new CrewCliError(
+        "BASE_BRANCH_MISSING",
+        `The remote "${remote}" has no branch "${defaultBranch}" to start the job branch from.`,
+        `Push the default branch with \`git -C ${repoRoot} push -u ${remote} ${defaultBranch}\`, or set the remote's default with \`git -C ${repoRoot} remote set-head ${remote} --auto\`, then start the job again.`,
+      );
+    }
+    return { addArgs: (wt) => ["worktree", "add", "--no-track", "-b", branchName, "--", wt, baseRef] };
+  }
+
+  if (!remoteExists) return checkoutLocal;
+  const localSha = commitOf(repoRoot, localRef);
+  const remoteSha = commitOf(repoRoot, remoteRef);
+  if (!localSha || !remoteSha || localSha === remoteSha) return checkoutLocal;
+  if (isAncestor(repoRoot, remoteSha, localSha)) return checkoutLocal; // ahead: unpushed work stays as it is
+
+  let notice: string;
+  if (isAncestor(repoRoot, localSha, remoteSha)) {
+    notice = `Branch "${branchName}" was behind ${remote}; moved it up to ${remoteSha.slice(0, 12)}.`;
+  } else {
+    const backup = `crew-backup/${branchName}/${localSha.slice(0, 12)}`;
+    const save = runGit(repoRoot, ["branch", "--", backup, localSha]);
+    if (save.exitCode !== 0 && commitOf(repoRoot, `refs/heads/${backup}`) !== localSha) {
+      throw new CrewCliError(
+        "BRANCH_DIVERGED",
+        `Local branch "${branchName}" diverged from ${remote}/${branchName} and its tip could not be saved: ${save.stderr}`,
+        `Reconcile it by hand (\`git -C ${repoRoot} log ${branchName}...${remoteRef}\`), then start the job again.`,
+      );
+    }
+    notice = `Branch "${branchName}" had diverged from ${remote}; the job starts from ${remote}/${branchName} (${remoteSha.slice(0, 12)}) and the old local tip is kept as "${backup}".`;
+  }
+  const moved = runGit(repoRoot, ["update-ref", "-m", "crew: start from the remote head", localRef, remoteSha, localSha]);
+  if (moved.exitCode !== 0) {
+    throw new CrewCliError(
+      "BRANCH_UPDATE_FAILED",
+      `Could not move branch "${branchName}" to ${remote}/${branchName}: ${moved.stderr}`,
+      `Run \`git -C ${repoRoot} branch -f ${branchName} ${remoteRef}\`, then start the job again.`,
+    );
+  }
+  return { addArgs: checkoutLocal.addArgs, notice };
 }
 
 function resolveBaseBranch(repoRoot: string): string | null {

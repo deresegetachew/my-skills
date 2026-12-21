@@ -2755,3 +2755,146 @@ echo '{"conversation_id":"c-agent","result":"Status: DONE\\nok"}'`,
     expect(plain?.[(plain?.indexOf("--model") ?? -2) + 1]).toBe("gemini-3.8-flash-medium");
   });
 });
+
+describe("where a job branch starts (#698)", () => {
+  /** A bare origin with main, and the runner's checkout left behind it by a commit pushed from another clone. */
+  function setupBehindRemote(): { t: TestEnv; push: (branch: string, file: string) => string } {
+    const t = setupRepo();
+    const bare = join(t.root, "origin.git");
+    const other = join(t.root, "other");
+    const ok = (args: string[], cwd: string): string => {
+      const r = Bun.spawnSync(["git", ...args], { cwd, env: t.env, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString()}`);
+      return r.stdout.toString().trim();
+    };
+    ok(["init", "-q", "--bare", "-b", "main", bare], t.root);
+    ok(["remote", "add", "origin", bare], t.repo);
+    ok(["push", "-q", "-u", "origin", "main"], t.repo);
+    ok(["clone", "-q", bare, other], t.root);
+    ok(["config", "user.email", "test@example.com"], other);
+    ok(["config", "user.name", "Test User"], other);
+    ok(["config", "commit.gpgsign", "false"], other);
+    const push = (branch: string, file: string): string => {
+      const exists = Bun.spawnSync(["git", "show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: other, env: t.env }).exitCode === 0;
+      ok(exists ? ["checkout", "-q", branch] : ["checkout", "-q", "-b", branch, "origin/main"], other);
+      writeFileSync(join(other, file), `${file}\n`, "utf8");
+      ok(["add", file], other);
+      ok(["commit", "-q", "-m", `add ${file}`], other);
+      ok(["push", "-q", "origin", branch], other);
+      return ok(["rev-parse", "HEAD"], other);
+    };
+    ok(["checkout", "-q", "main"], other);
+    push("main", "newer-on-main.txt");
+    installFakeAgy(t.binDir, `echo '{"conversation_id":"c1","result":"Status: DONE\\nok"}'`);
+    writeFileSync(join(t.repo, "brief.md"), "Task.\n", "utf8");
+    return { t, push };
+  }
+
+  function startBuilder(t: TestEnv, branch: string): { exitCode: number; stdout: string; stderr: string; worktree: string } {
+    const res = runCrew(t, ["start", "--role", "builder", "--brief", join(t.repo, "brief.md"), "--branch", branch]);
+    if (res.exitCode !== 0) return { ...res, worktree: "" };
+    const jobId = extractJobId(res.stdout);
+    runCrew(t, ["wait", jobId, "--timeout", "10s"]);
+    const job = JSON.parse(readFileSync(join(t.repo, ".crew", "jobs", `${jobId}.json`), "utf8")) as { worktree: string };
+    return { ...res, worktree: job.worktree };
+  }
+
+  /** Makes a local branch at `from` with one commit that is not on the remote; returns that commit. */
+  function commitLocally(t: TestEnv, branch: string, from: string, file: string): string {
+    gitIn(t, ["branch", branch, from]);
+    const scratch = join(t.root, `scratch-${file}`);
+    expect(gitIn(t, ["worktree", "add", "-q", scratch, branch]).exitCode).toBe(0);
+    writeFileSync(join(scratch, file), `${file}\n`, "utf8");
+    gitIn(t, ["add", file], scratch);
+    gitIn(t, ["commit", "-q", "-m", "local only"], scratch);
+    const tip = gitIn(t, ["rev-parse", "HEAD"], scratch).stdout;
+    gitIn(t, ["worktree", "remove", scratch]);
+    return tip;
+  }
+
+  test("a new job branch starts from the remote's current main, not the runner's stale HEAD", () => {
+    const { t } = setupBehindRemote();
+    const remoteMain = gitIn(t, ["ls-remote", "origin", "refs/heads/main"]).stdout.split(/\s/)[0];
+    const staleHead = gitIn(t, ["rev-parse", "HEAD"]).stdout;
+    expect(remoteMain).not.toBe(staleHead);
+    // A local branch named like the remote one must not be taken as the base.
+    expect(gitIn(t, ["branch", "origin/main", staleHead]).exitCode).toBe(0);
+
+    const job = startBuilder(t, "feat/fresh");
+    expect(job.exitCode).toBe(0);
+    expect(gitIn(t, ["rev-parse", "HEAD"], job.worktree).stdout).toBe(remoteMain);
+    expect(existsSync(join(job.worktree, "newer-on-main.txt"))).toBe(true);
+    // The runner's own checkout is left where it was.
+    expect(gitIn(t, ["rev-parse", "HEAD"]).stdout).toBe(staleHead);
+  });
+
+  test("the remote's default branch is used when it is not main", () => {
+    const { t, push } = setupBehindRemote();
+    const trunk = push("trunk", "on-trunk.txt");
+    expect(gitIn(t, ["symbolic-ref", "HEAD", "refs/heads/trunk"], join(t.root, "origin.git")).exitCode).toBe(0);
+    const job = startBuilder(t, "feat/from-trunk");
+    expect(job.exitCode).toBe(0);
+    expect(gitIn(t, ["rev-parse", "HEAD"], job.worktree).stdout).toBe(trunk);
+  });
+
+  test("a failed fetch refuses with a fix instead of using the stale HEAD", () => {
+    const { t } = setupBehindRemote();
+    expect(gitIn(t, ["remote", "set-url", "origin", join(t.root, "missing.git")]).exitCode).toBe(0);
+    const res = startBuilder(t, "feat/offline");
+    expect(res.exitCode).not.toBe(0);
+    const err = JSON.parse(res.stderr.trim().split("\n").pop() ?? "{}") as { code: string; message: string; fix: string };
+    expect(err.code).toBe("FETCH_FAILED");
+    expect(err.message).toContain("stale base");
+    expect(err.fix).toContain("fetch origin");
+    expect(gitIn(t, ["show-ref", "--verify", "--quiet", "refs/heads/feat/offline"]).exitCode).not.toBe(0);
+    expect(existsSync(join(t.repo, ".crew", "worktrees", "feat-offline"))).toBe(false);
+  });
+
+  test("a branch that exists only on the remote (an open PR) is checked out at its remote head", () => {
+    const { t, push } = setupBehindRemote();
+    const prHead = push("feat/open-pr", "pr-work.txt");
+    const job = startBuilder(t, "feat/open-pr");
+    expect(job.exitCode).toBe(0);
+    expect(gitIn(t, ["rev-parse", "HEAD"], job.worktree).stdout).toBe(prHead);
+    expect(gitIn(t, ["rev-parse", "--abbrev-ref", "@{upstream}"], job.worktree).stdout).toBe("origin/feat/open-pr");
+  });
+
+  test("a local branch behind the remote is moved up to it, and says so", () => {
+    const { t, push } = setupBehindRemote();
+    const first = push("feat/behind", "one.txt");
+    gitIn(t, ["fetch", "-q", "origin"]);
+    gitIn(t, ["branch", "feat/behind", first]);
+    const second = push("feat/behind", "two.txt");
+    const job = startBuilder(t, "feat/behind");
+    expect(job.exitCode).toBe(0);
+    expect(gitIn(t, ["rev-parse", "HEAD"], job.worktree).stdout).toBe(second);
+    expect(job.stdout).toContain(`moved it up to ${second.slice(0, 12)}`);
+  });
+
+  test("a local branch ahead of the remote keeps its unpushed commits", () => {
+    const { t, push } = setupBehindRemote();
+    const pushed = push("feat/ahead", "pushed.txt");
+    gitIn(t, ["fetch", "-q", "origin"]);
+    const local = commitLocally(t, "feat/ahead", pushed, "local.txt");
+    const job = startBuilder(t, "feat/ahead");
+    expect(job.exitCode).toBe(0);
+    expect(gitIn(t, ["rev-parse", "HEAD"], job.worktree).stdout).toBe(local);
+    expect(job.stdout).not.toContain("moved it up");
+  });
+
+  test("a local branch that diverged starts from the remote head, and its old tip is kept", () => {
+    const { t, push } = setupBehindRemote();
+    const base = push("feat/split", "base.txt");
+    gitIn(t, ["fetch", "-q", "origin"]);
+    const localTip = commitLocally(t, "feat/split", base, "mine.txt");
+    const remoteTip = push("feat/split", "theirs.txt");
+
+    const job = startBuilder(t, "feat/split");
+    expect(job.exitCode).toBe(0);
+    expect(gitIn(t, ["rev-parse", "HEAD"], job.worktree).stdout).toBe(remoteTip);
+    const backup = `crew-backup/feat/split/${localTip.slice(0, 12)}`;
+    expect(gitIn(t, ["rev-parse", backup]).stdout).toBe(localTip);
+    expect(job.stdout).toContain("had diverged");
+    expect(job.stdout).toContain(backup);
+  });
+});

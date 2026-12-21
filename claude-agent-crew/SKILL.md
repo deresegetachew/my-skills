@@ -50,7 +50,10 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    - **Say how big you expect it to be**: the changed lines you expect. The report gives the actual. Twice the
      estimate means the next task of that kind is split.
 3. **Start** it: `crew start --role <role> --brief <file> --branch <b>`. `--branch` names the branch a builder
-   creates or a reviewer checks out; researchers and designers may omit it.
+   creates or a reviewer checks out; researchers and designers may omit it. The runner fetches `origin` first: a new
+   builder branch starts from the remote's current default branch, an open PR's branch from its remote head, and a
+   failed fetch stops the start (`FETCH_FAILED`) rather than use an old checkout (runner README, "Where a builder
+   branch starts"). Briefs need no "fetch and merge main first" step for this.
    A job that reads or runs the product (a design check, an audit, a journey test) needs a branch made from the
    current main: without one it can land on an old checkout and report on code that no longer exists. Give it a
    role that has a shell and a browser.
