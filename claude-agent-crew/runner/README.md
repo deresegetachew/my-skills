@@ -152,6 +152,24 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 `.crew` and `.crew/worktrees` must be real directories inside the repo; symlinks are refused
 (`WORKTREE_OUTSIDE_CREW`) and `clean` then keeps everything.
 
+## Where a builder branch starts
+
+When the repo has an `origin` remote, `start` fetches it before it makes a builder's worktree, so the branch never
+starts from a stale checkout (#698):
+
+- **A new branch** (on neither side) starts at `refs/remotes/origin/<default>`, where the default is
+  `origin/HEAD`, else what the remote says its HEAD is, else `main`. The full ref is used, so a local branch that
+  happens to be named `origin/main` is never picked up.
+- **A branch only on the remote** (a job on an open pull request) is checked out at the remote head, tracking it.
+- **A local branch** that is behind the remote is moved up to it; one that is ahead keeps its unpushed commits. One
+  that diverged is kept as `crew-backup/<branch>/<sha>` and the job starts from the remote head. Both moves are
+  printed after `Started job`.
+- **The fetch fails** (offline, no access): `start` refuses with `FETCH_FAILED` and changes nothing. A remote
+  without the default branch gives `BASE_BRANCH_MISSING`.
+
+A repo with no `origin` starts a new branch at `HEAD`, as before. Read-only jobs (reviewers) check out the branch
+they are given, or `HEAD`, detached.
+
 ## `clean` safety rules
 
 `clean` never passes `--force` to `git worktree remove` and keeps a worktree, saying why in its output, when:
