@@ -6,6 +6,7 @@
 //   import nb from '../../../../code/course-1/4.4-claim-triage/claim_triage.ipynb?raw';
 //   <NotebookView notebook={nb} path="code/course-1/4.4-claim-triage/claim_triage.ipynb" />
 //   <NotebookView notebook={nb} cells={['route']} path="…" />   ← only cells tagged "route"
+//   <NotebookView notebook={nb} codeOnly path="…" />               ← code cells only, no Markdown text
 //
 // Cells are picked by their notebook tags (cell metadata "tags"). An unknown tag fails
 // the build, so a renamed cell can't silently vanish from a lesson.
@@ -19,8 +20,9 @@ interface Props {
   cells?: string[];     // tags to show; omit for the whole notebook
   path?: string;        // module-relative path → adds an "Open in Colab" button
   title?: string;
+  codeOnly?: boolean;   // hide Markdown cells: show only code and its outputs
 }
-const { notebook, cells, path, title } = Astro.props;
+const { notebook, cells, path, title, codeOnly } = Astro.props;
 const nb = JSON.parse(notebook);
 const tagsOf = (c: any): string[] => c.metadata?.tags ?? [];
 
@@ -29,9 +31,10 @@ if (cells?.length) {
   const missing = cells.filter((t) => !known.has(t));
   if (missing.length) throw new Error(`NotebookView: no cell tagged ${missing.join(', ')} in ${path ?? 'notebook'}`);
 }
-const shown = cells?.length
-  ? { ...nb, cells: nb.cells.filter((c: any) => tagsOf(c).some((t) => cells.includes(t))) }
-  : nb;
+const picked = cells?.length
+  ? nb.cells.filter((c: any) => tagsOf(c).some((t) => cells.includes(t)))
+  : nb.cells;
+const shown = { ...nb, cells: codeOnly ? picked.filter((c: any) => c.cell_type === 'code') : picked };
 
 const rendered = nbjs.parse(shown).render();
 for (const pre of Array.from(rendered.querySelectorAll('.nb-input pre')) as any[]) {

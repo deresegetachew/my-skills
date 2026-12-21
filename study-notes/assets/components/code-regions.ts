@@ -22,3 +22,13 @@ export function withoutRegions(src: string): string {
 export function byName(raw: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(Object.entries(raw).map(([path, src]) => [path.split('/').pop()!, String(src)]));
 }
+
+// Like byName, but keeps folders: each key becomes the path below the project folder `root`
+// (e.g. '3.10-evaluation/'), so a project can use src/ and scripts/ folders in BrowserCode.
+export function byPath(raw: Record<string, unknown>, root: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(raw).map(([path, src]) => {
+    const at = path.indexOf(root);
+    if (at === -1) throw new Error(`code-regions: "${path}" is not under "${root}"`);
+    return [path.slice(at + root.length), String(src)];
+  }));
+}
