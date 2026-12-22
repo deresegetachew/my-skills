@@ -101,15 +101,20 @@ function latestOf(entries: Check[]): Check {
 /**
  * The entry that counts, of all the entries for one check, whatever order they are listed in. A pending entry
  * always counts. When any entry has no usable time, nothing can be shown to follow anything, so the worst result
- * counts. Otherwise the latest entry counts, except that a skipped or neutral entry never hides a failure.
+ * counts. Otherwise the latest entry counts, except that a skipped or neutral entry stands for nothing: it never
+ * hides a failure, and it does not undo a pass of the same check on this head (a label added after the push starts
+ * a second run of the workflow that skips most jobs). A check whose every run was skipped is still skipped.
  */
 function countingEntry(entries: Check[]): Check {
   const pending = entries.find((c) => c.state === "pending");
   if (pending) return pending;
   if (entries.some((c) => startedMs(c) === null)) return entries.reduce(worse);
   const latest = latestOf(entries);
+  if (latest.state !== "skipped") return latest;
   const failures = entries.filter((c) => c.state === "fail");
-  return latest.state === "skipped" && failures.length > 0 ? latestOf(failures) : latest;
+  if (failures.length > 0) return latestOf(failures);
+  const passes = entries.filter((c) => c.state === "pass");
+  return passes.length > 0 ? latestOf(passes) : latest;
 }
 
 /** GitHub can list a check once per run of its workflow: one entry per check counts (see `countingEntry`). */
