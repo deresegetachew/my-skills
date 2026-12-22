@@ -220,6 +220,46 @@ describe("crew merge-when-green", () => {
     expect(merges(gh)).toEqual([]);
   });
 
+  test("a later neutral result of a check that passed is still not a pass: only a skipped run stands for nothing", () => {
+    const gh = fake();
+    gh.reply("pr view", view([passed("build"), check("build", "COMPLETED", "NEUTRAL", { startedAt: "2026-12-20T10:20:00Z" })]));
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build"]);
+
+    expect(res.exitCode).toBe(3);
+    expect(errorOf(res.stderr).code).toBe("REQUIRED_CHECK_NOT_PASSED");
+    expect(merges(gh)).toEqual([]);
+  });
+
+  test("a skipped run listed before the pass, or started at the same time as it, does not undo the pass", () => {
+    const gh = fake();
+    gh.reply("pr view", view([check("build", "COMPLETED", "SKIPPED", { startedAt: "2026-12-20T10:20:00Z" }), passed("build"), passed("lint"), check("lint", "COMPLETED", "SKIPPED")]));
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--require", "lint"]);
+
+    expect(res.exitCode).toBe(0);
+    expect(merges(gh).length).toBe(1);
+  });
+
+  test("--rerun-once: a rerun that ends skipped is not answered by a pass the check already had from another run", () => {
+    const gh = fake();
+    const olderPass = passed("build", { startedAt: "2026-12-20T10:00:00Z" });
+    const failure = failed("build", { startedAt: "2026-12-20T10:10:00Z", completedAt: "2026-12-20T10:15:00Z" });
+    const rerunSkipped = check("build", "COMPLETED", "SKIPPED", { startedAt: "2026-12-20T10:30:00Z", completedAt: "2026-12-20T10:30:05Z" });
+    gh.reply("pr view", view([olderPass, failure]), { nth: 1 });
+    gh.reply("pr view", view([olderPass, rerunSkipped]));
+    gh.reply("run list", [{ databaseId: 501, status: "completed", conclusion: "failure", workflowName: "check" }]);
+    gh.reply("run rerun", "");
+    gh.reply("pr merge", "");
+
+    const res = gh.run(["merge-when-green", "12", "--require", "build", "--rerun-once", "--timeout", "1s"]);
+
+    expect(res.exitCode).not.toBe(0);
+    expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
+    expect(merges(gh)).toEqual([]);
+  });
+
   test("any failed check blocks the merge, required or not; without --rerun-once nothing is rerun", () => {
     const gh = fake();
     gh.reply("pr view", view([passed("build"), failed("e2e")]));

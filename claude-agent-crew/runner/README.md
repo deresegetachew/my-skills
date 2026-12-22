@@ -70,9 +70,10 @@ passes `--admin`, so the rule on main still decides.
 - **Several entries for the same check** (one per run of its workflow): one counts. A pending entry always counts
   over a finished one. Of finished entries the one that started latest counts; when start times are equal the
   worse result counts (a failure over a pass), and when any entry's time is missing, empty or the zero time the
-  worst result of them all counts. A skipped or neutral entry stands for nothing: it never hides a failure of the
-  same check, and it does not undo a pass of the same check on this head (a label added after the push starts a
-  second run of the workflow that skips most jobs). The order `gh` lists them in makes no difference.
+  worst result of them all counts. A skipped or neutral entry never hides a failure of the same check. A skipped
+  entry (not a neutral one) does not undo a pass of the same check on this head: a label added after the push
+  starts a second run of the workflow that skips most jobs. After `--rerun-once`, a pass the check already had
+  before the rerun is not the rerun's answer. The order `gh` lists them in makes no difference.
 - **A `gh` answer it cannot use is never "nothing pending".** A non-zero exit, an empty answer, invalid JSON or
   JSON without the head and the check list is asked again (4 tries, 10 s apart); then it ends with `GH_FAILED`,
   exit 3, naming the command and what `gh` said.
