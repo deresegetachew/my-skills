@@ -158,6 +158,7 @@ describe("no design, no screen work", () => {
     for (const bad of ["x", { screens: [], designs: "design/" }, { screens: ["*.tsx"] }, { ...DESIGN, ignore: "x" }]) {
       expect(crew(setup(bad), "start", "builder", SCREEN).err?.code).toBe("CONFIG_INVALID");
     }
+    expect(crew(setup({ ...DESIGN, ignore: [] }), "start", "builder", SCREEN).err?.code).toBe("DESIGN_MISSING");
     const t = setup({ ...DESIGN, ignore: ["apps/web/cart.tsx"] });
     done(t, "builder", SCREEN);
   });

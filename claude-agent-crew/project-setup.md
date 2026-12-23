@@ -20,7 +20,8 @@ key back, so nobody copies secrets.
 1. Install both apps on the repo (or pick "All repositories" once).
 2. The rule on main: a PR, one approval from someone other than the author, CI green, no bypass for anyone. This is
    the only step that uses the human's admin rights. If GitHub doesn't count an app's approval, `crew-reviewer`
-   posts a required status check instead.
+   posts a required status check instead. A private repo on a free GitHub plan cannot have this rule at all; then the
+   review gate of `crew merge-when-green` is what asks for a review, and it only holds for merges made with it.
 3. `AGENTS.md` at the root pointing every agent to `CLAUDE.md`, and `.agents/skills` linking to `.claude/skills`, so
    other agent CLIs find the project's rules and skills.
 4. `.claude/crew.json` from `crew.example.json`: ask the human which worker and model fill each role, once.
@@ -29,13 +30,21 @@ key back, so nobody copies secrets.
    agent is the role's own name.
    The same way gives a cheap role for checking briefs (`roles/brief-check.md`), for example
    `"brief-check": { "worker": "claude", "model": "<a cheap model>", "agent": "reviewer" }`.
+   A `claude` role may also set `"maxTurns"` (a whole number) and `"maxBudgetUsd"` (dollars) to cap each job, passed
+   as `claude --max-turns` and `--max-budget-usd`; a job that hits a cap stops and its result says so.
    `"skillRoutes"` says which skills a job gets, so a worker sees only what fits (runner README, "Skill routes"). Each
    route has `skills`, and optionally `roles` and `paths` (globs); replace the placeholders of the example, or leave
    the key out to keep every installed skill listed to every worker. Route every skill the project's work depends on:
    the others are hidden. Say in CLAUDE.md where a rule lives as a file path, not as "use skill X".
    `crew skills check` lists skills that cannot be read, that no route names, or that are too long; run it here.
-   A `claude` role may also set `"maxTurns"` (a whole number) and `"maxBudgetUsd"` (dollars) to cap each job, passed
-   as `claude --max-turns` and `--max-budget-usd`; a job that hits a cap stops and its result says so.
+   `"design"` turns on the design gate of `crew merge-when-green`: `screens`, the globs of files that change what a
+   user sees; `designs`, where the boards are; and optionally `ignore`, the globs that are not screens (the default
+   is tests: `*.{test,spec,cy}.*` and the folders `__tests__`, `tests`, `test`, `e2e`). A glob without `/` matches
+   the file name in any folder. Commit it: the gate also reads the copy on origin's default branch, so editing the
+   local file does not turn it off. Leave `design` out when the project has no screens. The `design-check` role
+   needs a shell and a browser: a `claude` role has a shell, agy's own `design-check` agent has not, so on agy set
+   `"agent": "journey-tester"`. The same setting stops a builder job on a screen that names no design (runner README,
+   "Design first"). Install the project's Playwright browser on that role's machine.
 5. `.crew/` in `.git/info/exclude`.
 6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40
    lines; and one line in the project's CLAUDE.md telling every agent to read it first.
