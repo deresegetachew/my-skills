@@ -201,6 +201,7 @@ describe("crew results", () => {
     p.crew(...mistake.with(4, "y"));
     const shown = p.crew("results");
     expect(p.row("#13 ", shown.out)[0]?.slice(5)).toEqual(["no merge", "not known", "2"]);
+    expect(shown.out.match(/^#13: .*$/gm)).toEqual(["#13: x (found by me)", "#13: y (found by me)"]);
     expect(shown.err).toContain("1 line(s)");
   });
 });
