@@ -8,13 +8,17 @@ and `--continue` all work unchanged (the crew skill says not to use `--continue`
 
 ```
 claude -p --output-format json --settings <settings.worker.json> --append-system-prompt <crew rules>
-       [--model <model>] [--disallowedTools Edit Write NotebookEdit] (--session-id <new id> | --resume <id>)
+       [--model <model>] [--disallowedTools [Edit Write NotebookEdit] [Skill]] (--session-id <new id> | --resume <id>)
 ```
 
 - **The brief goes on stdin**, never as an argument, so a brief that starts with `-` is not read as a flag.
 - **Crew rules:** the same file the agy plugin uses (`workers/agy/plugin/rules/AGENTS.md`), added to the system
   prompt.
 - **Read-only roles** (`reviewer`, `*-reviewer`, `*-check`, `auditor`, `researcher`) cannot edit or write files.
+- **Skill routes:** when the project has `skillRoutes`, the job's skills are named above the brief as files to read, and
+  the `Skill` tool is taken away. That removes the whole listing, whichever way a skill was installed (user, project,
+  plugin, synced or bundled); `skillOverrides` would need every name, one by one. Measured on 23 Dec with claude
+  2.1.333 on a Mac with 125 skills: a 30 KB listing became none, about 5,400 tokens less in the first request.
 - **Session id:** the runner picks it and records it before the run starts. A run stopped by `--timeout` therefore
   ends as `attention` (exit 5). `--continue <job>` would pass `--resume`, but the crew starts a fresh job on the
   same branch instead, which is cheaper.

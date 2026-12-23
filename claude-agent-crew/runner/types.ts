@@ -40,10 +40,37 @@ export interface RoleConfig {
   maxBudgetUsd?: number;
 }
 
+/** One rule of the skill router: a job of one of these roles that concerns one of these paths gets these skills. */
+export interface SkillRoute {
+  skills: string[];
+  /** Role names or globs; left out means every role. */
+  roles?: string[];
+  /** Path globs; left out means whatever the paths. */
+  paths?: string[];
+}
+
+export interface JobSkill {
+  name: string;
+  path: string;
+  /** Git tree id of the skill's folder; null when git does not track it. */
+  version: string | null;
+  why: string;
+}
+
+export interface JobSkills {
+  given: JobSkill[];
+  /** Skills switched off with --without-skill. */
+  without: string[];
+  /** Skills whose SKILL.md the worker opened; null when that is not known. */
+  opened: string[] | null;
+}
+
 export interface CrewConfig {
   roles: Record<string, RoleConfig>;
   machines?: Record<string, string>;
   paths?: Record<string, string>;
+  /** Absent: the skill router is off. */
+  skillRoutes?: SkillRoute[];
 }
 
 export interface UsageMetrics {
@@ -63,6 +90,10 @@ export interface UsageRecord {
   machine: string;
   timestamp: string;
   usage: UsageMetrics;
+  /** The next three only when the skill router is on. */
+  skills?: { given: Array<{ name: string; version: string | null }>; without: string[]; opened: string[] | null };
+  turns?: number | null;
+  result?: JobStatus;
 }
 
 export interface JobRecord {
@@ -90,6 +121,8 @@ export interface JobRecord {
   continuedFrom: string | null;
   logFile: string;
   stdoutFile: string;
+  /** Absent when the skill router is off. */
+  skills?: JobSkills;
   resultText: string | null;
   error: CrewErrorPayload | null;
 }

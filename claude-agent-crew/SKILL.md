@@ -47,13 +47,16 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
      job from `roles/brief-check.md` (any reviewer role on a cheap model): it reads the brief and the files it names
      and reports false premises, values that disagree with the design or the code, decisions the brief leaves open
      without saying so, checks that cannot fail, and states the brief forgets. Fix the brief, then start the builder.
+   - **Name the paths the job is about.** Where `crew.json` has `skillRoutes`, the runner picks the job's skills from
+     its role and those paths (`--paths <a,b>` replaces them), names their files above the brief, hides all other
+     skills, and refuses to start on one it cannot read. `start` prints them: check they fit.
    - **Say how big you expect it to be**: the changed lines you expect. The report gives the actual. Twice the
      estimate means the next task of that kind is split.
 3. **Start** it: `crew start --role <role> --brief <file> --branch <b>`. `--branch` names the branch a builder
    creates or a reviewer checks out; researchers and designers may omit it. The runner fetches `origin` first: a new
    builder branch starts from the remote's current default branch, an open PR's branch from its remote head, and a
    failed fetch stops the start (`FETCH_FAILED`) rather than use an old checkout (runner README, "Where a builder
-   branch starts"). Briefs need no "fetch and merge main first" step for this.
+   branch starts").
    A job that reads or runs the product (a design check, an audit, a journey test) needs a branch made from the
    current main: without one it can land on an old checkout and report on code that no longer exists. Give it a
    role that has a shell and a browser.
@@ -66,9 +69,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    starts the job, prints `Job: <id>` at once, waits for it and prints its report from the first line (`Status:`
    line, `Conflicts with the brief`, then at most 60 more lines; `crew result <id>` has the rest). Run it in the
    background and end your turn; you are woken when it ends. Never write your own start-wait-tail loop, and never
-   loop on `status`: the tail of a report hides a first line that says the job is not finished. Give every wait a
-   time limit and stop it when its job ends: in the pilot 27 forgotten waiters kept asking the worker machine for
-   its job list for days. `crew run` exits with the same codes as `crew wait <id>` (which still exists, to keep
+   loop on `status`: a tail hides the first line. Give every wait a time limit and stop it when its job ends.
+   `crew run` exits with the same codes as `crew wait <id>` (which still exists, to keep
    waiting after exit 2). What each outcome means for you:
 
    | Outcome | Next step |
@@ -86,11 +88,9 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    remanual pilot, a three-item fix on `--continue` cost 1.3M tokens, twice the original build; the same kind of fix
    from a fresh builder cost 325k. Follow-ups, review fixes, timeouts and runs stopped by a quota all get a **fresh
    job on the same branch** with a short brief: what to do, the commit or `git diff` to start from ("an earlier run
-   left uncommitted work: read `git diff`, keep what is right, finish the rest"), and what is already decided. The
-   branch carries the work; the brief carries the context. Never retry automatically after a timeout.
+   left uncommitted work: read `git diff`, keep what is right, finish the rest"), and what is already decided. Never retry automatically after a timeout.
 5. **Assess cheaply.** Read the result from its first line, never only its tail: the `Status:` line and any `Conflicts
-   with the brief` come first (`crew run` prints them first), and a "not finished" status is easy to miss below a
-   list of passing checks. Then `git diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief and
+   with the brief` come first. Then `git diff --stat`. Acceptance costs a fraction of the work: check interface choices, departures from the brief and
    figures reported as verified; don't redo the work. A small defect you understand: fix it yourself. A real gap: a
    fresh job on the same branch with a short, focused brief.
 6. **Review** every change with a fresh session (`reviewer`, plus `security-reviewer` or `architecture-reviewer` when

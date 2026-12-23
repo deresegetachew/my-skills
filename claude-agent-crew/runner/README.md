@@ -14,14 +14,14 @@ and Ponytail prompt ideas.
 
 | Command | What it does |
 | --- | --- |
-| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
+| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
 | `cancel <job-id>` | SIGTERM, then SIGKILL, to the job's whole process group. |
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
-| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
+| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
 
@@ -37,7 +37,7 @@ again. Each file holds one command: `run.ts`, `merge.ts`, `ci.ts`; `cli.ts` has 
 Starts the job exactly as `start` does (it calls `start`). The output, in order:
 
 1. `Job: <id>`, printed as soon as the job has started and before the wait, so a `run` that is killed has already
-   told its caller which job to wait on
+   told its caller which job to wait on; then the `Skills:` line, where the project has skill routes
 2. the report's `Status:` line
 3. the `Conflicts with the brief` section, when the report has one (from its heading to the next blank line)
 4. the rest of the report, at most 60 lines. With more, the last line says how many were cut and gives the
@@ -145,7 +145,8 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 
 - `.crew/jobs/<id>.json`: the job record. `.crew/logs/<id>.log` and `<id>.stdout.json`: worker output.
 - `.crew/worktrees/`: one worktree per builder branch, one detached worktree per read-only job (reviewers etc.).
-- `.crew/usage.jsonl`: token usage reported by the worker.
+- `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
+  machine that ran the job.
 - `.crew/start.lock/`: held by `start` and `clean`. It holds the owner pid; a lock is only taken over when
   that pid is dead, never because it is old.
 
@@ -170,9 +171,46 @@ starts from a stale checkout (#698):
 A repo with no `origin` starts a new branch at `HEAD`, as before. Read-only jobs (reviewers) check out the branch
 they are given, or `HEAD`, detached.
 
+## Skill routes
+
+`skillRoutes` in `.claude/crew.json` decides which skills a job gets. Code picks, not the model. Without the key
+nothing here happens.
+
+```json
+"skillRoutes": [
+  { "roles": ["design-check"], "skills": ["screen-check"] },
+  { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["api-style"] }
+]
+```
+
+- **A route applies** when the job's role (or the `agent` it runs) matches one of `roles` and one of the job's paths
+  matches one of `paths`. Either may be left out. `**` crosses folders, `*` stays in one, `{a,b}` is either; a glob
+  without `/` matches the file name in any folder. All routes that apply add up.
+- **The job's paths** are `--paths` when given. Otherwise: the files the branch changed since it left the default
+  branch, plus the paths the brief names (a word with a `/` whose first part exists in the repo; the file may be new).
+  A folder stands for its files, so a brief that says `apps/` gets the routes of everything in it. A bare file name
+  in the brief is not seen.
+- **A skill** is `.claude/skills/<name>` in the job's worktree, else the user's `~/.claude/skills/<name>`; a name
+  with a `/` is a folder in the repo. A broken link in the project is an error, never replaced by the user's copy.
+- **Submodules** that the project's skills link into are initialised in the new worktree, because git leaves them
+  empty there. Failing that, the start stops with `SUBMODULE_INIT_FAILED`.
+- **A skill that cannot be read stops the start** (`SKILL_UNREADABLE`) before the worker runs; the worktree and branch
+  it had just made are removed.
+- **The worker** gets the paths of the `SKILL.md` files above its brief, not their text. On `claude` every other skill
+  is hidden: no listing, no `Skill` tool. They are still files on the disk.
+- **`--without-skill <name>`** (repeatable) runs the same job without one of its skills, to see whether the skill earns
+  its place. A name the job would not get is refused (`SKILL_NOT_ROUTED`).
+- **Recorded** in the job record and in `usage.jsonl`, beside cost, turns and result: `skills.given` (name and
+  version), `skills.without` and `skills.opened`. The version is the git tree id of the skill's folder: the same id is
+  the same content. `opened` is read from the claude session's transcript after the job: a `SKILL.md` it read without
+  an error, routed or not, but not what a helper session of its own read; `null` means unknown. A canceled or crashed
+  job adds no line.
+
 ## `clean` safety rules
 
-`clean` never passes `--force` to `git worktree remove` and keeps a worktree, saying why in its output, when:
+`clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
+to remove otherwise, and only after the checks below also pass inside the submodule (no uncommitted or ignored files,
+no commit its remote lacks). It keeps a worktree, saying why in its output, when:
 
 - a job using it is still running;
 - it has uncommitted changes, or ignored files (`.env`, build output) that removal would delete;
@@ -207,6 +245,6 @@ never removed under it.
 ## Tests
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
-real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `merge.test.ts` and `ci.test.ts` (a fake
+real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with).

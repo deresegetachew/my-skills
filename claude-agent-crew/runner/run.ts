@@ -1,12 +1,12 @@
 // `crew run`: start a job, wait for it, print its report from the first line. One call instead of three.
 // It runs the runner's own `start`, `wait` and `result`, so a job behaves exactly as with those commands.
 
-import { CREW_TS, RUNNER_CMD, parseFlags, stringFlag } from "./cli.ts";
+import { CREW_TS, RUNNER_CMD, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { parseDurationMs } from "./store.ts";
 import { CrewCliError } from "./types.ts";
 
 export const RUN_USAGE =
-  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--full] [--json]";
+  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--full] [--json]";
 
 /** Lines of the report printed after the Status line and the conflicts, unless --full. */
 export const REPORT_CAP = 60;
@@ -130,6 +130,7 @@ function readOptions(args: string[]): RunOptions | null {
   const { flags, help } = parseFlags(args, {
     booleanFlags: ["local", "full", "json"],
     valueFlags: ["role", "brief", "branch", "timeout", "job-timeout"],
+    listFlags: ["paths", "without-skill"],
     maxPositionals: 0,
     usage,
   });
@@ -145,6 +146,7 @@ function readOptions(args: string[]): RunOptions | null {
     const value = stringFlag(flags, flag);
     if (value !== undefined) startArgs.push(`--${startFlag}`, value);
   }
+  for (const flag of ["paths", "without-skill"]) startArgs.push(...listFlag(flags, flag).flatMap((v) => [`--${flag}`, v]));
   if (flags.get("local") === true) startArgs.push("--local");
   return {
     startArgs,
@@ -200,7 +202,8 @@ export async function cmdRun(args: string[]): Promise<number | "help"> {
   if (start.code !== 0 || !id) return passOn(start);
   // Said at once, before the wait: a `run` that is killed has already told its caller which job to wait on.
   // With --json stdout stays one object, so the line goes to stderr.
-  (o.json ? process.stderr : process.stdout).write(`Job: ${id}\n`);
+  const skills = /^Skills: .*\n/m.exec(start.stdout)?.[0] ?? "";
+  (o.json ? process.stderr : process.stdout).write(`Job: ${id}\n${skills}`);
 
   const wait = await crew(["wait", id, "--timeout", `${o.waitMs}ms`]);
   if (wait.code === 2) return printStillRunning(id, o);

@@ -12,6 +12,10 @@
     "researcher":            { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" }
   },
   "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" },
+  "skillRoutes": [
+    { "roles": ["design-check"], "skills": ["<the skill for checking screens>"] },
+    { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }
+  ],
   "guard": {
     "testPaths": ["**/__tests__/**", "(?i)**/tests/**", "(?i)**/test/**", "**/e2e/**", "spec/**", "*.{test,spec,cy}.{js,jsx,ts,tsx,mjs,cjs,mts,cts,py,vue}", "*_test.py", "test_*.py", "conftest.py", "*_test.go", "*_test.rs", "*_spec.rb", "*Test.java"],
     "goldenPaths": ["**/__snapshots__/**", "*.snap", "**/fixtures/**", "**/fixture/**", "**/golden*/**", "**/expected/**", "**/testdata/**"],

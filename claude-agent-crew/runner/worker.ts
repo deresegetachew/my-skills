@@ -58,6 +58,8 @@ export function buildClaudeArgs(opts: {
   settingsJson: string;
   rulesText: string;
   readOnly: boolean;
+  /** Takes away the Skill tool, and with it the listing of every installed skill. */
+  hideSkills?: boolean;
   sessionId: string;
   resume: boolean;
   maxTurns?: number;
@@ -66,7 +68,8 @@ export function buildClaudeArgs(opts: {
   const args = ["-p", "--output-format", "json", "--settings", opts.settingsJson];
   if (opts.model) args.push("--model", opts.model);
   if (opts.rulesText) args.push("--append-system-prompt", opts.rulesText);
-  if (opts.readOnly) args.push("--disallowedTools", "Edit", "Write", "NotebookEdit");
+  const denied = [...(opts.readOnly ? ["Edit", "Write", "NotebookEdit"] : []), ...(opts.hideSkills ? ["Skill"] : [])];
+  if (denied.length > 0) args.push("--disallowedTools", ...denied);
   if (opts.maxTurns !== undefined) args.push("--max-turns", String(opts.maxTurns));
   if (opts.maxBudgetUsd !== undefined) args.push("--max-budget-usd", String(opts.maxBudgetUsd));
   if (opts.resume) {
@@ -136,6 +139,7 @@ export function parseClaudeOutput(
     conversationId: session,
     resultText: text,
     usage: Object.keys(usage).length > 0 ? usage : null,
+    turns: typeof result.num_turns === "number" ? result.num_turns : null,
     isError: result.is_error === true || (exitCode !== null && exitCode !== 0),
     timedOut,
     validJson: true,
@@ -215,6 +219,7 @@ export function buildSshStartCommand(opts: {
   branch?: string;
   continueJobId?: string;
   timeout?: string;
+  extraArgs?: string[];
 }): string[] {
   const crewArgs = [
     "start",
@@ -233,6 +238,7 @@ export function buildSshStartCommand(opts: {
   if (opts.timeout) {
     crewArgs.push("--timeout", opts.timeout);
   }
+  crewArgs.push(...(opts.extraArgs ?? []));
   return buildSshCrewCommand({
     sshCommand: opts.sshCommand,
     remotePath: opts.remotePath,
@@ -269,6 +275,7 @@ export interface ParsedWorkerOutput {
   conversationId: string | null;
   resultText: string;
   usage: UsageMetrics | null;
+  turns?: number | null;
   isError: boolean;
   timedOut: boolean;
   validJson: boolean;
@@ -449,6 +456,7 @@ export function parseAgyOutput(
     conversationId,
     resultText,
     usage,
+    turns: typeof parsed.num_turns === "number" ? parsed.num_turns : null,
     isError,
     timedOut,
     validJson: true,

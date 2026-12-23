@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { CrewConfig, JobRecord, RoleConfig, UsageRecord } from "./types.ts";
+import { parseSkillRoutes } from "./skills.ts";
 import { CrewCliError } from "./types.ts";
 
 export function crewDir(repoRoot: string): string {
@@ -229,7 +230,7 @@ export function readCrewConfig(repoRoot: string): CrewConfig {
     }
   }
 
-  return { roles, machines, paths };
+  return { roles, machines, paths, skillRoutes: parseSkillRoutes(parsed.skillRoutes, cfgPath) };
 }
 
 /** An optional positive number (a whole number when `integer`) from a role's config; anything else is refused. */
