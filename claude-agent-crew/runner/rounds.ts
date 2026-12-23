@@ -1,5 +1,6 @@
-// Two failed reviews stop the patching: after the second FAIL of a code review or design check on a branch, a builder
-// starts there only with a recorded change of approach. The verdicts are read as the merge gates read them (gate.ts).
+// Two failed reviews stop the patching: after the second version of a branch that failed a code review or design check,
+// a builder starts there only with a recorded change of approach. Two checks that fail the same head are one round.
+// The verdicts are read as the merge gates read them (gate.ts).
 
 import { RUNNER_CMD } from "./cli.ts";
 import { isBuilder } from "./design_first.ts";
@@ -47,14 +48,19 @@ function reviewsOf(repoRoot: string, branch: string, reviews: JobRecord[]): JobR
   });
 }
 
-function failedReviews(repoRoot: string, branch: string, since: string): string[] {
+/** The heads of the branch that failed, oldest first, each with the jobs that said so. */
+function failedHeads(repoRoot: string, branch: string, since: string): Map<string, string[]> {
   try {
     for (const gate of GATE_NAMES) assertRecordsReadable(repoRoot, gate);
     const reviews = listJobs(repoRoot).filter((j) => gateOf(j) && j.start > since).reverse();
-    return reviewsOf(repoRoot, branch, reviews).flatMap((job) => {
+    const failed = new Map<string, string[]>();
+    for (const job of reviewsOf(repoRoot, branch, reviews)) {
       const verdict = verdictOf(repoRoot, job, gateOf(job) ?? "review");
-      return verdict && !verdict.pass ? [job.id] : [];
-    });
+      if (!verdict || verdict.pass) continue;
+      const head = job.head ?? verdict.sha;
+      failed.set(head, [...(failed.get(head) ?? []), job.id]);
+    }
+    return failed;
   } catch (err) {
     if (!(err instanceof CrewCliError)) throw err;
     const why = err.message.replace(/ Nothing was merged\.$/, "");
@@ -76,7 +82,7 @@ function givenApproach(o: RoundsRequest): string | undefined {
 }
 
 /**
- * Refuses a builder on a branch with two failed reviews since its last new approach. Returns the approach given now, and
+ * Refuses a builder on a branch with two failed versions since its last new approach. Returns the approach given now, and
  * the one that `holds`: a builder on another machine is told it too, because that machine knows only its own jobs.
  */
 export function assertRoundsLeft(o: RoundsRequest): { given?: string; holds?: string } {
@@ -86,12 +92,12 @@ export function assertRoundsLeft(o: RoundsRequest): { given?: string; holds?: st
   if (branch === undefined || !isBuilder(o.roles)) return {};
 
   const last = listJobs(o.repoRoot).find((j) => j.branch === branch && j.newApproach);
-  const failed = failedReviews(o.repoRoot, branch, last?.start ?? "");
+  const failed = [...failedHeads(o.repoRoot, branch, last?.start ?? "")];
   if (failed.length < LIMIT) return { holds: last?.newApproach };
   const since = last ? ` since the last new approach ("${last.newApproach}")` : "";
   throw new CrewCliError(
     "TWO_FAILED_REVIEWS",
-    `Branch ${branch} has ${failed.length} failed reviews${since}: ${failed.join(", ")}. Another patch on top is refused.`,
-    `Read why (${failed.slice(-LIMIT).map((id) => `\`${RUNNER_CMD} result ${id}\``).join(", ")}), then change the approach: one new owner for the whole piece, a different design, or a split into smaller tasks. Start the job again with --new-approach "<what changed>".`,
+    `Branch ${branch} has ${failed.length} failed versions${since}: ${failed.map(([head, jobs]) => `${head.slice(0, 12)} (${jobs.join(", ")})`).join(", ")}. Another patch on top is refused.`,
+    `Read why (${failed.slice(-LIMIT).flatMap(([, jobs]) => jobs).map((id) => `\`${RUNNER_CMD} result ${id}\``).join(", ")}), then change the approach: one new owner for the whole piece, a different design, or a split into smaller tasks. Start the job again with --new-approach "<what changed>".`,
   );
 }

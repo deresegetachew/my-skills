@@ -301,12 +301,13 @@ design gate of `merge-when-green` reads; without it nothing here happens.
 
 ## Two failed reviews
 
-After the second failed code review or design check on a branch, `start` refuses a builder there
+After the second version of a branch that failed a code review or design check, `start` refuses a builder there
 (`TWO_FAILED_REVIEWS`, exit 1) until the approach changes and `--new-approach "<what changed>"` says how. The reason
 is stored with the job, and `status` and `result` show it.
 
-- **What counts**: each finished job of the role `reviewer` or `design-check` (or one with a suffix, as for the merge
-  gates) whose first line is `Verdict: FAIL <full sha>`. Two on the same head are two. A later PASS takes none away.
+- **What counts**: each head with a finished job of the role `reviewer` or `design-check` (or one with a suffix, as for
+  the merge gates) whose first line is `Verdict: FAIL <full sha>`. A review and a design check that both fail the same
+  head are one failed round. A later PASS takes none away.
   Other reviewers, failed jobs and answers without that line do not count.
 - **Which branch**: the one the review was started with, or the one its commit is or was on, also after a force push.
 - **The count starts again** with each builder job that has `--new-approach`. A new branch starts at zero.
