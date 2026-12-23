@@ -6,7 +6,7 @@ import { parseDurationMs } from "./store.ts";
 import { CrewCliError } from "./types.ts";
 
 export const RUN_USAGE =
-  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design \"<reason>\"] [--full] [--json]";
+  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design \"<reason>\"] [--new-approach \"<what changed>\"] [--full] [--json]";
 
 /** Lines of the report printed after the Status line and the conflicts, unless --full. */
 export const REPORT_CAP = 60;
@@ -129,7 +129,7 @@ function readOptions(args: string[]): RunOptions | null {
   const usage = `Run: ${RUNNER_CMD} ${RUN_USAGE}`;
   const { flags, help } = parseFlags(args, {
     booleanFlags: ["local", "full", "json"],
-    valueFlags: ["role", "brief", "branch", "timeout", "job-timeout", "no-design"],
+    valueFlags: ["role", "brief", "branch", "timeout", "job-timeout", "no-design", "new-approach"],
     listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
     usage,
@@ -142,7 +142,7 @@ function readOptions(args: string[]): RunOptions | null {
   const waitMs = waitLabel === undefined ? jobTimeoutMs + WAIT_MARGIN_MS : positiveDuration(waitLabel);
 
   const startArgs = ["start"];
-  for (const [flag, startFlag] of [["role", "role"], ["brief", "brief"], ["branch", "branch"], ["job-timeout", "timeout"], ["no-design", "no-design"]] as const) {
+  for (const [flag, startFlag] of [["role", "role"], ["brief", "brief"], ["branch", "branch"], ["job-timeout", "timeout"], ["no-design", "no-design"], ["new-approach", "new-approach"]] as const) {
     const value = stringFlag(flags, flag);
     if (value !== undefined) startArgs.push(`--${startFlag}`, value);
   }

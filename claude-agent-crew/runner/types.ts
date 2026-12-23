@@ -145,6 +145,9 @@ export interface JobRecord {
   skills?: JobSkills;
   /** Absent when nothing asked for a design. */
   design?: JobDesign;
+  /** The reason given with --new-approach: what changed after failed reviews. */
+  newApproach?: string;
+  /** The worker's answer. For a job on another machine: kept once `result` has fetched it. */
   resultText: string | null;
   error: CrewErrorPayload | null;
 }

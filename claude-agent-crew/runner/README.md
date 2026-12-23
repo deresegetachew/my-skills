@@ -14,7 +14,7 @@ and Ponytail prompt ideas.
 
 | Command | What it does |
 | --- | --- |
-| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
+| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
@@ -22,7 +22,7 @@ and Ponytail prompt ideas.
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
-| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
+| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
@@ -299,6 +299,22 @@ design gate of `merge-when-green` reads; without it nothing here happens.
   the job, and the worker is told to stop if the look has to change.
 - **Not checked** when neither the brief nor the branch names a path: `start` then says so.
 
+## Two failed reviews
+
+After the second failed code review or design check on a branch, `start` refuses a builder there
+(`TWO_FAILED_REVIEWS`, exit 1) until the approach changes and `--new-approach "<what changed>"` says how. The reason
+is stored with the job, and `status` and `result` show it.
+
+- **What counts**: each finished job of the role `reviewer` or `design-check` (or one with a suffix, as for the merge
+  gates) whose first line is `Verdict: FAIL <full sha>`. Two on the same head are two. A later PASS takes none away.
+  Other reviewers, failed jobs and answers without that line do not count.
+- **Which branch**: the one the review was started with, or the one its commit is or was on, also after a force push.
+- **The count starts again** with each builder job that has `--new-approach`. A new branch starts at zero.
+- **Who**: builders only (`builder`, `builder-<something>`, or a role that runs such an agent), with `--continue` too.
+- **Other machines**: the runner that starts the job counts, and fetches each report once. It passes the reason that
+  holds to the other machine, whose copy of this skill must be as new. When a review cannot be read, the start is
+  refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -339,7 +355,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

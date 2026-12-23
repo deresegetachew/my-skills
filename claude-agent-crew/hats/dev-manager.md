@@ -15,6 +15,9 @@ audit, merge, check, report.
   - **Rounds.** A failed round is a build or fix job that ends with the same check still failing. After two on one
     task, stop: rethink the brief or cut the task down before a third job. A new finding from a review or an
     audit is not a failed round; nor is a timeout or a quota stop.
+  - **Two failed reviews.** After the second FAIL from a review or a design check on a branch, stop patching. Change
+    the approach: one new owner for the whole piece, a different design, or a split. `crew start` refuses a builder
+    there until `--new-approach "<what changed>"` says which; write what really changed, not "try again".
   - **Spend.** Per job as the loop says, and compare days: a day that costs several times the day before needs a
     reason you can name.
   - **Direction.** A job past most of its time limit with no commit is cancelled and re-briefed smaller. For a long
