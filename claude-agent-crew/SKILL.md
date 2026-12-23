@@ -42,7 +42,7 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    - **One place for a task's decisions.** A task that takes more than one job (a build, its fixes, its reviews)
      keeps its settled decisions in one "Decided" section of the task's issue, each with its date. Every brief for
      that task says "read issue #n first" and adds only what is new. Don't retype decisions into each brief: a
-     retyped value drifts, and in the pilot a wrong spacing value in one brief was built faithfully.
+     retyped value drifts.
    - **Check the brief before a builder spends tokens on it.** For anything larger than a small fix, start a cheap
      job from `roles/brief-check.md` (any reviewer role on a cheap model): it reads the brief and the files it names
      and reports false premises, values that disagree with the design or the code, decisions the brief leaves open
@@ -50,13 +50,15 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    - **Name the paths the job is about.** Where `crew.json` has `skillRoutes`, the runner picks the job's skills from
      its role and those paths (`--paths <a,b>` replaces them), names their files above the brief, hides all other
      skills, and refuses to start on one it cannot read. `start` prints them: check they fit.
+   - **No design, no screen work.** Where `crew.json` has `design`, a builder job on a screen starts only with a design
+     file from the repo, named in the brief or with `--design <path>[#frame]`. None yet: a `designer` job, the human's
+     approval, commit it, then build. `--no-design "<reason>"` is only for a fix that changes nothing visible.
    - **Say how big you expect it to be**: the changed lines you expect. The report gives the actual. Twice the
      estimate means the next task of that kind is split.
 3. **Start** it: `crew start --role <role> --brief <file> --branch <b>`. `--branch` names the branch a builder
    creates or a reviewer checks out; researchers and designers may omit it. The runner fetches `origin` first: a new
    builder branch starts from the remote's current default branch, an open PR's branch from its remote head, and a
-   failed fetch stops the start (`FETCH_FAILED`) rather than use an old checkout (runner README, "Where a builder
-   branch starts").
+   failed fetch stops the start (`FETCH_FAILED`).
    A job that reads or runs the product (a design check, an audit, a journey test) needs a branch made from the
    current main: without one it can land on an old checkout and report on code that no longer exists. Give it a
    role that has a shell and a browser.
@@ -70,8 +72,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    line, `Conflicts with the brief`, then at most 60 more lines; `crew result <id>` has the rest). Run it in the
    background and end your turn; you are woken when it ends. Never write your own start-wait-tail loop, and never
    loop on `status`: a tail hides the first line. Give every wait a time limit and stop it when its job ends.
-   `crew run` exits with the same codes as `crew wait <id>` (which still exists, to keep
-   waiting after exit 2). What each outcome means for you:
+   `crew run` exits with the same codes as `crew wait <id>` (to keep waiting after
+   exit 2). What each outcome means for you:
 
    | Outcome | Next step |
    | --- | --- |
@@ -84,9 +86,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    | exit 5 | Timed out: the work so far is in the worktree. Start a fresh job on the same branch (see below) |
    | exit 1 | Your command was wrong: fix the named problem |
 
-   **Never use `--continue`.** It resumes the worker's whole conversation, and every step re-reads all of it. In the
-   remanual pilot, a three-item fix on `--continue` cost 1.3M tokens, twice the original build; the same kind of fix
-   from a fresh builder cost 325k. Follow-ups, review fixes, timeouts and runs stopped by a quota all get a **fresh
+   **Never use `--continue`.** It resumes the worker's whole conversation, and every step re-reads all of it. A
+   small fix cost 1.3M tokens with it and 325k from a fresh builder. Follow-ups, review fixes, timeouts and runs stopped by a quota all get a **fresh
    job on the same branch** with a short brief: what to do, the commit or `git diff` to start from ("an earlier run
    left uncommitted work: read `git diff`, keep what is right, finish the rest"), and what is already decided. Never retry automatically after a timeout.
 5. **Assess cheaply.** Read the result from its first line, never only its tail: the `Status:` line and any `Conflicts
@@ -95,8 +96,7 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    fresh job on the same branch with a short, focused brief.
 6. **Review** every change with a fresh session (`reviewer`, plus `security-reviewer` or `architecture-reviewer` when
    the change touches their area). A session never reviews its own work. Reviewers post their verdict on the PR as
-   `crew-reviewer`. Clean means no open critical or high finding. Repeating something the project's lessons file warns
-   about is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh
+   `crew-reviewer`. Clean means no open critical or high finding. Repeating a mistake in the lessons file is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh
    builder on the same branch, with a brief listing only the findings to fix. After fixes, a cheap model rechecks only
    the high findings; it is not a full new review.
 7. **Audit** changes to safety rules, gates, money and data that must never change: the `auditor` tries to break

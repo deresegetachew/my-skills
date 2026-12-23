@@ -45,7 +45,7 @@ export function parseSkillRoutes(raw: unknown, cfgPath: string): SkillRoute[] | 
   });
 }
 
-function globMatches(glob: string, path: string): boolean {
+export function globMatches(glob: string, path: string): boolean {
   const g = new Bun.Glob(glob);
   return g.match(path) || (!glob.includes("/") && g.match(basename(path)));
 }
@@ -75,8 +75,10 @@ function changedFiles(worktree: string): string[] {
 }
 
 /** Words in the brief that hold a "/" and start at a file or folder of the repo; the file itself may be new. */
-function pathsInBrief(worktree: string, brief: string): string[] {
+export function pathsInBrief(repoRoot: string, worktree: string, brief: string): string[] {
   const words = brief
+    .replaceAll(`${worktree}/`, "")
+    .replaceAll(`${repoRoot}/`, "")
     .replace(/\bhttps?:\/\/\S+/g, " ")
     .split(/[\s`'"<>|,]+|\]\(/)
     .map((w) => w.replace(/^[([{*_]+|^\.\//g, "").replace(/:\d.*$/, "").replace(/[)\]}*_.:;!?]+$/, ""))
@@ -95,8 +97,7 @@ function expand(worktree: string, paths: string[]): string[] {
 
 /** The paths a job concerns: `--paths` alone when given, else the branch's changed files plus those the brief names. */
 export function jobPaths(repoRoot: string, worktree: string, brief: string, told: string[]): string[] {
-  const inRepo = brief.replaceAll(`${worktree}/`, "").replaceAll(`${repoRoot}/`, "");
-  const paths = told.length > 0 ? expand(worktree, told) : [...changedFiles(worktree), ...expand(worktree, pathsInBrief(worktree, inRepo))];
+  const paths = told.length > 0 ? expand(worktree, told) : [...changedFiles(worktree), ...expand(worktree, pathsInBrief(repoRoot, worktree, brief))];
   return [...new Set(paths)];
 }
 
@@ -212,12 +213,14 @@ export interface SkillRequest {
   brief: string;
   paths: string[];
   without: string[];
+  /** The design rule also reads --paths, so without routes the flag is still of use. */
+  designOn: boolean;
 }
 
 /** Picks a job's skills and checks each can be read. Undefined when the router is off. */
 export function assignSkills(o: SkillRequest): JobSkills | undefined {
   if (!o.routes) {
-    if (o.paths.length === 0 && o.without.length === 0) return undefined;
+    if ((o.paths.length === 0 || o.designOn) && o.without.length === 0) return undefined;
     throw new CrewCliError(
       "NO_SKILL_ROUTES",
       "--paths and --without-skill choose between skill routes, and .claude/crew.json has none.",

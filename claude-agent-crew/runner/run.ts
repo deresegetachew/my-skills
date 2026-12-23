@@ -6,7 +6,7 @@ import { parseDurationMs } from "./store.ts";
 import { CrewCliError } from "./types.ts";
 
 export const RUN_USAGE =
-  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--full] [--json]";
+  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design \"<reason>\"] [--full] [--json]";
 
 /** Lines of the report printed after the Status line and the conflicts, unless --full. */
 export const REPORT_CAP = 60;
@@ -129,8 +129,8 @@ function readOptions(args: string[]): RunOptions | null {
   const usage = `Run: ${RUNNER_CMD} ${RUN_USAGE}`;
   const { flags, help } = parseFlags(args, {
     booleanFlags: ["local", "full", "json"],
-    valueFlags: ["role", "brief", "branch", "timeout", "job-timeout"],
-    listFlags: ["paths", "without-skill"],
+    valueFlags: ["role", "brief", "branch", "timeout", "job-timeout", "no-design"],
+    listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
     usage,
   });
@@ -142,11 +142,11 @@ function readOptions(args: string[]): RunOptions | null {
   const waitMs = waitLabel === undefined ? jobTimeoutMs + WAIT_MARGIN_MS : positiveDuration(waitLabel);
 
   const startArgs = ["start"];
-  for (const [flag, startFlag] of [["role", "role"], ["brief", "brief"], ["branch", "branch"], ["job-timeout", "timeout"]] as const) {
+  for (const [flag, startFlag] of [["role", "role"], ["brief", "brief"], ["branch", "branch"], ["job-timeout", "timeout"], ["no-design", "no-design"]] as const) {
     const value = stringFlag(flags, flag);
     if (value !== undefined) startArgs.push(`--${startFlag}`, value);
   }
-  for (const flag of ["paths", "without-skill"]) startArgs.push(...listFlag(flags, flag).flatMap((v) => [`--${flag}`, v]));
+  for (const flag of ["paths", "without-skill", "design"]) startArgs.push(...listFlag(flags, flag).flatMap((v) => [`--${flag}`, v]));
   if (flags.get("local") === true) startArgs.push("--local");
   return {
     startArgs,
@@ -202,8 +202,8 @@ export async function cmdRun(args: string[]): Promise<number | "help"> {
   if (start.code !== 0 || !id) return passOn(start);
   // Said at once, before the wait: a `run` that is killed has already told its caller which job to wait on.
   // With --json stdout stays one object, so the line goes to stderr.
-  const skills = /^Skills: .*\n/m.exec(start.stdout)?.[0] ?? "";
-  (o.json ? process.stderr : process.stdout).write(`Job: ${id}\n${skills}`);
+  const given = (start.stdout.match(/^(?:Skills|Design): .*\n/gm) ?? []).join("");
+  (o.json ? process.stderr : process.stdout).write(`Job: ${id}\n${given}`);
 
   const wait = await crew(["wait", id, "--timeout", `${o.waitMs}ms`]);
   if (wait.code === 2) return printStillRunning(id, o);

@@ -11,6 +11,7 @@ import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
+import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
 import {
   type CleanResult,
   cleanFinishedWorktrees,
@@ -406,10 +407,10 @@ function syncRemoteJobStatus(repoRoot: string, job: JobRecord, exitCode: number)
 async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   const { flags, help } = parseFlags(args, {
     booleanFlags: ["local"],
-    valueFlags: ["role", "brief", "branch", "continue", "timeout"],
-    listFlags: ["paths", "without-skill"],
+    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design"],
+    listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
-    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>]`,
+    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]`,
   });
   if (help) {
     printHelp();
@@ -424,6 +425,8 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   const forceLocal = flags.get("local") === true;
   const paths = listFlag(flags, "paths").flatMap((p) => p.split(",")).map((p) => p.trim()).filter(Boolean);
   const withoutSkills = listFlag(flags, "without-skill");
+  const designs = listFlag(flags, "design");
+  const noDesign = stringFlag(flags, "no-design");
 
   const timeoutMs = parseDurationMs(timeout);
   if (timeoutMs === null || timeoutMs <= 0) {
@@ -531,7 +534,12 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       branch,
       continueJobId: continueId,
       timeout,
-      extraArgs: [...paths.flatMap((p) => ["--paths", p]), ...withoutSkills.flatMap((s) => ["--without-skill", s])],
+      extraArgs: [
+        ...paths.flatMap((p) => ["--paths", p]),
+        ...withoutSkills.flatMap((s) => ["--without-skill", s]),
+        ...designs.flatMap((d) => ["--design", d]),
+        ...(noDesign === undefined ? [] : ["--no-design", noDesign]),
+      ],
     });
     const res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget });
     if (res.exitCode !== 0) {
@@ -606,7 +614,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   ensureCrewExcluded(repoRoot);
   ensureCrewDirs(repoRoot);
 
-  const { jobId, assignment, skills } = withStartLock(repoRoot, () => {
+  const { jobId, assignment, skills, design } = withStartLock(repoRoot, () => {
     let continueJob: JobRecord | null = null;
     if (continueId) {
       continueJob = readJob(repoRoot, continueId);
@@ -639,17 +647,19 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       continueJob,
       runningJobs,
     });
-    const jobSkills = undoOnRefusal(repoRoot, wtAssignment, () =>
-      assignSkills({
+    const inputs = undoOnRefusal(repoRoot, wtAssignment, () => {
+      const about = {
         repoRoot,
         worktree: wtAssignment.worktree,
-        routes: config.skillRoutes,
         roles: [role, roleConfig.agent ?? role],
         brief: readFileSync(briefPath, "utf8"),
         paths,
-        without: withoutSkills,
-      }),
-    );
+      };
+      return {
+        design: assignDesign({ ...about, settings: config.design, told: designs, noDesign }),
+        skills: assignSkills({ ...about, routes: config.skillRoutes, without: withoutSkills, designOn: config.design !== undefined }),
+      };
+    });
 
     const logFile = resolve(logsDir(repoRoot), `${id}.log`);
     const stdoutFile = resolve(logsDir(repoRoot), `${id}.stdout.json`);
@@ -677,12 +687,12 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       continuedFrom: continueJob?.id ?? null,
       logFile,
       stdoutFile,
-      skills: jobSkills,
+      ...inputs,
       resultText: null,
       error: null,
     };
     writeJob(repoRoot, job);
-    return { jobId: id, assignment: wtAssignment, skills: jobSkills };
+    return { jobId: id, assignment: wtAssignment, ...inputs };
   });
 
   let execExited = false;
@@ -764,6 +774,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   console.log(`Started job ${jobId} (role: ${role}, machine: ${machineName}${branchInfo})`);
   if (assignment.notice) console.log(assignment.notice);
   if (skills) console.log(describeSkills(skills));
+  if (design) console.log(describeDesign(design, assignment.worktree));
   console.log(`Next: ${RUNNER_CMD} wait ${jobId}`);
   return 0;
 }
@@ -862,7 +873,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
 
   try {
     const printTimeout = stringFlag(flags, "timeout") ?? "30m";
-    const briefText = briefWithSkills(readFileSync(job.briefFile, "utf8"), job.skills);
+    const briefText = briefWithSkills(briefWithDesign(readFileSync(job.briefFile, "utf8"), job.design), job.skills);
     const isClaude = job.worker === "claude";
     const settingsJson = readWorkerSettings(repoRoot, job.worker);
     const resume = Boolean(job.continuedFrom && job.conversationId);
@@ -1595,7 +1606,7 @@ function printHelp(): void {
   console.log(`Usage: ${RUNNER_CMD} <command>
 
 Commands:
-  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>]
+  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]
   wait <job-id> [--timeout 10m]
   status [job-id]
   result <job-id>

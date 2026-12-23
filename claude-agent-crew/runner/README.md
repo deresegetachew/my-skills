@@ -14,14 +14,14 @@ and Ponytail prompt ideas.
 
 | Command | What it does |
 | --- | --- |
-| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
+| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
 | `cancel <job-id>` | SIGTERM, then SIGKILL, to the job's whole process group. |
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
-| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
+| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
 
@@ -37,7 +37,8 @@ again. Each file holds one command: `run.ts`, `merge.ts`, `ci.ts`; `cli.ts` has 
 Starts the job exactly as `start` does (it calls `start`). The output, in order:
 
 1. `Job: <id>`, printed as soon as the job has started and before the wait, so a `run` that is killed has already
-   told its caller which job to wait on; then the `Skills:` line, where the project has skill routes
+   told its caller which job to wait on; then the `Skills:` and `Design:` lines, where the
+   job has them
 2. the report's `Status:` line
 3. the `Conflicts with the brief` section, when the report has one (from its heading to the next blank line)
 4. the rest of the report, at most 60 lines. With more, the last line says how many were cut and gives the
@@ -206,6 +207,29 @@ nothing here happens.
   an error, routed or not, but not what a helper session of its own read; `null` means unknown. A canceled or crashed
   job adds no line.
 
+## Design first
+
+The `design` setting of `.claude/crew.json` says which files are screens and where the designs live. It is the one the
+design gate of `merge-when-green` reads; without it nothing here happens.
+
+```json
+"design": { "screens": ["apps/web/**/*.tsx", "*.css"], "designs": "design/" }
+```
+
+- **Who**: a job whose role, or the `agent` it runs, is `builder` or `builder-<something>`. Designers, researchers,
+  reviewers and design checks start without a design.
+- **When**: one of the job's paths (found as for skill routes) matches `screens`, is not under `designs` and does not
+  match `ignore` (default: tests).
+- **What counts as a design**: `--design <path>[#frame]` (repeatable), or a page or picture (`html`, `png`, `jpg`,
+  `webp`, `svg`, `pdf`) under `designs` that the brief names. It must be committed on the branch the job starts from.
+  The folder's index, its styles and its tokens do not count. The frame is passed on, not checked, and nobody checks
+  that the design is of this screen: that is the brief's.
+- **Without one** the start is refused (`DESIGN_MISSING`) before the worker runs, saying what to do: look in the folder
+  and its index; else a `designer` job, the human's approval, commit, build.
+- **`--no-design "<reason>"`** is for a fix after which every screen looks the same. The reason is printed, recorded in
+  the job, and the worker is told to stop if the look has to change.
+- **Not checked** when neither the brief nor the branch names a path: `start` then says so.
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -245,6 +269,7 @@ never removed under it.
 ## Tests
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
-real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes), `merge.test.ts` and `ci.test.ts` (a fake
+real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
+`design_first.test.ts` (the same, for the design rule), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with).
