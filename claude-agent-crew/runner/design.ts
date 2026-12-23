@@ -3,39 +3,18 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DESIGN_FIX, isScreen, parseDesignSettings } from "./design_settings.ts";
 import { CONFIG, type GateDeps, type GateInput, type GateOutcome, apiPath, parseConfig, passOrWaiver, readPrAt, refuse } from "./gate.ts";
 import { asRecord, asString, ghJson } from "./gh.ts";
 import { getRepoRoot, remoteDefaultBranch, runGit } from "./git.ts";
-import type { CrewCliError } from "./types.ts";
-
-const DEFAULT_IGNORE = ["*.{test,spec,cy}.*", "**/{__tests__,tests,test,e2e}/**"];
-
-interface DesignSettings {
-  screens: string[];
-  ignore: string[];
-  designs: string;
-}
+import type { DesignSettings } from "./types.ts";
 
 // --- settings ---
 
 function parseSettings(text: string, where: string): DesignSettings | null {
-  const bad = (what: string): CrewCliError =>
-    refuse("CONFIG_INVALID", `${where}: ${what}, so the design gate cannot be read.`, `Fix it: "design": { "screens": ["apps/*/src/**/*.tsx"], "designs": "design/" }, or remove "design" if the project has no screens.`);
-  const config = parseConfig(text, where);
-  if (config.design === undefined) return null;
-  const design = asRecord(config.design);
-  if (!design) throw bad('"design" must be an object');
-  const unknown = Object.keys(design).find((k) => !["screens", "ignore", "designs"].includes(k));
-  if (unknown) throw bad(`"design.${unknown}" is not a setting (use screens, ignore, designs)`);
-  const globs = (key: string, value: unknown): string[] => {
-    const ok = Array.isArray(value) && value.every((g) => typeof g === "string" && g.trim() !== "" && !g.startsWith("!"));
-    if (!ok) throw bad(`"design.${key}" must be a list of globs, none starting with "!"`);
-    return value as string[];
-  };
-  const screens = globs("screens", design.screens);
-  if (screens.length === 0) throw bad('"design.screens" is empty');
-  if (asString(design.designs).trim() === "") throw bad('"design.designs" must say where the designs are');
-  return { screens, ignore: design.ignore === undefined ? DEFAULT_IGNORE : globs("ignore", design.ignore), designs: asString(design.designs) };
+  return parseDesignSettings(parseConfig(text, where).design, (what) =>
+    refuse("CONFIG_INVALID", `${where}: ${what}, so the design gate cannot be read.`, DESIGN_FIX),
+  );
 }
 
 /** The settings on origin's default branch, as last fetched: "" when that branch or its config does not exist. */
@@ -60,11 +39,6 @@ function readSettings(root: string): DesignSettings[] {
   const committed = committedConfig(root);
   if (committed) found.push(parseSettings(committed, `${CONFIG} on origin's default branch`));
   return found.filter((s): s is DesignSettings => s !== null);
-}
-
-/** A glob without a `/` matches the file name in any folder. */
-function matches(globs: string[], path: string): boolean {
-  return globs.some((g) => new Bun.Glob(g.includes("/") ? g.replace(/^\//, "") : `**/${g}`).match(path));
 }
 
 // --- the pull request's files ---
@@ -103,7 +77,7 @@ export async function designGate(i: GateInput, d: GateDeps): Promise<GateOutcome
   if (settings.length === 0) return { note: `No design gate: ${CONFIG} in ${root} has no "design" settings.` };
 
   const files = await changedFiles(i, d);
-  const screens = [...new Set(files.filter((f) => settings.some((s) => matches(s.screens, f) && !matches(s.ignore, f))))];
+  const screens = [...new Set(files.filter((f) => settings.some((s) => isScreen(s, f))))];
   if (screens.length === 0) return { note: "Design gate: no screen changed." };
   const list = `${screens.slice(0, 5).join(", ")}${screens.length > 5 ? ` and ${screens.length - 5} more` : ""}`;
   const designs = [...new Set(settings.map((s) => s.designs))].join(", ");

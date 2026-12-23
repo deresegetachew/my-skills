@@ -12,6 +12,10 @@
     "researcher":            { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" }
   },
   "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" },
+  "skillRoutes": [
+    { "roles": ["design-check"], "skills": ["<the skill for checking screens>"] },
+    { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }
+  ],
   "waiveLabels": { "design": "design-waived", "review": "review-waived" },
   "design": {
     "screens": ["apps/*/src/**/*.{tsx,jsx,vue,svelte}", "*.{css,scss}"],

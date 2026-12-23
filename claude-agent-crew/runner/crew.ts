@@ -8,9 +8,10 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { CI_USAGE, cmdCi } from "./ci.ts";
-import { RUNNER_CMD, envMs, parseFlags, stringFlag } from "./cli.ts";
+import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
+import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
 import { WAIVE_USAGE, cmdWaive } from "./waive.ts";
 import {
   type CleanResult,
@@ -38,6 +39,7 @@ import {
   readJob,
   writeJob,
 } from "./store.ts";
+import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefusal } from "./skills.ts";
 import { CrewCliError, type JobRecord, type JobStatus } from "./types.ts";
 import {
   assertWorkerSupported,
@@ -408,9 +410,10 @@ function syncRemoteJobStatus(repoRoot: string, job: JobRecord, exitCode: number)
 async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   const { flags, help } = parseFlags(args, {
     booleanFlags: ["local"],
-    valueFlags: ["role", "brief", "branch", "continue", "timeout"],
+    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design"],
+    listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
-    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local]`,
+    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]`,
   });
   if (help) {
     printHelp();
@@ -423,6 +426,10 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   const continueId = stringFlag(flags, "continue");
   const timeout = stringFlag(flags, "timeout") ?? "30m";
   const forceLocal = flags.get("local") === true;
+  const paths = listFlag(flags, "paths").flatMap((p) => p.split(",")).map((p) => p.trim()).filter(Boolean);
+  const withoutSkills = listFlag(flags, "without-skill");
+  const designs = listFlag(flags, "design");
+  const noDesign = stringFlag(flags, "no-design");
 
   const timeoutMs = parseDurationMs(timeout);
   if (timeoutMs === null || timeoutMs <= 0) {
@@ -530,6 +537,12 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       branch,
       continueJobId: continueId,
       timeout,
+      extraArgs: [
+        ...paths.flatMap((p) => ["--paths", p]),
+        ...withoutSkills.flatMap((s) => ["--without-skill", s]),
+        ...designs.flatMap((d) => ["--design", d]),
+        ...(noDesign === undefined ? [] : ["--no-design", noDesign]),
+      ],
     });
     const res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget });
     if (res.exitCode !== 0) {
@@ -605,7 +618,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   ensureCrewExcluded(repoRoot);
   ensureCrewDirs(repoRoot);
 
-  const { jobId, assignment } = withStartLock(repoRoot, () => {
+  const { jobId, assignment, skills, design } = withStartLock(repoRoot, () => {
     let continueJob: JobRecord | null = null;
     if (continueId) {
       continueJob = readJob(repoRoot, continueId);
@@ -638,6 +651,19 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       continueJob,
       runningJobs,
     });
+    const inputs = undoOnRefusal(repoRoot, wtAssignment, () => {
+      const about = {
+        repoRoot,
+        worktree: wtAssignment.worktree,
+        roles: [role, roleConfig.agent ?? role],
+        brief: readFileSync(briefPath, "utf8"),
+        paths,
+      };
+      return {
+        design: assignDesign({ ...about, settings: config.design, told: designs, noDesign }),
+        skills: assignSkills({ ...about, routes: config.skillRoutes, without: withoutSkills, designOn: config.design !== undefined }),
+      };
+    });
 
     const logFile = resolve(logsDir(repoRoot), `${id}.log`);
     const stdoutFile = resolve(logsDir(repoRoot), `${id}.stdout.json`);
@@ -666,11 +692,12 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       continuedFrom: continueJob?.id ?? null,
       logFile,
       stdoutFile,
+      ...inputs,
       resultText: null,
       error: null,
     };
     writeJob(repoRoot, job);
-    return { jobId: id, assignment: wtAssignment };
+    return { jobId: id, assignment: wtAssignment, ...inputs };
   });
 
   let execExited = false;
@@ -751,6 +778,8 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   const branchInfo = assignment.branch ? `, branch: ${assignment.branch}` : "";
   console.log(`Started job ${jobId} (role: ${role}, machine: ${machineName}${branchInfo})`);
   if (assignment.notice) console.log(assignment.notice);
+  if (skills) console.log(describeSkills(skills));
+  if (design) console.log(describeDesign(design, assignment.worktree));
   if (current.head) console.log(`Head: ${current.head}`);
   console.log(`Next: ${RUNNER_CMD} wait ${jobId}`);
   return 0;
@@ -850,7 +879,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
 
   try {
     const printTimeout = stringFlag(flags, "timeout") ?? "30m";
-    const briefText = readFileSync(job.briefFile, "utf8");
+    const briefText = briefWithSkills(briefWithDesign(readFileSync(job.briefFile, "utf8"), job.design), job.skills);
     const isClaude = job.worker === "claude";
     const settingsJson = readWorkerSettings(repoRoot, job.worker);
     const resume = Boolean(job.continuedFrom && job.conversationId);
@@ -862,6 +891,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
           settingsJson,
           rulesText: readCrewRules(),
           readOnly: isReadOnlyRole(job.role),
+          hideSkills: job.skills !== undefined,
           sessionId,
           resume,
           maxTurns: job.maxTurns,
@@ -993,6 +1023,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       status = "done";
     }
 
+    const opened = job.skills && isClaude ? openedSkills(effectiveConversationId, job.worktree, job.skills.given) : null;
     // Re-read right before the final write so a cancel that landed meanwhile is not overwritten.
     const beforeFinish = readJob(repoRoot, job.id);
     if (beforeFinish && beforeFinish.status !== "running") {
@@ -1009,10 +1040,11 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       headProblem: job.head && isReadOnlyRole(job.role) ? headProblem(job.worktree, job.head) : null,
       resultText: parsed.resultText || null,
       error: errorPayload,
+      ...(job.skills ? { skills: { ...job.skills, opened } } : {}),
     };
     writeJob(repoRoot, finished);
 
-    if (parsed.usage) {
+    if (parsed.usage || finished.skills) {
       appendUsage(repoRoot, {
         jobId: finished.id,
         role: finished.role,
@@ -1020,7 +1052,14 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
         model: finished.model,
         machine: finished.machine,
         timestamp: endTime,
-        usage: parsed.usage,
+        usage: parsed.usage ?? {},
+        ...(finished.skills
+          ? {
+              skills: { ...finished.skills, given: finished.skills.given.map(({ name, version }) => ({ name, version })) },
+              turns: parsed.turns ?? null,
+              result: status,
+            }
+          : {}),
       });
     }
 
@@ -1575,7 +1614,7 @@ function printHelp(): void {
   console.log(`Usage: ${RUNNER_CMD} <command>
 
 Commands:
-  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local]
+  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]
   wait <job-id> [--timeout 10m]
   status [job-id]
   result <job-id>

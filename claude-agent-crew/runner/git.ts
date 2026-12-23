@@ -11,6 +11,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { JobRecord } from "./types.ts";
 import { CrewCliError } from "./types.ts";
+import { hasSubmodule, submoduleBlocker } from "./skills.ts";
 import { worktreesDir } from "./store.ts";
 
 export interface GitResult {
@@ -163,7 +164,7 @@ function pathEntryExists(p: string): boolean {
   }
 }
 
-function canonicalizePath(p: string, depth = 0): string {
+export function canonicalizePath(p: string, depth = 0): string {
   const abs = resolve(p);
   if (depth > 40) return abs;
   const trailing: string[] = [];
@@ -239,6 +240,8 @@ export interface WorktreeAssignment {
   worktree: string;
   branch: string | null;
   reused: boolean;
+  /** The branch did not exist here before this call. */
+  createdBranch?: boolean;
   /** Said to the person when the branch did not start where it was: moved up to the remote, or a diverged tip saved. */
   notice?: string;
 }
@@ -404,6 +407,7 @@ export function prepareWorktree(
     );
   }
 
+  const createdBranch = !localBranchExists(repoRoot, branchName);
   const start = chooseBranchStart(repoRoot, branchName);
   const addRes = runGit(repoRoot, start.addArgs(wtPath));
   if (addRes.exitCode !== 0) {
@@ -413,7 +417,7 @@ export function prepareWorktree(
       `Check git worktree state with \`git worktree list\` and try again.`,
     );
   }
-  return { worktree: wtPath, branch: branchName, reused: false, notice: start.notice };
+  return { worktree: wtPath, branch: branchName, reused: false, createdBranch, notice: start.notice };
 }
 
 const CREW_REMOTE = "origin";
@@ -592,6 +596,17 @@ function isBranchPresentOnOrigin(repoRoot: string, branch: string): boolean {
   return remoteHeads.stdout.trim().length > 0;
 }
 
+/**
+ * Removes a worktree the checks in `clean` have passed. Git refuses one with an initialised submodule unless forced,
+ * so there the submodule gets the same checks first; without one --force is never used.
+ */
+function removeWorktree(repoRoot: string, wt: string): GitResult {
+  if (!hasSubmodule(wt)) return runGit(repoRoot, ["worktree", "remove", wt]);
+  const blocker = submoduleBlocker(wt);
+  if (blocker) return { exitCode: 1, stdout: "", stderr: blocker };
+  return runGit(repoRoot, ["worktree", "remove", "--force", wt]);
+}
+
 export interface CleanResult {
   removed: string[];
   kept: Array<{ worktree: string; reason: string }>;
@@ -666,7 +681,7 @@ export function cleanFinishedWorktrees(
     }
 
     if (isReadOnlyRole(job.role)) {
-      const rm = runGit(repoRoot, ["worktree", "remove", wt]);
+      const rm = removeWorktree(repoRoot, wt);
       if (rm.exitCode === 0) {
         removed.push(wt);
       } else {
@@ -700,8 +715,8 @@ export function cleanFinishedWorktrees(
       continue;
     }
 
-    // Never force-remove a builder worktree
-    const rm = runGit(repoRoot, ["worktree", "remove", wt]);
+    // Never force-remove a builder worktree's own work
+    const rm = removeWorktree(repoRoot, wt);
     if (rm.exitCode === 0) {
       removed.push(wt);
     } else {

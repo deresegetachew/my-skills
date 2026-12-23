@@ -22,6 +22,12 @@ Always pass `--model`.
 | Workhorse | `gemini-4-hydrogen-medium` / `gemini-4-hydrogen-high` | Standard coding, testing, reviews, journeys |
 | Heavy | `gemini-4-carbon-medium` | Hard reasoning only (`designer`, complex design) |
 
+## Skill routes
+
+A job gets the same "read these files first" lines as on claude, and a real run followed them (23 Dec). agy's own
+skill listing is not hidden: that run still had 57 skills listed, also with `--disable-slash-commands`. Which files it
+opened is not recorded (`opened` is `null` in the usage log).
+
 ## Quota
 
 The Mac and dev PC share one Gemini quota (5-hour and weekly). Check remaining quota with:

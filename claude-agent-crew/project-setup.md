@@ -32,13 +32,18 @@ key back, so nobody copies secrets.
    `"brief-check": { "worker": "claude", "model": "<a cheap model>", "agent": "reviewer" }`.
    A `claude` role may also set `"maxTurns"` (a whole number) and `"maxBudgetUsd"` (dollars) to cap each job, passed
    as `claude --max-turns` and `--max-budget-usd`; a job that hits a cap stops and its result says so.
+   `"skillRoutes"` says which skills a job gets, so a worker sees only what fits (runner README, "Skill routes"). Each
+   route has `skills`, and optionally `roles` and `paths` (globs); replace the placeholders of the example, or leave
+   the key out to keep every installed skill listed to every worker. Route every skill the project's work depends on:
+   the others are hidden. Say in CLAUDE.md where a rule lives as a file path, not as "use skill X".
    `"design"` turns on the design gate of `crew merge-when-green`: `screens`, the globs of files that change what a
    user sees; `designs`, where the boards are; and optionally `ignore`, the globs that are not screens (the default
    is tests: `*.{test,spec,cy}.*` and the folders `__tests__`, `tests`, `test`, `e2e`). A glob without `/` matches
    the file name in any folder. Commit it: the gate also reads the copy on origin's default branch, so editing the
    local file does not turn it off. Leave `design` out when the project has no screens. The `design-check` role
    needs a shell and a browser: a `claude` role has a shell, agy's own `design-check` agent has not, so on agy set
-   `"agent": "journey-tester"`. Install the project's Playwright browser on that role's machine.
+   `"agent": "journey-tester"`. The same setting stops a builder job on a screen that names no design (runner README,
+   "Design first"). Install the project's Playwright browser on that role's machine.
 5. `.crew/` in `.git/info/exclude`.
 6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40
    lines; and one line in the project's CLAUDE.md telling every agent to read it first.
