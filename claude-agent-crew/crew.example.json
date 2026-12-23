@@ -12,6 +12,7 @@
     "researcher":            { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" }
   },
   "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" },
+  "waiveLabels": { "design": "design-waived", "review": "review-waived" },
   "design": {
     "screens": ["apps/*/src/**/*.{tsx,jsx,vue,svelte}", "*.{css,scss}"],
     "designs": "design/"

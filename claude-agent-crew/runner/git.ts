@@ -73,7 +73,7 @@ const READ_ONLY_ROLES = new Set([
 ]);
 
 export function isReadOnlyRole(role: string): boolean {
-  return READ_ONLY_ROLES.has(role) || role.endsWith("-reviewer") || role.endsWith("-check") || role.startsWith("design-check-");
+  return READ_ONLY_ROLES.has(role) || role.endsWith("-reviewer") || role.endsWith("-check") || /^(design-check|reviewer)-/.test(role);
 }
 
 export interface WorktreeInfo {

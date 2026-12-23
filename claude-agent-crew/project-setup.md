@@ -20,7 +20,8 @@ key back, so nobody copies secrets.
 1. Install both apps on the repo (or pick "All repositories" once).
 2. The rule on main: a PR, one approval from someone other than the author, CI green, no bypass for anyone. This is
    the only step that uses the human's admin rights. If GitHub doesn't count an app's approval, `crew-reviewer`
-   posts a required status check instead.
+   posts a required status check instead. A private repo on a free GitHub plan cannot have this rule at all; then the
+   review gate of `crew merge-when-green` is what asks for a review, and it only holds for merges made with it.
 3. `AGENTS.md` at the root pointing every agent to `CLAUDE.md`, and `.agents/skills` linking to `.claude/skills`, so
    other agent CLIs find the project's rules and skills.
 4. `.claude/crew.json` from `crew.example.json`: ask the human which worker and model fill each role, once.
