@@ -11,7 +11,6 @@ import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
-import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
 import {
   type CleanResult,
   cleanFinishedWorktrees,
@@ -36,7 +35,9 @@ import {
   readJob,
   writeJob,
 } from "./store.ts";
+import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
 import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefusal } from "./skills.ts";
+import { SKILLS_USAGE, cmdSkills } from "./skills_cmd.ts";
 import { CrewCliError, type JobRecord, type JobStatus } from "./types.ts";
 import {
   assertWorkerSupported,
@@ -772,9 +773,9 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
 
   const branchInfo = assignment.branch ? `, branch: ${assignment.branch}` : "";
   console.log(`Started job ${jobId} (role: ${role}, machine: ${machineName}${branchInfo})`);
-  if (assignment.notice) console.log(assignment.notice);
   if (skills) console.log(describeSkills(skills));
   if (design) console.log(describeDesign(design, assignment.worktree));
+  if (assignment.notice) console.log(assignment.notice);
   console.log(`Next: ${RUNNER_CMD} wait ${jobId}`);
   return 0;
 }
@@ -922,6 +923,8 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       return 4;
     }
 
+    // `crew skills find`, run by the worker, must not bring back a skill this job goes without.
+    process.env.CREW_WITHOUT_SKILLS = job.skills?.without.join(",") ?? "";
     const proc = Bun.spawn([isClaude ? "claude" : "agy", ...workerArgs], {
       cwd: job.worktree,
       stdin: isClaude ? new Blob([briefText]) : "ignore",
@@ -1616,8 +1619,10 @@ Commands:
   ${RUN_USAGE}
   ${MERGE_USAGE}
   ${CI_USAGE}
+  ${SKILLS_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
+skills finds an installed skill, shows what a job would get, and reports broken or unused ones.
 merge-when-green waits for a pull request's checks and merges only when every --require check passed.
 ci says why CI is red for a pull request, commit or branch.`);
 }
@@ -1657,6 +1662,7 @@ async function main(): Promise<number> {
     "run",
     "merge-when-green",
     "ci",
+    "skills",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1673,6 +1679,8 @@ async function main(): Promise<number> {
 
   const github = await runGithubCommand(command, rest);
   if (github !== null) return helpOr(github);
+
+  if (command === "skills") return cmdSkills(rest);
 
   const repoRoot = getRepoRoot(process.cwd());
   switch (command) {

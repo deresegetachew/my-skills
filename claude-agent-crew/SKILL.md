@@ -48,12 +48,12 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
      and reports false premises, values that disagree with the design or the code, decisions the brief leaves open
      without saying so, checks that cannot fail, and states the brief forgets. Fix the brief, then start the builder.
    - **Name the paths the job is about.** Where `crew.json` has `skillRoutes`, the runner picks the job's skills from
-     its role and those paths (`--paths <a,b>` replaces them), names their files above the brief, hides all other
-     skills, and refuses to start on one it cannot read. `start` prints them: check they fit.
+     its role and those paths (`--paths <a,b>` replaces them), names their files above the brief, hides the
+     others, and refuses to start on one it cannot read. `start` prints them (`crew skills list` does so before).
    - **No design, no screen work.** Where `crew.json` has `design`, a builder job on a screen starts only with a design
      file from the repo, named in the brief or with `--design <path>[#frame]`. None yet: a `designer` job, the human's
      approval, commit it, then build. `--no-design "<reason>"` is only for a fix that changes nothing visible.
-   - **Say how big you expect it to be**: the changed lines you expect. The report gives the actual. Twice the
+   - **Say how big you expect it to be**, in changed lines. The report gives the actual. Twice the
      estimate means the next task of that kind is split.
 3. **Start** it: `crew start --role <role> --brief <file> --branch <b>`. `--branch` names the branch a builder
    creates or a reviewer checks out; researchers and designers may omit it. The runner fetches `origin` first: a new

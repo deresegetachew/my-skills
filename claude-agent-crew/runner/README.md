@@ -20,6 +20,7 @@ and Ponytail prompt ideas.
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
 | `cancel <job-id>` | SIGTERM, then SIGKILL, to the job's whole process group. |
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
+| `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
 | `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
@@ -198,7 +199,8 @@ nothing here happens.
 - **A skill that cannot be read stops the start** (`SKILL_UNREADABLE`) before the worker runs; the worktree and branch
   it had just made are removed.
 - **The worker** gets the paths of the `SKILL.md` files above its brief, not their text. On `claude` every other skill
-  is hidden: no listing, no `Skill` tool. They are still files on the disk.
+  is hidden: no listing, no `Skill` tool. They are still files on the disk, and one line under the paths tells the
+  worker to run `skills find` when the task needs one that was not routed.
 - **`--without-skill <name>`** (repeatable) runs the same job without one of its skills, to see whether the skill earns
   its place. A name the job would not get is refused (`SKILL_NOT_ROUTED`).
 - **Recorded** in the job record and in `usage.jsonl`, beside cost, turns and result: `skills.given` (name and
@@ -206,6 +208,19 @@ nothing here happens.
   the same content. `opened` is read from the claude session's transcript after the job: a `SKILL.md` it read without
   an error, routed or not, but not what a helper session of its own read; `null` means unknown. A canceled or crashed
   job adds no line.
+
+The commands around it read local files only; none of them installs or changes anything:
+
+- **`skills find <words>`** prints at most five matching skills with one line and the path of each. The project's and
+  the user's own come first, then synced ones and plugins. It compares the words with names and descriptions, nothing
+  cleverer. It leaves out what `--without-skill` took from the job that runs it.
+- **`skills list --role <role>`** shows what a job would get and why, from the current checkout.
+- **`skills check`** reports skills that cannot be read (exit 3), project skills no route names, routes for a role that
+  does not exist, descriptions over about 200 tokens (characters divided by four; every session pays for each one, so
+  aim for 100) and `SKILL.md` files over 500 lines. It looks at the project's skills and the user's own.
+- **`skills usage`** sums `usage.jsonl` per skill: jobs that were given it, jobs that opened it, jobs where that is not
+  known, the average cost, and the same with it switched off. The averages compare whatever jobs there were; only the
+  same brief run both ways says what the skill is worth.
 
 ## Design first
 
@@ -270,6 +285,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `merge.test.ts` and `ci.test.ts` (a fake
+`design_first.test.ts` (the same, for the design rule),
+`skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with).
