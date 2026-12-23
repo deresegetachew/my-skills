@@ -14,7 +14,7 @@ and Ponytail prompt ideas.
 
 | Command | What it does |
 | --- | --- |
-| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
+| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
@@ -22,7 +22,7 @@ and Ponytail prompt ideas.
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
-| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
+| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
@@ -203,6 +203,7 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 - `.crew/worktrees/`: one worktree per builder branch, one detached worktree per read-only job (reviewers etc.).
 - `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
   machine that ran the job.
+- `.crew/results.jsonl`: one line per merge made with `merge-when-green`.
 - `.crew/start.lock/`: held by `start` and `clean`. It holds the owner pid; a lock is only taken over when
   that pid is dead, never because it is old.
 
@@ -308,13 +309,16 @@ is stored with the job, and `status` and `result` show it.
 - **What counts**: each head with a finished job of the role `reviewer` or `design-check` (or one with a suffix, as for
   the merge gates) whose first line is `Verdict: FAIL <full sha>`. A review and a design check that both fail the same
   head are one failed round. A later PASS takes none away.
-  Other reviewers, failed jobs and answers without that line do not count.
-- **Which branch**: the one the review was started with, or the one its commit is or was on, also after a force push.
-- **The count starts again** with each builder job that has `--new-approach`. A new branch starts at zero.
+- **Which branch**: written in the review's record when it starts (`reviewOf`), and printed as `Review of:` (`run` prints it on stderr). It is the
+  branch `--branch` names. For a commit it is the branch on origin whose tip is that commit at that moment. When there is
+  none, or more than one, `start` says the review will not count; `--of <branch>` says which it is.
+- **The count starts again** with a builder job that has `--new-approach`, and with a merge of that branch by
+  `merge-when-green`, which records it in `.crew/results.jsonl`. A merge made another way is not seen.
 - **Who**: builders only (`builder`, `builder-<something>`, or a role that runs such an agent), with `--continue` too.
-- **Other machines**: the runner that starts the job counts, and fetches each report once. It passes the reason that
-  holds to the other machine, whose copy of this skill must be as new. When a review cannot be read, the start is
-  refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
+- **Other machines**: the machine that starts the jobs counts. It keeps a review's verdict when `wait`, `status`,
+  `result` or `run` first shows it finished. Only a finished review of this branch that nobody has looked at is asked
+  for. When that fails, the start is refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
+  The other machine's copy of this skill must be as new.
 
 ## `clean` safety rules
 
