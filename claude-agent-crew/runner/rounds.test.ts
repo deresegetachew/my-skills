@@ -298,13 +298,13 @@ describe("which branch a review is of is written down when it starts", () => {
         p.git("push", "-q", "origin", "--delete", "feat/copy");
       }
       const r = p.run("reviewer", old, [], FAIL);
-      expect(r.err.message).toContain("will not count");
-      expect(r.err.message).toContain(expected);
-      expect(r.err.message).toContain("--of <branch>");
+      expect(r.out).toContain("will not count");
+      expect(r.out).toContain(expected);
+      expect(r.out).toContain("--of <branch>");
       expect(p.record(/^Job: (\S+)/m.exec(r.out)?.[1] ?? "").reviewOf).toBeUndefined();
     }
     const named = p.run("reviewer", old, ["--of", "origin/feat/cart"], FAIL);
-    expect(named.err.message).toBe("Review of: feat/cart");
+    expect(named.out).toContain("Review of: feat/cart\n");
     expect(p.record(/^Job: (\S+)/m.exec(named.out)?.[1] ?? "").reviewOf).toBe("feat/cart");
     expect(p.run("builder", "feat/cart", ["--of", "feat/cart"]).err.code).toBe("OF_NOT_USED");
   });

@@ -23,9 +23,10 @@ export function reviewedBranch(o: { repoRoot: string; role: string; given?: stri
     if (o.of === undefined) return {};
     throw new CrewCliError("OF_NOT_USED", "--of is only for a reviewer or design-check job.", "Leave the flag out.");
   }
-  const found = o.of !== undefined ? [o.of.trim().replace(/^origin\//, "")] : o.given === undefined ? [] : branchesAt(o.repoRoot, o.given);
+  if (o.of === undefined && o.given === undefined) return {}; // it names no version, such as the check of a brief
+  const found = o.of !== undefined ? [o.of.trim().replace(/^origin\//, "")] : branchesAt(o.repoRoot, o.given ?? "");
   if (found.length === 1 && found[0]) return { branch: found[0], line: `Review of: ${found[0]}` };
-  const why = found.length > 1 ? `it is the tip of ${found.join(" and ")}` : `no branch on origin has ${o.given ?? "the current checkout"} as its tip`;
+  const why = found.length > 1 ? `it is the tip of ${found.join(" and ")}` : `no branch on origin has ${o.given} as its tip`;
   return { line: `Review of: not known (${why}), so a FAIL will not count for any branch. To count it, start it with --of <branch>.` };
 }
 

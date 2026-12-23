@@ -202,10 +202,8 @@ export async function cmdRun(args: string[]): Promise<number | "help"> {
   if (start.code !== 0 || !id) return passOn(start);
   // Said at once, before the wait: a `run` that is killed has already told its caller which job to wait on.
   // With --json stdout stays one object, so the line goes to stderr.
-  const given = (start.stdout.match(/^(?:Skills|Design): .*\n/gm) ?? []).join("");
+  const given = (start.stdout.match(/^(?:Skills|Design|Review of): .*\n/gm) ?? []).join("");
   (o.json ? process.stderr : process.stdout).write(`Job: ${id}\n${given}`);
-
-  process.stderr.write(/^Review of: .*\n/m.exec(start.stdout)?.[0] ?? ""); // beside the report, not in it
 
   const wait = await crew(["wait", id, "--timeout", `${o.waitMs}ms`]);
   if (wait.code === 2) return printStillRunning(id, o);
