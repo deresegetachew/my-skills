@@ -12,11 +12,14 @@ import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
+import { WAIVE_USAGE, cmdWaive } from "./waive.ts";
 import {
   type CleanResult,
   cleanFinishedWorktrees,
   ensureCrewExcluded,
   getRepoRoot,
+  headOf,
+  headProblem,
   isReadOnlyRole,
   prepareWorktree,
   validateBranchName,
@@ -583,6 +586,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       machineTarget,
       remotePath,
       branch: remoteBranch,
+      head: /^Head: ([0-9a-f]{40})$/m.exec(out)?.[1] ?? null,
       worktree: `(remote:${machineName}:${remotePath})`,
       briefFile: briefPath,
       pid: null,
@@ -676,6 +680,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       machineTarget,
       remotePath: null,
       branch: wtAssignment.branch,
+      head: headOf(wtAssignment.worktree) || null,
       worktree: wtAssignment.worktree,
       briefFile: briefPath,
       pid: null,
@@ -775,6 +780,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   if (assignment.notice) console.log(assignment.notice);
   if (skills) console.log(describeSkills(skills));
   if (design) console.log(describeDesign(design, assignment.worktree));
+  if (current.head) console.log(`Head: ${current.head}`);
   console.log(`Next: ${RUNNER_CMD} wait ${jobId}`);
   return 0;
 }
@@ -928,8 +934,8 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       stdout: "pipe",
       stderr: "pipe",
       env: isClaude
-        ? claudeJobEnv(process.env, { CREW_ROOT: crewRootForWorkers(), CREW_BUN: process.execPath })
-        : process.env,
+        ? claudeJobEnv(process.env, { CREW_ROOT: crewRootForWorkers(), CREW_BUN: process.execPath, CREW_JOB: job.id })
+        : { ...process.env, CREW_JOB: job.id },
     });
     activeProc = proc;
 
@@ -1031,6 +1037,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       exit: exitCode,
       status,
       conversationId: effectiveConversationId,
+      headProblem: job.head && isReadOnlyRole(job.role) ? headProblem(job.worktree, job.head) : null,
       resultText: parsed.resultText || null,
       error: errorPayload,
       ...(job.skills ? { skills: { ...job.skills, opened } } : {}),
@@ -1232,6 +1239,7 @@ function cmdStatus(repoRoot: string, args: string[]): number {
   console.log(`Role: ${job.role} (${job.worker}${job.model ? ` / ${job.model}` : ""})`);
   console.log(`Machine: ${job.machine}`);
   if (job.branch) console.log(`Branch: ${job.branch}`);
+  if (job.head) console.log(`Head: ${job.head}${job.headProblem ? ` (${job.headProblem})` : ""}`);
   console.log(`Worktree: ${job.worktree}`);
   if (job.conversationId) console.log(`Conversation: ${job.conversationId}`);
   console.log(`Start: ${job.start}`);
@@ -1615,16 +1623,20 @@ Commands:
   clean
   ${RUN_USAGE}
   ${MERGE_USAGE}
+  ${WAIVE_USAGE}
   ${CI_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
-merge-when-green waits for a pull request's checks and merges only when every --require check passed.
+merge-when-green waits for a pull request's checks and merges only when every --require check passed
+and, where .claude/crew.json has "design" settings, a changed screen has a design-check PASS for that head.
+waive records the human's instruction to skip one gate for one head: a comment with their words, and a label.
 ci says why CI is red for a pull request, commit or branch.`);
 }
 
 /** Commands that only talk to GitHub: they need no crew repository around them. */
 async function runGithubCommand(command: string, rest: string[]): Promise<number | "help" | null> {
   if (command === "merge-when-green") return cmdMergeWhenGreen(rest);
+  if (command === "waive") return cmdWaive(rest);
   if (command === "ci") return cmdCi(rest);
   return null;
 }
@@ -1656,6 +1668,7 @@ async function main(): Promise<number> {
     "clean",
     "run",
     "merge-when-green",
+    "waive",
     "ci",
   ]);
   if (!knownCommands.has(command)) {

@@ -8,7 +8,7 @@
     "auditor":               { "worker": "claude", "model": "claude-sonnet-5-5",        "machine": "mac" },
     "journey-tester":        { "worker": "agy",    "model": "gemini-4-hydrogen-medium", "machine": "dev-pc" },
     "designer":              { "worker": "agy",    "model": "gemini-4-carbon-medium",   "machine": "mac" },
-    "design-check":          { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" },
+    "design-check":          { "worker": "claude", "model": "claude-sonnet-5-5",        "machine": "mac" },
     "researcher":            { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" }
   },
   "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" },
@@ -16,6 +16,10 @@
     { "roles": ["design-check"], "skills": ["<the skill for checking screens>"] },
     { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }
   ],
+  "design": {
+    "screens": ["apps/*/src/**/*.{tsx,jsx,vue,svelte}", "*.{css,scss}"],
+    "designs": "design/"
+  },
   "guard": {
     "testPaths": ["**/__tests__/**", "(?i)**/tests/**", "(?i)**/test/**", "**/e2e/**", "spec/**", "*.{test,spec,cy}.{js,jsx,ts,tsx,mjs,cjs,mts,cts,py,vue}", "*_test.py", "test_*.py", "conftest.py", "*_test.go", "*_test.rs", "*_spec.rb", "*Test.java"],
     "goldenPaths": ["**/__snapshots__/**", "*.snap", "**/fixtures/**", "**/fixture/**", "**/golden*/**", "**/expected/**", "**/testdata/**"],

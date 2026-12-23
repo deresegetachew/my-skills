@@ -126,6 +126,10 @@ export interface JobRecord {
   machineTarget: string;
   remotePath: string | null;
   branch: string | null;
+  /** The commit the runner checked out for the job; absent on older records. */
+  head?: string | null;
+  /** Read-only jobs: why the finished job did not judge `head` as it is; null when it did. */
+  headProblem?: string | null;
   worktree: string;
   briefFile: string;
   pid: number | null;

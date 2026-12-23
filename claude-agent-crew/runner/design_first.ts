@@ -5,31 +5,16 @@
 import { readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, relative } from "node:path";
 import { RUNNER_CMD } from "./cli.ts";
-import { globMatches, jobPaths, pathsInBrief } from "./skills.ts";
+import { DESIGN_FIX, isScreen, parseDesignSettings } from "./design_settings.ts";
+import { jobPaths, pathsInBrief } from "./skills.ts";
 import { CrewCliError, type DesignSettings, type JobDesign } from "./types.ts";
 
-const DEFAULT_IGNORE = ["*.{test,spec,cy}.*", "**/{__tests__,tests,test,e2e}/**"];
 /** Files that can show a screen. Tokens, styles and written rules beside them do not say what a screen looks like. */
 const PICTURE = /\.(html?|png|jpe?g|webp|svg|pdf)$/i;
 const INDEX = /^(readme|index)\.(md|html|json)$/i;
 
 export function parseDesign(raw: unknown, cfgPath: string): DesignSettings | undefined {
-  if (raw === undefined) return undefined;
-  const refuse = (what: string): never => {
-    throw new CrewCliError(
-      "CONFIG_INVALID",
-      `"design" in ${cfgPath}: ${what}.`,
-      'Write "design": { "screens": ["apps/*/src/**/*.tsx"], "designs": "design/" }, or remove it if the project has no screens.',
-    );
-  };
-  if (typeof raw !== "object" || raw === null) return refuse("it must be an object");
-  const { screens, ignore, designs } = raw as Record<string, unknown>;
-  const globs = (key: string, value: unknown): string[] =>
-    Array.isArray(value) && value.length > 0 && value.every((g): g is string => typeof g === "string" && g.trim() !== "")
-      ? value
-      : refuse(`"${key}" must be a list of globs`);
-  if (typeof designs !== "string" || designs.trim() === "") return refuse('"designs" must say where the designs are');
-  return { screens: globs("screens", screens), ignore: ignore === undefined ? DEFAULT_IGNORE : globs("ignore", ignore), designs };
+  return parseDesignSettings(raw, (what) => new CrewCliError("CONFIG_INVALID", `${cfgPath}: ${what}.`, DESIGN_FIX)) ?? undefined;
 }
 
 function isFile(path: string): boolean {
@@ -100,13 +85,11 @@ export function assignDesign(o: DesignRequest): JobDesign | undefined {
   if (files.length > 0 || skipped !== null) return { files, skipped };
   if (!o.settings || !isBuilder(o.roles)) return undefined;
 
-  const { screens, ignore, designs } = o.settings;
-  const folder = normalize(designs).replace(/\/+$/, "");
+  const settings = o.settings;
+  const folder = normalize(settings.designs).replace(/\/+$/, "");
   const paths = jobPaths(o.repoRoot, o.worktree, o.brief, o.paths);
   if (paths.length === 0) return { files, skipped, unknown: true };
-  const changed = paths.filter(
-    (p) => !p.startsWith(`${folder}/`) && screens.some((g) => globMatches(g, p)) && !ignore.some((g) => globMatches(g, p)),
-  );
+  const changed = paths.filter((p) => !p.startsWith(`${folder}/`) && isScreen(settings, p));
   if (changed.length === 0) return undefined;
   const named = pathsInBrief(o.repoRoot, o.worktree, o.brief)
     .map((word) => word.split("#"))

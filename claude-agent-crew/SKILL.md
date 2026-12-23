@@ -102,17 +102,14 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 7. **Audit** changes to safety rules, gates, money and data that must never change: the `auditor` tries to break
    them; check each break is real; each real break becomes a failing test plus a fix task; audit again until
    nothing breaks.
-8. **Look at UI changes yourself** before merging: phone and desktop screenshots beside the design (the builder's
-   own design-check script can be rerun). A builder's "visuals match" and a test that reads CSS text are not proof;
-   in the pilot both passed while the phone page lost its status chip. Ask for checks in a real browser
-   (`isVisible()` at each width). Green tests and a code review say nothing about whether a screen matches its
-   design: in the pilot a whole set of screens merged that way and the human found the mismatch on staging. No screen
-   change merges without a design check against the design file, and you open the screen on staging after it deploys.
-   Keep screen changes small enough to check one screen at a time, and have them built from shared components that
-   mirror the design, so a fix on one screen does not break another.
-   A screen is checked with the data the product really returns and with real assets (a real document page, a real
-   3D model), not made-up text in a mock: in the pilot three screens passed review on mocks and failed on staging,
-   each in a state only real data reaches.
+8. **Every screen change gets a design check** (`roles/design-check.md`) by a fresh session, on real data and assets,
+   not a mock. It compares what is drawn, by measured rectangles and zoomed crops: matching CSS values, green tests
+   and a builder's "visuals match" are not proof (in the pilot a button with the board's exact CSS sat outside its
+   field). `merge-when-green` refuses a screen without a PASS for the exact head; the project names its screens
+   under `design` in `crew.json` (`project-setup.md`). Only the human accepts a difference or skips the check:
+   on their explicit instruction, `crew waive design <pr> --quote "<their words>"`. Look at the crops before merging, and open
+   the screen on staging after it deploys. Keep changes to one screen at a time, built from shared components that
+   mirror the design.
 9. **Merge** when review is clean, audits find nothing and CI is green, through the rule on main; you are the only
    one who merges. Rerun an unrelated flaky test once; a second failure is a task. If CI stays red for a reason
    outside the change (runner, quota, infrastructure), tell the human; never merge red.
@@ -185,7 +182,7 @@ reviewer on another machine never sees them.
 - `handoff.md`, `project-setup.md`, `machines.md`.
 - `workers/<name>/WORKER.md`: how to run each worker CLI; `workers/agy/plugin/` is the agy plugin.
 - `runner/`: the job runner (`crew run | start | wait | status | result | cancel | list | clean`, and for pull
-  requests `crew merge-when-green | ci`). `crew` in this file
+  requests `crew merge-when-green | waive | ci`). `crew` in this file
   means `bun ~/.claude/skills/claude-agent-crew/runner/crew.ts`, run from the project's repo; each job's
   `Next:` line prints the exact command.
 

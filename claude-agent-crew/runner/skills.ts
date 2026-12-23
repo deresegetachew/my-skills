@@ -45,9 +45,9 @@ export function parseSkillRoutes(raw: unknown, cfgPath: string): SkillRoute[] | 
   });
 }
 
+/** A glob without a `/` matches the file name in any folder. */
 export function globMatches(glob: string, path: string): boolean {
-  const g = new Bun.Glob(glob);
-  return g.match(path) || (!glob.includes("/") && g.match(basename(path)));
+  return new Bun.Glob(glob.includes("/") ? glob.replace(/^\//, "") : `**/${glob}`).match(path);
 }
 
 /** The skills the routes give this role and these paths, in the order of the routes, each with the reason. */

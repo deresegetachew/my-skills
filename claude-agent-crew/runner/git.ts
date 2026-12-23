@@ -74,7 +74,7 @@ const READ_ONLY_ROLES = new Set([
 ]);
 
 export function isReadOnlyRole(role: string): boolean {
-  return READ_ONLY_ROLES.has(role) || role.endsWith("-reviewer") || role.endsWith("-check");
+  return READ_ONLY_ROLES.has(role) || role.endsWith("-reviewer") || role.endsWith("-check") || role.startsWith("design-check-");
 }
 
 export interface WorktreeInfo {
@@ -456,6 +456,20 @@ function fetchRemote(repoRoot: string, remote: string): void {
     `Could not fetch "${remote}" before creating the job branch, so it would start from a stale base: ${detail}`,
     `Check the network and your access to the remote with \`git -C ${repoRoot} fetch ${remote}\`, then start the job again.`,
   );
+}
+
+/** The commit a worktree has checked out; "" when git cannot say. */
+export function headOf(worktree: string): string {
+  return commitOf(worktree, "HEAD");
+}
+
+/** Why a read-only job did not judge `head` as it is, or null: its checkout moved, or tracked files were changed. */
+export function headProblem(worktree: string, head: string): string | null {
+  const now = headOf(worktree);
+  if (now !== head) return `the checkout moved to ${now || "an unreadable commit"}`;
+  const changed = runGit(worktree, ["status", "--porcelain", "--untracked-files=no"]);
+  if (changed.exitCode !== 0) return "git status failed";
+  return changed.stdout === "" ? null : `tracked files were changed: ${changed.stdout.split("\n").map((l) => l.slice(3)).slice(0, 5).join(", ")}`;
 }
 
 /** The remote's default branch: refs/remotes/<remote>/HEAD, else what the remote says its HEAD is, else main. */

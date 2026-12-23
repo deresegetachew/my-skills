@@ -53,6 +53,7 @@ export function makeFakeGh(): FakeGh {
     CREW_GH_RETRY_MS: "5",
     CREW_MISSING_GRACE_MS: "0",
   };
+  delete env.CREW_JOB; // these tests may themselves run inside a crew job
   return {
     dir,
     env,
