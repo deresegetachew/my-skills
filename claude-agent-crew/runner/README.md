@@ -309,9 +309,10 @@ is stored with the job, and `status` and `result` show it.
 - **What counts**: each head with a finished job of the role `reviewer` or `design-check` (or one with a suffix, as for
   the merge gates) whose first line is `Verdict: FAIL <full sha>`. A review and a design check that both fail the same
   head are one failed round. A later PASS takes none away.
-- **Which branch**: written in the review's record when it starts (`reviewOf`), and printed as `Review of:` (`run` prints it on stderr). It is the
-  branch `--branch` names. For a commit it is the branch on origin whose tip is that commit at that moment. When there is
-  none, or more than one, `start` says the review will not count; `--of <branch>` says which it is.
+- **Which branch**: written in the review's record when it starts (`reviewOf`), and printed as `Review of:` (`run`
+  prints it on stderr). It is the branch `--branch` names. For a commit it is the branch on origin whose tip is that
+  commit at that moment. When there is none, or more than one, `start` says the review will not count; `--of <branch>`
+  says which it is.
 - **The count starts again** with a builder job that has `--new-approach`, and with a merge of that branch by
   `merge-when-green`, which records it in `.crew/results.jsonl`. A merge made another way is not seen.
 - **Who**: builders only (`builder`, `builder-<something>`, or a role that runs such an agent), with `--continue` too.
