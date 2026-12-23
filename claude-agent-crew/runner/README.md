@@ -26,6 +26,8 @@ and Ponytail prompt ideas.
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
+| `results` | What each pull request took, and the averages per setup (see "Results per pull request"). |
+| `results add <pr> --mistake "<what>" --found-by "<who>"` / `results add <pr> --round <build\|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]` | Adds a mistake found after merging, or a subagent's round. |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
 Job ids contain only letters, digits, `_` and `-`; anything else is refused (`INVALID_JOB_ID`).
@@ -203,6 +205,7 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 - `.crew/worktrees/`: one worktree per builder branch, one detached worktree per read-only job (reviewers etc.).
 - `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
   machine that ran the job.
+- `.crew/results.jsonl`: one line per merge, mistake and subagent's round, on the machine that merges.
 - `.crew/start.lock/`: held by `start` and `clean`. It holds the owner pid; a lock is only taken over when
   that pid is dead, never because it is old.
 
@@ -315,6 +318,21 @@ is stored with the job, and `status` and `result` show it.
   holds to the other machine, whose copy of this skill must be as new. When a review cannot be read, the start is
   refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
 
+## Results per pull request
+
+`results` compares setups on numbers: remote jobs, local jobs and subagents, each with its model.
+
+- **Recorded by itself**: `merge-when-green` writes the merge and the jobs of its branch. A merge made another way is
+  not recorded. A record that fails is said on stderr and never stops the merge.
+- **Added by hand**, because the runner cannot see it: a subagent's build or review round, and a mistake found after
+  merging with who found it. Adding the same thing twice keeps one.
+- **Builds and reviews** count jobs that gave an answer, so not failed or canceled ones; their cost still counts.
+  `failed` is the reviews that said FAIL. Research and design jobs add cost only.
+- **Hours** run from the start of the first job or round to the merge.
+- **Cost** is what the worker reported (`claude` does; `agy` does not). A job on another machine passes it on through
+  `wait` or `status`; run `status <id>` for one that is not known. An average leaves out pull requests with an unknown
+  part and says of how many it is.
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -355,7 +373,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

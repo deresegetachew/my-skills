@@ -147,6 +147,8 @@ export interface JobRecord {
   design?: JobDesign;
   /** The reason given with --new-approach: what changed after failed reviews. */
   newApproach?: string;
+  /** What the worker said it cost, in US dollars; absent when it did not say. */
+  costUsd?: number;
   /** The worker's answer. For a job on another machine: kept once `result` has fetched it. */
   resultText: string | null;
   error: CrewErrorPayload | null;

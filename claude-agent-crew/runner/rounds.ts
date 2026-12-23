@@ -4,7 +4,7 @@
 import { RUNNER_CMD } from "./cli.ts";
 import { isBuilder } from "./design_first.ts";
 import { GATES, type GateName, assertRecordsReadable, hasRole, look, readVerdict } from "./gate.ts";
-import { branchCommits, namedBranch, refreshRemote } from "./git.ts";
+import { branchCommits, isReadOnlyRole, namedBranch, refreshRemote } from "./git.ts";
 import { listJobs } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
 
@@ -32,10 +32,12 @@ function verdictOf(repoRoot: string, job: JobRecord, gate: GateName): ReturnType
   return state === "done" ? readVerdict(report) : null;
 }
 
-/** The reviews that are of this branch: started with its name, or with a commit that is on it. */
-function reviewsOf(repoRoot: string, branch: string, reviews: JobRecord[]): JobRecord[] {
+/** The jobs that are of this branch: started with its name or, for one that only reads, with a commit that is on it. */
+export function jobsOnBranch(repoRoot: string, branch: string, jobs: JobRecord[]): JobRecord[] {
   let commits: Set<string> | undefined;
-  return reviews.filter((job) => {
+  return jobs.filter((job) => {
+    if (job.branch === branch) return true;
+    if (!isReadOnlyRole(job.role)) return false;
     const named = job.branch === null ? null : namedBranch(repoRoot, job.branch);
     if (named !== null) return named === branch;
     if (!job.head) return false;
@@ -51,7 +53,7 @@ function failedReviews(repoRoot: string, branch: string, since: string): string[
   try {
     for (const gate of GATE_NAMES) assertRecordsReadable(repoRoot, gate);
     const reviews = listJobs(repoRoot).filter((j) => gateOf(j) && j.start > since).reverse();
-    return reviewsOf(repoRoot, branch, reviews).flatMap((job) => {
+    return jobsOnBranch(repoRoot, branch, reviews).flatMap((job) => {
       const verdict = verdictOf(repoRoot, job, gateOf(job) ?? "review");
       return verdict && !verdict.pass ? [job.id] : [];
     });

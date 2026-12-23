@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { RUNNER_CMD, listFlag, parseFlags, stringFlag } from "./cli.ts";
+import { RUNNER_CMD, listFlag, parseFlags, printTable, stringFlag } from "./cli.ts";
 import { canonicalizePath, getRepoRoot } from "./git.ts";
 import { claudeDir, globMatches, jobPaths, readableSkill, routeSkills, skillDir } from "./skills.ts";
 import { crewDir, readCrewConfig } from "./store.ts";
@@ -237,8 +237,7 @@ function usage(root: string): number {
       .sort(([a, x], [b, y]) => y.given - x.given || a.localeCompare(b))
       .map(([name, r]) => [name, String(r.given), String(r.opened), String(r.unknown), average(r.costs), String(r.off), average(r.offCosts)]),
   ];
-  const width = (table[0] ?? []).map((_, i) => Math.max(...table.map((cells) => cells[i]?.length ?? 0)));
-  for (const cells of table) console.log(cells.map((c, i) => c.padEnd(width[i] ?? 0)).join("  ").trimEnd());
+  printTable(table);
   return 0;
 }
 

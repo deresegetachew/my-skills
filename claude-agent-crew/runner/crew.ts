@@ -10,6 +10,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
+import { RESULTS_USAGE, cmdResults } from "./results.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
 import { assertRoundsLeft } from "./rounds.ts";
@@ -339,6 +340,17 @@ function runSsh(
   return { exitCode: res.exitCode, stdout: Buffer.from(res.stdout ?? ""), stderr: Buffer.from(res.stderr ?? "") };
 }
 
+/** The line `status` and `wait` print for a job whose worker said what it cost. */
+function printCost(job: JobRecord): void {
+  if (job.costUsd !== undefined) console.log(`Cost: $${job.costUsd.toFixed(4)}`);
+}
+
+/** The cost another machine printed for its job, else what was known here. */
+function remoteCost(job: JobRecord, out: string): number | undefined {
+  const cost = /^Cost: \$(\d+\.\d+)$/m.exec(out)?.[1];
+  return cost === undefined ? job.costUsd : Number(cost);
+}
+
 const REMOTE_STATUSES: readonly JobStatus[] = ["running", "done", "error", "canceled", "attention"];
 
 /** Applies the output of a remote `status <id>` to the local record. Returns the updated record, or null. */
@@ -351,6 +363,7 @@ function applyRemoteStatusOutput(repoRoot: string, raw: JobRecord, out: string):
     ...raw,
     status,
     conversationId: convMatch?.[1] ?? raw.conversationId,
+    costUsd: remoteCost(raw, out),
     end: status === "running" ? null : (raw.end ?? new Date().toISOString()),
   };
   writeJob(repoRoot, updated);
@@ -1055,6 +1068,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       headProblem: job.head && isReadOnlyRole(job.role) ? headProblem(job.worktree, job.head) : null,
       resultText: parsed.resultText || null,
       error: errorPayload,
+      costUsd: parsed.usage?.total_cost_usd,
       ...(job.skills ? { skills: { ...job.skills, opened } } : {}),
     };
     writeJob(repoRoot, finished);
@@ -1169,7 +1183,7 @@ async function cmdWait(repoRoot: string, args: string[]): Promise<number> {
     process.stdout.write(localizeNext(res.stdout.toString()));
     process.stderr.write(res.stderr);
     const code = res.exitCode;
-    syncRemoteJobStatus(repoRoot, job, code);
+    syncRemoteJobStatus(repoRoot, { ...job, costUsd: remoteCost(job, res.stdout.toString()) }, code);
     return code;
   }
 
@@ -1205,6 +1219,7 @@ async function cmdWait(repoRoot: string, args: string[]): Promise<number> {
       console.log(`Log: ${job.logFile}`);
       break;
   }
+  printCost(job);
   return code;
 }
 
@@ -1260,6 +1275,7 @@ function cmdStatus(repoRoot: string, args: string[]): number {
   if (job.conversationId) console.log(`Conversation: ${job.conversationId}`);
   console.log(`Start: ${job.start}`);
   if (job.end) console.log(`End: ${job.end} (exit ${job.exit ?? "?"})`);
+  printCost(job);
   if (job.status === "running") {
     console.log(`Next: ${RUNNER_CMD} wait ${job.id}`);
   } else if (job.status === "done") {
@@ -1641,6 +1657,7 @@ Commands:
   ${WAIVE_USAGE}
   ${CI_USAGE}
   ${SKILLS_USAGE}
+  ${RESULTS_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
 merge-when-green waits for a pull request's checks and merges only when every --require check passed
@@ -1648,7 +1665,8 @@ and that head has a reviewer's PASS and, for a changed screen where .claude/crew
 a design-check PASS.
 waive records the human's instruction to skip one gate for one head: a comment with their words, and a label.
 ci says why CI is red for a pull request, commit or branch.
-skills finds an installed skill, shows what a job would get, and reports broken or unused ones.`);
+skills finds an installed skill, shows what a job would get, and reports broken or unused ones.
+results shows what each merged pull request took, by setup; results add records a mistake found later or a subagent's round.`);
 }
 
 /** Commands that only talk to GitHub: they need no crew repository around them. */
@@ -1689,6 +1707,7 @@ async function main(): Promise<number> {
     "waive",
     "ci",
     "skills",
+    "results",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1728,6 +1747,8 @@ async function main(): Promise<number> {
       return cmdList(repoRoot, rest);
     case "clean":
       return cmdClean(repoRoot, rest);
+    case "results":
+      return cmdResults(repoRoot, rest);
     default:
       throw new CrewCliError(
         "UNKNOWN_COMMAND",
