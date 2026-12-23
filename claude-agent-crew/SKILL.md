@@ -96,9 +96,12 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    fresh job on the same branch with a short, focused brief.
 6. **Review** every change with a fresh session (`reviewer`, plus `security-reviewer` or `architecture-reviewer` when
    the change touches their area). A session never reviews its own work. Reviewers post their verdict on the PR as
-   `crew-reviewer`. Clean means no open critical or high finding. Repeating a mistake in the lessons file is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh
+   `crew-reviewer`. Clean means no open critical or high finding: the
+   `reviewer` says `Verdict: PASS <sha>`, and `merge-when-green` refuses every pull request without that for its exact
+   head. Repeating a mistake in
+   the lessons file is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh
    builder on the same branch, with a brief listing only the findings to fix. After fixes, a cheap model rechecks only
-   the high findings; it is not a full new review.
+   the high findings, as a `reviewer` job on the new head; it is not a full new review.
 7. **Audit** changes to safety rules, gates, money and data that must never change: the `auditor` tries to break
    them; check each break is real; each real break becomes a failing test plus a fix task; audit again until
    nothing breaks.
@@ -107,7 +110,7 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    and a builder's "visuals match" are not proof (in the pilot a button with the board's exact CSS sat outside its
    field). `merge-when-green` refuses a screen without a PASS for the exact head; the project names its screens
    under `design` in `crew.json` (`project-setup.md`). Only the human accepts a difference or skips the check:
-   on their explicit instruction, `crew waive design <pr> --quote "<their words>"`. Look at the crops before merging, and open
+   on their explicit instruction, `crew waive design <pr> --quote "<their words>"` (`waive review` for a review). Look at the crops before merging, and open
    the screen on staging after it deploys. Keep changes to one screen at a time, built from shared components that
    mirror the design.
 9. **Merge** when review is clean, audits find nothing and CI is green, through the rule on main; you are the only

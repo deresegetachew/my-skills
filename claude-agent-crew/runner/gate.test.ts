@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileS
 import { join, resolve } from "node:path";
 import { type FakeGh, makeFakeGh } from "./gh_fake.ts";
 
-// The design gate of `merge-when-green`, end to end: a real repository, design checks started with `crew start`
+// The gates of `merge-when-green`, end to end: a real repository, design checks started with `crew start`
 // (a fake `claude` answers), a fake `gh`.
 
 setDefaultTimeout(60_000); // each test runs real git and several runner processes
@@ -28,8 +28,9 @@ interface Project {
   repo: string;
   git(args: string[]): string;
   crew(args: string[], extraEnv?: Record<string, string>): Out;
-  /** Commits a change on the branch, answers `gh` with it as the pull request's head, and returns the sha. */
-  push(files?: string[]): string;
+  /** Commits a change on the branch, answers `gh` with it as the pull request's head, and returns the sha. The new
+   * head gets a passed code review, so these tests are about the design; `reviewed: false` leaves it out. */
+  push(files?: string[], opts?: { reviewed?: boolean }): string;
   /** Runs a design-check job to its end with this answer; HEAD_SHA in it becomes the checked-out commit. */
   check(answer: string, opts?: { ref?: string; role?: string; also?: string }): string;
   merge(extra?: string[]): Out;
@@ -53,7 +54,7 @@ function project(design: unknown = DESIGN): Project {
   const crew = (args: string[], extraEnv: Record<string, string> = {}): Out => run([process.execPath, CREW_TS, ...args], extraEnv);
 
   const role = { worker: "claude", machine: "local" };
-  const config = { roles: { "design-check": role, "design-check-2": role, reviewer: role, builder: role }, ...(design === null ? {} : { design }) };
+  const config = { roles: { "design-check": role, "design-check-2": role, reviewer: role, "reviewer-2": role, "security-reviewer": role, builder: role }, ...(design === null ? {} : { design }) };
   writeFileSync(join(repo, ".claude", "crew.json"), JSON.stringify(config));
   git(["init", "-q", "-b", "main"]);
   for (const [k, v] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"]] as const) git(["config", k, v]);
@@ -82,7 +83,7 @@ CREW_REPORT="$report" "${process.execPath}" -e 'console.log(JSON.stringify({ typ
     repo,
     git,
     crew,
-    push(files = [SCREEN]) {
+    push(files = [SCREEN], opts = {}) {
       for (const f of files) {
         mkdirSync(join(repo, f, ".."), { recursive: true });
         writeFileSync(join(repo, f), `change ${++pushes}\n`);
@@ -91,6 +92,13 @@ CREW_REPORT="$report" "${process.execPath}" -e 'console.log(JSON.stringify({ typ
       git(["commit", "-qm", `change ${pushes}`]);
       const sha = git(["rev-parse", "HEAD"]);
       pullRequest(gh, sha, files.map((filename) => ({ filename })));
+      if (opts.reviewed !== false) {
+        const id = `reviewer-${sha.slice(0, 12)}`;
+        const job = { id, role: "reviewer", remotePath: null, head: sha, headProblem: null, start: "2026-12-20T09:00:00Z", status: "done", resultText: `Verdict: PASS ${sha}` };
+        mkdirSync(join(repo, ".crew", "jobs"), { recursive: true });
+        writeFileSync(join(repo, ".git", "info", "exclude"), ".crew/\n");
+        writeFileSync(join(repo, ".crew", "jobs", `${id}.json`), JSON.stringify(job));
+      }
       return sha;
     },
     check(answer, opts = {}) {
@@ -243,7 +251,7 @@ describe("merge-when-green: the design gate", () => {
     expect(refused(p, p.merge(), "DESIGN_CHECK_MISSING").message).toContain("button.css");
   });
 
-  test("no design settings: merges as before and says there is no gate", () => {
+  test("no design settings: a reviewed pull request merges and the output says there is no design gate", () => {
     const p = project(null);
     p.push();
     const res = p.merge();
@@ -339,13 +347,101 @@ const COMMENTS = "api repos/{owner}/{repo}/issues/12/comments?per_page=100";
 const QUOTE = "yes, merge it, I looked at the crop";
 
 /** Puts what `crew waive` posted on the fake pull request, as GitHub would. */
-function applyPosts(p: Project, sha: string, author: Record<string, unknown> = { author_association: "OWNER", user: { login: "sam", type: "User" } }): void {
+function applyPosts(p: Project, sha: string, author: Record<string, unknown> = { author_association: "OWNER", user: { login: "sam", type: "User" } }, file = SCREEN): void {
   const log = p.gh.calls().join("\n");
   const body = /-f body=([\s\S]*?)\n(?=api |$)/.exec(`${log}\n`)?.[1];
   const label = /-f labels\[\]=(\S+)/.exec(log)?.[1];
-  pullRequest(p.gh, sha, [{ filename: SCREEN }], 1, label ? [label] : []);
+  pullRequest(p.gh, sha, [{ filename: file }], 1, label ? [label] : []);
   if (body !== undefined) p.gh.reply(COMMENTS, [[{ body: "an earlier comment", ...author }], [{ body, ...author }]]);
 }
+
+describe("merge-when-green: the review gate", () => {
+  const DOCS = ["docs/cart.md"];
+
+  test("any pull request, with or without design settings, is refused without a code review of its head", () => {
+    for (const design of [DESIGN, null]) {
+      const p = project(design);
+      const head = p.push(DOCS, { reviewed: false });
+      const err = refused(p, p.merge(), "REVIEW_MISSING");
+      expect(err.message).toContain(head);
+      expect(err.fix).toContain("run --role reviewer --brief");
+      expect(err.fix).toContain("roles/reviewer.md");
+      expect(err.fix).toContain(`--branch ${head}`);
+    }
+  });
+
+  test("a reviewer job's PASS on this head merges; a push makes it stale", () => {
+    const p = project();
+    p.push(DOCS, { reviewed: false });
+    const id = p.check("Verdict: PASS HEAD_SHA\nFindings: none.", { role: "reviewer" });
+    const res = p.merge();
+    expect(res.exitCode).toBe(0);
+    expect(res.stderr).toContain(id);
+
+    p.push(DOCS, { reviewed: false });
+    const again = p.merge();
+    expect(again.exitCode).toBe(3);
+    expect(again.stderr).toContain("a new push needs a new one");
+    expect(merges(p).length).toBe(1);
+  });
+
+  test("FAIL, a verdict without the commit, and the old wording are not a pass", () => {
+    const p = project();
+    p.push(DOCS, { reviewed: false });
+    p.check("Verdict: FAIL HEAD_SHA\n- cart.ts:3 high", { role: "reviewer" });
+    refused(p, p.merge(), "REVIEW_FAILED");
+    p.check("Verdict: approve, looks good", { role: "reviewer" });
+    refused(p, p.merge(), "REVIEW_NOT_COUNTED");
+  });
+
+  test("a security review or a builder's PASS is not a code review; a second reviewer role's is, and it cannot write", () => {
+    const p = project();
+    const head = p.push(DOCS, { reviewed: false });
+    p.check(PASS, { role: "security-reviewer" });
+    refused(p, p.merge(), "REVIEW_MISSING");
+    p.git(["checkout", "-q", "main"]);
+    p.check(PASS, { role: "builder" });
+    refused(p, p.merge(), "REVIEW_MISSING");
+    const id = p.check(PASS, { role: "reviewer-2" });
+    expect(p.crew(["status", id]).stdout).toContain(`Head: ${head}\n`);
+    expect(p.git(["worktree", "list"])).toMatch(new RegExp(`${id} .*detached`));
+    expect(p.merge().exitCode).toBe(0);
+  });
+
+  test("a pull request that lacks both says both at once, so the two can run side by side", () => {
+    const p = project();
+    p.push([SCREEN], { reviewed: false });
+    const err = refused(p, p.merge(), "REVIEW_MISSING");
+    expect(err.message).toContain("code review");
+    expect(err.message).toContain("design check");
+    expect(err.fix).toContain("--role reviewer");
+    expect(err.fix).toContain("--role design-check");
+  });
+
+  test("outside a git repository there is no record to read, so nothing merges", () => {
+    const p = project();
+    p.push(DOCS);
+    const res = p.gh.run(["merge-when-green", "12", "--require", "build", "--repo", "acme/shop"]);
+    expect(refused(p, res, "REVIEW_UNREADABLE").fix).toContain("project's repo");
+  });
+
+  test("each gate has its own waiver: a review waiver does not cover the design", () => {
+    const p = project();
+    const head = p.push(DOCS, { reviewed: false });
+    p.crew(["waive", "review", "12", "--quote", QUOTE]);
+    expect(posts(p).join("\n")).toContain("labels[]=review-waived");
+    applyPosts(p, head, undefined, "docs/cart.md");
+    const merged = p.merge();
+    expect(merged.exitCode).toBe(0);
+    expect(merged.stdout).toContain("code review is WAIVED");
+    expect(merged.stdout).toContain(QUOTE);
+
+    applyPosts(p, head);
+    const screen = p.merge();
+    expect(screen.stderr).toContain("DESIGN_CHECK_MISSING");
+    expect(merges(p).length).toBe(1);
+  });
+});
 
 describe("crew waive", () => {
   test("adds the human's words with their date and the label; the merge then goes through and prints the waiver", () => {

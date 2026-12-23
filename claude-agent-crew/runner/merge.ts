@@ -3,6 +3,7 @@
 
 import { type Flags, RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { designGate } from "./design.ts";
+import { type GateOutcome, reviewGate } from "./gate.ts";
 import {
   type GhFn,
   type Sleep,
@@ -331,14 +332,27 @@ function merge(o: MergeOptions, d: MergeDeps, pr: PrView): number {
 
 /**
  * Asks the merge gates and says what they decided, once: a waiver on stdout with the result, the rest on stderr.
- * Throws when one refuses. `said` is what an earlier look already printed.
+ * Throws when one refuses, naming every gate that does. `said` is what an earlier look already printed.
  */
 async function passGates(o: MergeOptions, d: MergeDeps, pr: PrView, said: Set<string>): Promise<void> {
-  for (const gate of [designGate]) {
-    const { note, waived } = await gate({ pr: o.pr, head: pr.head, repo: o.repo }, d);
+  const refusals: CrewCliError[] = [];
+  for (const gate of [reviewGate, designGate]) {
+    let outcome: GateOutcome;
+    try {
+      outcome = await gate({ pr: o.pr, head: pr.head, repo: o.repo }, d);
+    } catch (err) {
+      if (!(err instanceof CrewCliError)) throw err;
+      refusals.push(err);
+      continue;
+    }
+    const { note, waived } = outcome;
     if (!said.has(note)) (waived ? d.print : d.note)(note);
     said.add(note);
   }
+  const [first, ...more] = refusals;
+  if (!first) return;
+  if (more.length === 0) throw first;
+  throw blocked(first.code, refusals.map((r) => `${r.code}: ${r.message}`).join(" "), refusals.map((r) => r.fix).join(" Also: "));
 }
 
 /** `usedBy` says which run already had this commit's one rerun, when an earlier invocation used it. */
@@ -433,7 +447,7 @@ function timedOut(o: MergeOptions, d: MergeDeps, v: Verdict, owed: string[]): Cr
 
 export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<number> {
   const startedAt = d.now();
-  const deadline = startedAt + o.timeoutMs;
+  let deadline = startedAt + o.timeoutMs;
   let expectedHead = o.matchHead ?? "";
   const said = new Set<string>();
   let rerunUsed = false;
@@ -446,7 +460,11 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
     assertRequireUnambiguous(o, pr);
     const v = judge(pr.checks, o.required);
     if (o.dryRun) return dryRun(o, d, pr, v);
-    if (said.size === 0) await passGates(o, d, pr, said); // before the wait: a missing check is said at once
+    if (said.size === 0) {
+      const before = d.now();
+      await passGates(o, d, pr, said); // before the wait: a missing review or design check is said at once
+      deadline += d.now() - before; // the time limit is for the checks
+    }
 
     // After a rerun GitHub can show the old failures for a moment, or not list the check: that is not a second
     // failure and not a pass. A failure that is new (another check, or a new result of the same one) is.

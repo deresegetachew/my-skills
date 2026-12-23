@@ -1628,7 +1628,8 @@ Commands:
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
 merge-when-green waits for a pull request's checks and merges only when every --require check passed
-and, where .claude/crew.json has "design" settings, a changed screen has a design-check PASS for that head.
+and that head has a reviewer's PASS and, for a changed screen where .claude/crew.json has "design" settings,
+a design-check PASS.
 waive records the human's instruction to skip one gate for one head: a comment with their words, and a label.
 ci says why CI is red for a pull request, commit or branch.`);
 }

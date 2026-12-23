@@ -16,6 +16,7 @@
     { "roles": ["design-check"], "skills": ["<the skill for checking screens>"] },
     { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }
   ],
+  "waiveLabels": { "design": "design-waived", "review": "review-waived" },
   "design": {
     "screens": ["apps/*/src/**/*.{tsx,jsx,vue,svelte}", "*.{css,scss}"],
     "designs": "design/"

@@ -23,7 +23,7 @@ and Ponytail prompt ideas.
 | `clean` | Removes worktrees that are safe to remove (see below). |
 | `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
-| `waive design <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
+| `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
@@ -96,6 +96,11 @@ passes `--admin`, so the rule on main still decides.
 - **The head must not move.** `--match-head <sha>` (7 to 40 characters) names it; without the flag the head seen
   first is used. A different head, at the start or on any later look, ends with `HEAD_MOVED` (exit 3), and
   `--match-head-commit` makes GitHub refuse a head that moved in the last moment (`MERGE_FAILED`).
+- **The review gate.** Every pull request needs a code review's PASS for exactly the head being merged, whatever the
+  settings say. It works as the design gate below does, with a job of the role `reviewer` (or `reviewer-<something>`;
+  a `security-reviewer` or another role does not count) and the codes `REVIEW_MISSING`, `REVIEW_RUNNING`,
+  `REVIEW_FAILED`, `REVIEW_NOT_COUNTED` and `REVIEW_UNREADABLE` (also: not in a git repository). A pull request that
+  lacks both a review and a design check is told both at once. The time the gates take is not part of `--timeout`.
 - **The design gate.** Where `.claude/crew.json` has `design` settings (see `project-setup.md`), a pull request that
   changes a screen needs a design-check PASS for exactly this head. It is looked for at the start and again right
   before the merge.
@@ -118,10 +123,10 @@ passes `--admin`, so the rule on main still decides.
 
 ### `waive`
 
-`waive design <pr> --quote "<the human's words>" [--date YYYY-MM-DD]` records that the human told the orchestrator to
+`waive <design|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD]` records that the human told the orchestrator to
 merge without this gate's check. It adds two things to the pull request: a comment with the quote, the day it was
-said (today without `--date`) and the head, and the label `design-waived` (`"waiveLabels": { "design": "..." }` in
-`crew.json` names another). The merge needs both, and the comment must be by a member of the repository or an app.
+said (today without `--date`) and the head, and the label `design-waived` or `review-waived`
+(`waiveLabels` in `crew.json` names others). The merge needs both, and the comment must be by a member of the repository or an app.
 It counts for that head only: after a push the human is asked again. Running it twice adds only what is missing.
 
 A crew job is refused (`WAIVE_NOT_ALLOWED`): the runner sets `CREW_JOB` for every worker, and a folder under
@@ -321,6 +326,6 @@ never removed under it.
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
 `design_first.test.ts` (the same, for the design rule), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
-classifier is tested with), `gate.test.ts` (the design gate and `waive`, with real job records from a fake worker) and
+classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and
 `measure.test.ts` (a stand-in for Playwright; with `CREW_PLAYWRIGHT_FROM=<a folder that has Playwright>` the same
 fixture pages run in a real browser).

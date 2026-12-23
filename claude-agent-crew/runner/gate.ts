@@ -6,13 +6,14 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { CREW_TS, RUNNER_CMD } from "./cli.ts";
 import { type GhFn, type Sleep, asRecord, asString, ghJson, sameCommit } from "./gh.ts";
+import { getRepoRoot } from "./git.ts";
 import { isValidJobId, jobsDir, listJobs, readJob } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
 
 export const CONFIG = ".claude/crew.json";
 const REMOTE_STEP_MS = 120_000;
 
-export type GateName = "design";
+export type GateName = "design" | "review";
 
 interface GateRule {
   /** The start of its error codes. */
@@ -27,6 +28,7 @@ interface GateRule {
 
 export const GATES: Record<GateName, GateRule> = {
   design: { code: "DESIGN_CHECK", what: "design check", role: "design-check", label: "design-waived" },
+  review: { code: "REVIEW", what: "code review", role: "reviewer", label: "review-waived" },
 };
 
 export interface GateInput {
@@ -66,7 +68,7 @@ export function waiveLabel(root: string, gate: GateName): string {
   if (labels === undefined) return GATES[gate].label;
   const known = asRecord(labels);
   const bad = !known || Object.entries(known).some(([k, v]) => !["design", "review"].includes(k) || typeof v !== "string" || v.trim() === "");
-  if (bad) throw refuse("CONFIG_INVALID", `"waiveLabels" in ${file} is not usable.`, 'Write "waiveLabels": { "design": "design-waived" } or remove it.');
+  if (bad) throw refuse("CONFIG_INVALID", `"waiveLabels" in ${file} is not usable.`, 'Write "waiveLabels": { "design": "design-waived", "review": "review-waived" } or remove it.');
   return asString(known[gate]) || GATES[gate].label;
 }
 
@@ -239,4 +241,15 @@ export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d
   const waiver = (await readWaivers(i, gate, d)).find((w) => w.head === i.head);
   if (waiver) return { waived: true, note: `The ${what} is WAIVED for ${i.head} on the human's instruction of ${waiver.date} (recorded by ${waiver.by}): "${waiver.quote}"` };
   throw refuse(refusal.code, `${refusal.message.replace(/ Nothing was merged\.$/, "")} The label "${label}" is on the pull request, but no waiver comment is for this head: a waiver counts for one head only.`, refusal.fix);
+}
+
+/** Every pull request needs a passed code review of the head being merged, whatever the project's settings say. */
+export async function reviewGate(i: GateInput, d: GateDeps): Promise<GateOutcome> {
+  let root: string;
+  try {
+    root = getRepoRoot(process.cwd());
+  } catch {
+    throw refuse("REVIEW_UNREADABLE", "This folder is not in a git repository, so there are no recorded reviews to read.", "Run the command in the project's repo, in the folder its review jobs were started from.");
+  }
+  return passOrWaiver("review", root, i, d, `Pull request ${i.pr} needs a passed code review`);
 }
