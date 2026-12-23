@@ -73,6 +73,13 @@ class Project {
     return head;
   }
 
+  /** The next version of a branch, also while a builder's worktree has it checked out. */
+  next(branch: string): void {
+    const sha = this.git("commit-tree", `${branch}^{tree}`, "-p", branch, "-m", `change ${++this.changes}`);
+    this.git("update-ref", `refs/heads/${branch}`, sha);
+    this.git("push", "-q", "origin", branch);
+  }
+
   crew(args: string[], report = "Status: DONE\nFixed."): Out {
     const p = Bun.spawnSync([process.execPath, CREW_TS, ...args], { cwd: this.repo, env: { ...this.env, CREW_REPORT: report }, stdout: "pipe", stderr: "pipe" });
     const line = p.stderr.toString().trim().split("\n").pop() ?? "";
@@ -90,6 +97,13 @@ class Project {
     return /^Job: (\S+)/m.exec(r.out)?.[1] ?? "";
   }
 
+  /** Two versions of the branch, each with a failed review. */
+  failTwice(branch: string): void {
+    this.review(branch, FAIL);
+    this.next(branch);
+    this.review(branch, FAIL);
+  }
+
   jobs(): string[] {
     return readdirSync(join(this.repo, ".crew", "jobs"));
   }
@@ -100,11 +114,12 @@ class Project {
 }
 
 describe("two failed reviews stop the patching", () => {
-  test("after the second FAIL every builder role is refused on that branch, with the reviews to read, and nothing is left behind", () => {
+  test("after the second failed version every builder role is refused on that branch, with the reviews to read, and nothing is left behind", () => {
     const p = new Project();
     p.push("feat/cart", { from: "main" });
     const first = p.review("feat/cart", FAIL);
     expect(p.run("builder", "feat/cart").code).toBe(0);
+    p.next("feat/cart");
     const second = p.review("origin/feat/cart", FAIL, "design-check-2");
     const before = p.jobs();
 
@@ -120,6 +135,19 @@ describe("two failed reviews stop the patching", () => {
     expect(p.run("builder", "feat/other").code).toBe(0);
   });
 
+  test("a review and a design check that both fail one version are one failed round", () => {
+    const p = new Project();
+    p.push("feat/cart", { from: "main" });
+    p.review("feat/cart", FAIL);
+    p.review("feat/cart", FAIL, "design-check-2");
+    expect(p.run("builder", "feat/cart").code).toBe(0);
+    p.next("feat/cart");
+    p.review("feat/cart", FAIL);
+    const { err } = p.run("builder", "feat/cart");
+    expect(err.code).toBe("TWO_FAILED_REVIEWS");
+    expect(err.message).toContain("2 failed versions");
+  });
+
   test("a PASS in between does not take a FAIL away, and an answer without a verdict is not one", () => {
     const p = new Project();
     p.push("feat/cart", { from: "main" });
@@ -127,6 +155,7 @@ describe("two failed reviews stop the patching", () => {
     p.review("feat/cart", PASS);
     p.review("feat/cart", "Status: BLOCKED\nVerdict: FAIL, could not start the app");
     expect(p.run("builder", "feat/cart").code).toBe(0);
+    p.next("feat/cart");
     p.review("feat/cart", FAIL);
     p.review("feat/cart", PASS);
     expect(p.run("builder", "feat/cart").err.code).toBe("TWO_FAILED_REVIEWS");
@@ -135,8 +164,7 @@ describe("two failed reviews stop the patching", () => {
   test("--new-approach lets a builder start, is recorded and shown in its report, and the count starts again", () => {
     const p = new Project();
     p.push("feat/cart", { from: "main" });
-    p.review("feat/cart", FAIL);
-    p.review("feat/cart", FAIL);
+    p.failTwice("feat/cart");
 
     const r = p.run("builder", "feat/cart", ["--new-approach", "one new owner,\nthe totals move to the API"]);
 
@@ -148,8 +176,10 @@ describe("two failed reviews stop the patching", () => {
     expect(p.crew(["result", id]).out).toBe(`Status: DONE\nNew approach: ${reason}\nFixed.\n`);
     expect(p.crew(["status", id]).out).toContain(`New approach: ${reason}`);
 
+    p.next("feat/cart");
     p.review("feat/cart", FAIL);
     expect(p.run("builder", "feat/cart").code).toBe(0);
+    p.next("feat/cart");
     p.review("feat/cart", FAIL);
     const again = p.run("builder", "feat/cart");
     expect(again.err.code).toBe("TWO_FAILED_REVIEWS");
@@ -168,8 +198,7 @@ describe("two failed reviews stop the patching", () => {
     const p = new Project();
     p.push("feat/cart", { from: "main" });
     const id = /^Job: (\S+)/m.exec(p.run("builder", "feat/cart").out)?.[1] ?? "";
-    p.review("feat/cart", FAIL);
-    p.review("feat/cart", FAIL);
+    p.failTwice("feat/cart");
     expect(p.crew(["start", "--role", "builder", "--brief", join(p.root, "brief.md"), "--continue", id]).err.code).toBe("TWO_FAILED_REVIEWS");
   });
 
@@ -195,12 +224,13 @@ describe("reviews started by commit, as the merge gate asks", () => {
     expect(p.run("builder", "feat/cart").err.code).toBe("TWO_FAILED_REVIEWS");
   });
 
-  test("a branch stacked on a failed one starts with no FAIL of its own", () => {
+  test("a branch stacked on a failed one does not count that one's FAIL", () => {
     const p = new Project();
-    const head = p.push("feat/one", { from: "main" });
+    p.push("feat/one", { from: "main" });
+    p.failTwice("feat/one");
+    const head = p.push("feat/one");
     p.review(head, FAIL);
-    p.review(head, FAIL);
-    p.push("feat/two", { from: "feat/one" });
+    p.review(p.push("feat/two", { from: "feat/one" }), FAIL);
     expect(p.run("builder", "feat/two").code).toBe(0);
     expect(p.run("builder", "feat/one").err.code).toBe("TWO_FAILED_REVIEWS");
   });
@@ -209,6 +239,7 @@ describe("reviews started by commit, as the merge gate asks", () => {
 describe("jobs on another machine", () => {
   /** An ssh that logs each command and plays the remote runner; the review it runs says FAIL. */
   function remote(p: Project, head: string): () => string[] {
+    writeFileSync(join(p.root, "head"), head);
     const log = join(p.root, "ssh.log");
     p.script("ssh", `cmd="\${@: -1}"
 printf '%s\\n' "$cmd" | tr '\\n' ' ' >> "${log}"; echo >> "${log}"
@@ -216,9 +247,9 @@ printf '%s\\n' "$cmd" | tr '\\n' ' ' >> "${log}"; echo >> "${log}"
 case "$cmd" in
 *"'start'"*) n=$(cat "${p.root}/n" 2>/dev/null || echo 0); echo $((n + 1)) > "${p.root}/n"
   role=reviewer-far; case "$cmd" in *builder-far*) role=builder-far;; esac
-  echo "Started job $role-$n (role: $role, machine: local, branch: feat/cart)"; echo "Head: ${head}";;
-*"'status'"*) printf 'Status: done\\nHead: ${head}\\n';;
-*"'result'"*) printf 'Verdict: FAIL ${head}\\n';;
+  echo "Started job $role-$n (role: $role, machine: local, branch: feat/cart)"; echo "Head: $(cat "${p.root}/head")";;
+*"'status'"*) printf 'Status: done\\nHead: %s\\n' "$(cat "${p.root}/head")";;
+*"'result'"*) printf 'Verdict: FAIL %s\\n' "$(cat "${p.root}/head")";;
 esac`);
     return () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
   }
@@ -228,6 +259,8 @@ esac`);
     const p = new Project();
     const calls = remote(p, p.push("feat/cart", { from: "main" }));
     start(p, "reviewer-far");
+    p.next("feat/cart");
+    writeFileSync(join(p.root, "head"), p.git("rev-parse", "feat/cart"));
     start(p, "reviewer-far");
 
     expect(start(p, "builder").err.code).toBe("TWO_FAILED_REVIEWS");
@@ -250,8 +283,7 @@ esac`);
   test("the reason reaches a builder there, and later builders there get the one that holds", () => {
     const p = new Project();
     const calls = remote(p, p.push("feat/cart", { from: "main" }));
-    p.review("feat/cart", FAIL);
-    p.review("feat/cart", FAIL);
+    p.failTwice("feat/cart");
     expect(start(p, "builder-far").err.code).toBe("TWO_FAILED_REVIEWS");
     expect(calls()).toEqual([]);
 

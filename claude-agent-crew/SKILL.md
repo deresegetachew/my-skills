@@ -101,8 +101,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    head. Repeating a mistake in
    the lessons file is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh
    builder on the same branch, with a brief listing only the findings to fix. After fixes, a cheap model rechecks only
-   the high findings, as a `reviewer` job on the new head; it is not a full new review. After two failed reviews or
-   design checks on a branch, `start` refuses another builder there until the approach changes
+   the high findings, as a `reviewer` job on the new head; it is not a full new review. After two versions of a
+   branch failed a review or design check, `start` refuses another builder there until the approach changes
    (`--new-approach "<new owner, new design or split>"`).
 7. **Audit** changes to safety rules, gates, money and data that must never change: the `auditor` tries to break
    them; check each break is real; each real break becomes a failing test plus a fix task; audit again until
