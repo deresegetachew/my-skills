@@ -31,6 +31,13 @@ key back, so nobody copies secrets.
    `"brief-check": { "worker": "claude", "model": "<a cheap model>", "agent": "reviewer" }`.
    A `claude` role may also set `"maxTurns"` (a whole number) and `"maxBudgetUsd"` (dollars) to cap each job, passed
    as `claude --max-turns` and `--max-budget-usd`; a job that hits a cap stops and its result says so.
+   `"design"` turns on the design gate of `crew merge-when-green`: `screens`, the globs of files that change what a
+   user sees; `designs`, where the boards are; and optionally `ignore`, the globs that are not screens (the default
+   is tests: `*.{test,spec,cy}.*` and the folders `__tests__`, `tests`, `test`, `e2e`). A glob without `/` matches
+   the file name in any folder. Commit it: the gate also reads the copy on origin's default branch, so editing the
+   local file does not turn it off. Leave `design` out when the project has no screens. The `design-check` role
+   needs a shell and a browser: a `claude` role has a shell, agy's own `design-check` agent has not, so on agy set
+   `"agent": "journey-tester"`. Install the project's Playwright browser on that role's machine.
 5. `.crew/` in `.git/info/exclude`.
 6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40
    lines; and one line in the project's CLAUDE.md telling every agent to read it first.

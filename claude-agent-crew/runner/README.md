@@ -23,13 +23,15 @@ and Ponytail prompt ideas.
 | `clean` | Removes worktrees that are safe to remove (see below). |
 | `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
+| `waive design <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
 Job ids contain only letters, digits, `_` and `-`; anything else is refused (`INVALID_JOB_ID`).
 
-These three exist so the orchestrator calls one tested command instead of typing the same shell loop again and
-again. Each file holds one command: `run.ts`, `merge.ts`, `ci.ts`; `cli.ts` has the flag parsing they share and
+`run`, `merge-when-green` and `ci` exist so the orchestrator calls one tested command instead of typing the same shell loop again and
+again. Each file holds one command: `run.ts`, `merge.ts`, `waive.ts`, `ci.ts`; `gate.ts` has what the merge gates share and `design.ts` the
+design gate; `cli.ts` has the flag parsing they share and
 `gh.ts` the one function every `gh` call goes through.
 
 ### `run`
@@ -93,11 +95,41 @@ passes `--admin`, so the rule on main still decides.
 - **The head must not move.** `--match-head <sha>` (7 to 40 characters) names it; without the flag the head seen
   first is used. A different head, at the start or on any later look, ends with `HEAD_MOVED` (exit 3), and
   `--match-head-commit` makes GitHub refuse a head that moved in the last moment (`MERGE_FAILED`).
+- **The design gate.** Where `.claude/crew.json` has `design` settings (see `project-setup.md`), a pull request that
+  changes a screen needs a design-check PASS for exactly this head. It is looked for at the start and again right
+  before the merge.
+  - *What counts as a pass:* a finished job of the role `design-check` (or `design-check-<something>`) in this
+    folder's `.crew/jobs`, whose recorded `Head` is the pull request's head and whose report starts with
+    `Verdict: PASS <full sha>` of that head. The runner writes `Head` when it creates the job's worktree, and does
+    not count a job that moved its checkout or changed tracked files. The newest finished check decides. A
+    remote job is asked for on its own machine, whose copy of this skill must be as new. No command records a pass.
+  - *Refusals* (exit 3, with the command to run next): `DESIGN_CHECK_MISSING` (none, or only of an older head),
+    `DESIGN_CHECK_RUNNING`, `DESIGN_CHECK_FAILED`, `DESIGN_CHECK_NOT_COUNTED`, and when something cannot be read
+    `DESIGN_CHECK_UNREADABLE`, `DESIGN_FILES_INCOMPLETE`, `GH_FAILED` or `CONFIG_INVALID`.
+  - *No settings, no gate:* stderr then says `No design gate: ...`. Run it in the project's repo, in the folder the
+    design checks were started from.
+  - *The human can waive it* with `waive` (below). The waiver is printed with the merge's result.
 - A draft, closed or merged pull request is not merged (`PR_IS_DRAFT`, `PR_NOT_OPEN`).
 - **Timeout**: exit 5 (`CHECKS_TIMEOUT`), with a `Still pending: ...` line.
 - **On merge** it prints `Merged #<pr> (<method>) at <sha>` and exits 0.
 - **`--dry-run`** looks once and says what it would do and why, without rerunning or merging: exit 0 would merge,
   2 would wait or rerun, 3 would stop.
+
+### `waive`
+
+`waive design <pr> --quote "<the human's words>" [--date YYYY-MM-DD]` records that the human told the orchestrator to
+merge without this gate's check. It adds two things to the pull request: a comment with the quote, the day it was
+said (today without `--date`) and the head, and the label `design-waived` (`"waiveLabels": { "design": "..." }` in
+`crew.json` names another). The merge needs both, and the comment must be by a member of the repository or an app.
+It counts for that head only: after a push the human is asked again. Running it twice adds only what is missing.
+
+A crew job is refused (`WAIVE_NOT_ALLOWED`): the runner sets `CREW_JOB` for every worker, and a folder under
+`.crew/worktrees/` is refused too.
+
+**What the gates cannot prevent.** They stop a forgotten check, not a forged one. The orchestrator and local workers
+run as one OS user, and the builder's GitHub token may comment and label. So any of them could write a record in
+`.crew/jobs`, brief a checker to say PASS, unset `CREW_JOB`, post the label and comment by hand, invent a quote, or
+merge with `gh pr merge`. A person can check afterwards: the comment, its author and the job's log stay.
 
 ### `ci`
 
@@ -128,6 +160,23 @@ whether a rerun has already been used (an attempt above 1). The exit code is 0 w
 when CI is red; a `gh` answer that fails or is empty is an error (exit 3), never "nothing failed". A job log that
 cannot be read is still listed, with the reason. `--json` prints `{target, sha, runs, jobs, summary}`.
 
+### `measure`
+
+`bun <skill>/runner/measure.ts --board <file or URL> --build <URL or file> --map <json> [--size 1280x800 ...]
+[--out <dir>] [--project <dir>] [--state <file>] [--tolerance 1]` is a separate script for the design check. It opens
+both pages in the Chromium of the project's own Playwright (found from `--project`, default the current folder;
+`--state` is a Playwright storage state, for a signed-in page) and prints, for each element and size, a table: width,
+height, the gap to its visual container on all four sides, whether it is cut off, then the computed style; and it
+saves a zoomed crop pair. The map is a list of selectors:
+
+```json
+[{ "name": "Send", "board": ".send", "build": "[aria-label=Send]" }]
+```
+
+The container is the nearest painted box behind the element's centre, which need not be its parent; add
+`"in": { "board": "...", "build": "..." }` to name it. Exit 0: nothing differs; 3: something does; 1: it could not
+measure. It does not check alignment between neighbours, and it only knows the elements the map names.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -135,7 +184,7 @@ cannot be read is still listed, with the reason. `--json` prints `{target, sha, 
 | 0 | done / command succeeded |
 | 1 | usage or runner error (JSON `{code, message, fix}` on stderr) |
 | 2 | still running (`wait` or `run` timed out, `result` called too early); `merge-when-green --dry-run`: would wait or rerun |
-| 3 | job failed (`error`); `merge-when-green`: not merged (failed, missing check, moved head, `gh` failing); `ci`: `gh` failing |
+| 3 | job failed (`error`); `merge-when-green`: not merged (failed, missing check, moved head, design gate, `gh` failing); `ci`: `gh` failing |
 | 4 | job canceled |
 | 5 | needs attention: resumable timeout, the printed `Next:` command continues it; `merge-when-green`: timed out with checks still pending |
 
@@ -209,4 +258,6 @@ never removed under it.
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
-classifier is tested with).
+classifier is tested with), `gate.test.ts` (the design gate and `waive`, with real job records from a fake worker) and
+`measure.test.ts` (a stand-in for Playwright; with `CREW_PLAYWRIGHT_FROM=<a folder that has Playwright>` the same
+fixture pages run in a real browser).
