@@ -14,7 +14,6 @@ My reusable skills for Claude Code, kept in one place so every project can use t
 | **study-notes** | Builds and fills an Astro site for study notes. |
 | **saas-launch-playbook** | What worked taking a SaaS to staging and toward its first payment: hosting, Cloudflare, Terraform, secrets, email, Stripe and tax, CI, costs. |
 | **requirements-flows** | Requirements as flows: interview for every case and edge case, then one commentable page with sequence diagrams, decision flows and a cases table per step. |
-| **skill-router** | Finds which of the skills already installed fits a task, with one local command, so a session reads that one and ignores the rest. Needs claude-agent-crew installed. |
 | **design** | The design process from idea to done: settle the business first, brief, wide round, reviews by buyer panels that skim, then iterate with the owner's page comments to a target score. |
 
 <br>
