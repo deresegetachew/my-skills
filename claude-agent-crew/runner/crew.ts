@@ -40,6 +40,7 @@ import {
   writeJob,
 } from "./store.ts";
 import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefusal } from "./skills.ts";
+import { SKILLS_USAGE, cmdSkills } from "./skills_cmd.ts";
 import { CrewCliError, type JobRecord, type JobStatus } from "./types.ts";
 import {
   assertWorkerSupported,
@@ -928,6 +929,8 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       return 4;
     }
 
+    // `crew skills find`, run by the worker, must not bring back a skill this job goes without.
+    process.env.CREW_WITHOUT_SKILLS = job.skills?.without.join(",") ?? "";
     const proc = Bun.spawn([isClaude ? "claude" : "agy", ...workerArgs], {
       cwd: job.worktree,
       stdin: isClaude ? new Blob([briefText]) : "ignore",
@@ -1625,13 +1628,15 @@ Commands:
   ${MERGE_USAGE}
   ${WAIVE_USAGE}
   ${CI_USAGE}
+  ${SKILLS_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
 merge-when-green waits for a pull request's checks and merges only when every --require check passed
 and that head has a reviewer's PASS and, for a changed screen where .claude/crew.json has "design" settings,
 a design-check PASS.
 waive records the human's instruction to skip one gate for one head: a comment with their words, and a label.
-ci says why CI is red for a pull request, commit or branch.`);
+ci says why CI is red for a pull request, commit or branch.
+skills finds an installed skill, shows what a job would get, and reports broken or unused ones.`);
 }
 
 /** Commands that only talk to GitHub: they need no crew repository around them. */
@@ -1671,6 +1676,7 @@ async function main(): Promise<number> {
     "merge-when-green",
     "waive",
     "ci",
+    "skills",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1687,6 +1693,8 @@ async function main(): Promise<number> {
 
   const github = await runGithubCommand(command, rest);
   if (github !== null) return helpOr(github);
+
+  if (command === "skills") return cmdSkills(rest);
 
   const repoRoot = getRepoRoot(process.cwd());
   switch (command) {

@@ -99,6 +99,7 @@ function fakeWorker(t: Env, transcript: string): void {
     `#!/usr/bin/env bash
 printf '%s\\0' "$@" > "${t.root}/args"
 cat > "${t.root}/stdin"
+printf '%s' "$CREW_WITHOUT_SKILLS" > "${t.root}/without"
 while [ $# -gt 0 ]; do [ "$1" = --session-id ] && sid=$2; shift; done
 if [ -s "${t.root}/transcript" ]; then
   mkdir -p "$HOME/.claude/projects/p" && sed "s#WT#$PWD#g" "${t.root}/transcript" > "$HOME/.claude/projects/p/$sid.jsonl"
@@ -199,6 +200,7 @@ describe("skill routes", () => {
     expect(given(none.record)).toEqual([]);
     expect(none.out).toContain("Skills: none");
     expect(none.args).toContain("Skill"); // the others are hidden even when nothing is routed
+    expect(none.prompt).toContain("skills find"); // and can still be found
   });
 
   test("a path route uses the branch's changed files, and --paths replaces both", () => {
@@ -360,6 +362,7 @@ describe("--without-skill", () => {
     expect(given(r.record)).toEqual(["screen-check"]);
     expect(r.prompt).not.toContain("api-style");
     expect(r.out).toContain("without api-style");
+    expect(readFileSync(join(t.root, "without"), "utf8")).toBe("api-style"); // so `skills find` leaves it out too
     expect(lastUsage(t).skills?.without).toEqual(["api-style"]);
     const typo = start(t, "builder", "Go.\n", ["--without-skill", "api-stile"]);
     expect(typo.err?.code).toBe("SKILL_NOT_ROUTED");

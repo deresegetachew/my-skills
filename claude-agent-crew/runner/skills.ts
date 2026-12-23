@@ -4,10 +4,13 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { CREW_TS } from "./cli.ts";
 import { canonicalizePath, remoteDefaultBranch, runGit, type WorktreeAssignment } from "./git.ts";
 import { CrewCliError, type JobSkill, type JobSkills, type SkillRoute } from "./types.ts";
 
 const SUBMODULE_TIMEOUT_MS = 120_000;
+/** Whole paths: the worker runs it in its own worktree, where bun may not be on PATH. */
+const FIND_CMD = `'${process.execPath}' '${CREW_TS}' skills find`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -132,7 +135,7 @@ export function skillVersion(dir: string): string | null {
   return tree.stdout.slice(0, 12) + (changed ? "-changed" : "");
 }
 
-function readableSkill(worktree: string, name: string, why: string): JobSkill {
+export function readableSkill(worktree: string, name: string, why: string): JobSkill {
   const dir = skillDir(worktree, name);
   const path = join(dir, "SKILL.md");
   try {
@@ -251,9 +254,12 @@ export function describeSkills(skills: JobSkills): string {
 
 /** The brief with the job's skills named above it: files to read, not pasted text. */
 export function briefWithSkills(brief: string, skills: JobSkills | undefined): string {
-  if (!skills || skills.given.length === 0) return brief;
-  const files = skills.given.map((s) => `- ${s.path}`).join("\n");
-  return `Read these files in full first. They hold the rules for this job; where one points at another file your task needs, read that too.\n${files}\n\n${brief}`;
+  if (!skills) return brief;
+  const files = skills.given.map((s) => `- ${s.path}\n`).join("");
+  const read = files
+    ? `Read these files in full first. They hold the rules for this job; where one points at another file your task needs, read that too.\n${files}`
+    : "";
+  return `${read}If the task needs a skill beyond that, find it with \`${FIND_CMD} <words>\` and read the one file that fits; no other list is complete.\n\n${brief}`;
 }
 
 function toolCalls(transcript: string): Array<{ id: string; name: string; input: Record<string, unknown> }> {

@@ -36,6 +36,7 @@ key back, so nobody copies secrets.
    route has `skills`, and optionally `roles` and `paths` (globs); replace the placeholders of the example, or leave
    the key out to keep every installed skill listed to every worker. Route every skill the project's work depends on:
    the others are hidden. Say in CLAUDE.md where a rule lives as a file path, not as "use skill X".
+   `crew skills check` lists skills that cannot be read, that no route names, or that are too long; run it here.
    `"design"` turns on the design gate of `crew merge-when-green`: `screens`, the globs of files that change what a
    user sees; `designs`, where the boards are; and optionally `ignore`, the globs that are not screens (the default
    is tests: `*.{test,spec,cy}.*` and the folders `__tests__`, `tests`, `test`, `e2e`). A glob without `/` matches
