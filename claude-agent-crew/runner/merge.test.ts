@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { type FakeGh, makeFakeGh } from "./gh_fake.ts";
 
 const HEAD = "1111111111111111111111111111111111111111";
@@ -12,6 +14,14 @@ afterEach(() => {
 function fake(): FakeGh {
   const gh = makeFakeGh();
   fakes.push(gh);
+  // Every merge needs a passed code review of its head: these tests are about the checks, so both heads have one.
+  Bun.spawnSync(["git", "init", "-q", gh.dir]);
+  mkdirSync(join(gh.dir, ".crew", "jobs"), { recursive: true });
+  for (const head of [HEAD, OTHER]) {
+    const id = `reviewer-${head.slice(0, 8)}`;
+    const job = { id, role: "reviewer", remotePath: null, head, headProblem: null, start: "2026-12-20T09:00:00Z", status: "done", resultText: `Verdict: PASS ${head}` };
+    writeFileSync(join(gh.dir, ".crew", "jobs", `${id}.json`), JSON.stringify(job));
+  }
   return gh;
 }
 
