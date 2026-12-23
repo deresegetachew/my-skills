@@ -25,7 +25,7 @@ function isFile(path: string): boolean {
   }
 }
 
-function isBuilder(roles: string[]): boolean {
+export function isBuilder(roles: string[]): boolean {
   return roles.some((r) => /^builder(-|$)/.test(r));
 }
 

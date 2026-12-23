@@ -14,7 +14,7 @@ and Ponytail prompt ideas.
 
 | Command | What it does |
 | --- | --- |
-| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
+| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
@@ -22,7 +22,7 @@ and Ponytail prompt ideas.
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
-| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
+| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
@@ -203,6 +203,7 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 - `.crew/worktrees/`: one worktree per builder branch, one detached worktree per read-only job (reviewers etc.).
 - `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
   machine that ran the job.
+- `.crew/results.jsonl`: one line per merge made with `merge-when-green`.
 - `.crew/start.lock/`: held by `start` and `clean`. It holds the owner pid; a lock is only taken over when
   that pid is dead, never because it is old.
 
@@ -299,6 +300,27 @@ design gate of `merge-when-green` reads; without it nothing here happens.
   the job, and the worker is told to stop if the look has to change.
 - **Not checked** when neither the brief nor the branch names a path: `start` then says so.
 
+## Two failed reviews
+
+After the second version of a branch that failed a code review or design check, `start` refuses a builder there
+(`TWO_FAILED_REVIEWS`, exit 1) until the approach changes and `--new-approach "<what changed>"` says how. The reason
+is stored with the job, and `status` and `result` show it.
+
+- **What counts**: each head with a finished job of the role `reviewer` or `design-check` (or one with a suffix, as for
+  the merge gates) whose first line is `Verdict: FAIL <full sha>`. A review and a design check that both fail the same
+  head are one failed round. A later PASS takes none away.
+- **Which branch**: written in the review's record when it starts (`reviewOf`), and printed as `Review of:`. It
+  is the branch `--branch` names. For a commit it is the branch on origin whose tip is that
+  commit at that moment. When there is none, or more than one, `start` says the review will not count; `--of <branch>`
+  says which it is. A review started without `--branch` names no version and does not count.
+- **The count starts again** with a builder job that has `--new-approach`, and with a merge of that branch by
+  `merge-when-green`, which records it in `.crew/results.jsonl`. A merge made another way is not seen.
+- **Who**: builders only (`builder`, `builder-<something>`, or a role that runs such an agent), with `--continue` too.
+- **Other machines**: the machine that starts the jobs counts. It keeps a review's verdict when `wait`, `status`,
+  `result` or `run` first shows it finished. Only a finished review of this branch that nobody has looked at is asked
+  for. When that fails, the start is refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
+  The other machine's copy of this skill must be as new.
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -339,7 +361,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

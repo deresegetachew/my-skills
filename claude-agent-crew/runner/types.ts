@@ -145,6 +145,12 @@ export interface JobRecord {
   skills?: JobSkills;
   /** Absent when nothing asked for a design. */
   design?: JobDesign;
+  /** The reason given with --new-approach: what changed after failed reviews. */
+  newApproach?: string;
+  /** A code review or design check: the branch it is of, written down when it started; absent when that was not known. */
+  reviewOf?: string;
+  /** A review on another machine: the first line of its report, kept once this machine has seen it. */
+  verdict?: string;
   resultText: string | null;
   error: CrewErrorPayload | null;
 }

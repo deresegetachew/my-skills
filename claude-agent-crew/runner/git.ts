@@ -458,6 +458,28 @@ function fetchRemote(repoRoot: string, remote: string): void {
   );
 }
 
+/**
+ * The branches a job's `--branch` stands for: itself when it names one, else those whose tip on the remote is that commit
+ * now. The remote is asked, because refs fetched earlier may be old or of deleted branches. Empty when none is known.
+ */
+export function branchesAt(repoRoot: string, given: string): string[] {
+  const name = given.replace(/^refs\/heads\/|^(refs\/remotes\/)?origin\//, "");
+  if (name !== "HEAD" && (hasRef(repoRoot, `refs/heads/${name}`) || hasRef(repoRoot, `refs/remotes/${CREW_REMOTE}/${name}`))) return [name];
+  const sha = commitOf(repoRoot, given) || given;
+  const heads = Bun.spawnSync(["git", "ls-remote", "--heads", CREW_REMOTE], {
+    cwd: repoRoot,
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: FETCH_TIMEOUT_MS,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  return heads.stdout.toString().split("\n").flatMap((line) => {
+    const [tip, ref = ""] = line.split("\t");
+    const branch = ref.replace("refs/heads/", "");
+    return branch && (tip === sha || branch === name) ? [branch] : [];
+  });
+}
+
 /** The commit a worktree has checked out; "" when git cannot say. */
 export function headOf(worktree: string): string {
   return commitOf(worktree, "HEAD");

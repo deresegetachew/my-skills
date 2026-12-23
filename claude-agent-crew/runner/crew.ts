@@ -9,9 +9,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { isAbsolute, join, resolve } from "node:path";
 import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
+import { readVerdict } from "./gate.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
+import { assertRoundsLeft, reviewedBranch } from "./rounds.ts";
 import { WAIVE_USAGE, cmdWaive } from "./waive.ts";
 import {
   type CleanResult,
@@ -43,6 +45,7 @@ import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefu
 import { SKILLS_USAGE, cmdSkills } from "./skills_cmd.ts";
 import { CrewCliError, type JobRecord, type JobStatus } from "./types.ts";
 import {
+  COUNTED_ENV,
   assertWorkerSupported,
   buildAgyArgs,
   buildClaudeArgs,
@@ -338,6 +341,16 @@ function runSsh(
   return { exitCode: res.exitCode, stdout: Buffer.from(res.stdout ?? ""), stderr: Buffer.from(res.stderr ?? "") };
 }
 
+/** The line `status` and `wait` print for a finished review, so the machine that started it keeps its verdict. */
+function printVerdict(job: JobRecord): void {
+  const verdict = job.status === "done" ? readVerdict(job.resultText ?? "") : null;
+  if (verdict) console.log(`Verdict: ${verdict.pass ? "PASS" : "FAIL"} ${verdict.sha}`);
+}
+
+function remoteVerdict(job: JobRecord, out: string): string | undefined {
+  return /^Verdict: .+$/m.exec(out)?.[0] ?? job.verdict;
+}
+
 const REMOTE_STATUSES: readonly JobStatus[] = ["running", "done", "error", "canceled", "attention"];
 
 /** Applies the output of a remote `status <id>` to the local record. Returns the updated record, or null. */
@@ -350,6 +363,7 @@ function applyRemoteStatusOutput(repoRoot: string, raw: JobRecord, out: string):
     ...raw,
     status,
     conversationId: convMatch?.[1] ?? raw.conversationId,
+    verdict: remoteVerdict(raw, out),
     end: status === "running" ? null : (raw.end ?? new Date().toISOString()),
   };
   writeJob(repoRoot, updated);
@@ -411,10 +425,10 @@ function syncRemoteJobStatus(repoRoot: string, job: JobRecord, exitCode: number)
 async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   const { flags, help } = parseFlags(args, {
     booleanFlags: ["local"],
-    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design"],
+    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design", "new-approach", "of"],
     listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
-    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]`,
+    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]`,
   });
   if (help) {
     printHelp();
@@ -494,6 +508,14 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
     );
   }
 
+  const continued = continueId && isValidJobId(continueId) ? readJob(repoRoot, continueId) : null;
+  const given = branch ?? continued?.branch ?? undefined;
+  const counted = process.env[COUNTED_ENV] !== undefined;
+  delete process.env[COUNTED_ENV]; // not for the worker
+  const asked = stringFlag(flags, "new-approach");
+  const newApproach = counted ? asked : assertRoundsLeft({ repoRoot, roles: [role, roleConfig.agent ?? role], branch: given, newApproach: asked });
+  const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of") ?? continued?.reviewOf });
+
   if (!forceLocal && machineTarget !== "local") {
     if (!existsSync(briefPath)) {
       throw new CrewCliError(
@@ -543,6 +565,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
         ...withoutSkills.flatMap((s) => ["--without-skill", s]),
         ...designs.flatMap((d) => ["--design", d]),
         ...(noDesign === undefined ? [] : ["--no-design", noDesign]),
+        ...(newApproach === undefined ? [] : ["--new-approach", newApproach]),
       ],
     });
     const res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget });
@@ -599,12 +622,15 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       continuedFrom: continueId ?? null,
       logFile: "",
       stdoutFile: "",
+      newApproach,
+      reviewOf: review.branch,
       resultText: null,
       error: null,
     };
     writeJob(repoRoot, remoteJobRecord);
 
     console.log(`Started remote job on ${machineName} (${remotePath}):\n${localizeNext(out)}`);
+    if (review.line) console.log(review.line);
     return 0;
   }
 
@@ -694,6 +720,8 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       logFile,
       stdoutFile,
       ...inputs,
+      newApproach,
+      reviewOf: review.branch,
       resultText: null,
       error: null,
     };
@@ -781,6 +809,8 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   if (assignment.notice) console.log(assignment.notice);
   if (skills) console.log(describeSkills(skills));
   if (design) console.log(describeDesign(design, assignment.worktree));
+  if (newApproach) console.log(`New approach: ${newApproach}`);
+  if (review.line) console.log(review.line);
   if (current.head) console.log(`Head: ${current.head}`);
   console.log(`Next: ${RUNNER_CMD} wait ${jobId}`);
   return 0;
@@ -1157,7 +1187,7 @@ async function cmdWait(repoRoot: string, args: string[]): Promise<number> {
     process.stdout.write(localizeNext(res.stdout.toString()));
     process.stderr.write(res.stderr);
     const code = res.exitCode;
-    syncRemoteJobStatus(repoRoot, job, code);
+    syncRemoteJobStatus(repoRoot, { ...job, verdict: remoteVerdict(job, res.stdout.toString()) }, code);
     return code;
   }
 
@@ -1193,6 +1223,7 @@ async function cmdWait(repoRoot: string, args: string[]): Promise<number> {
       console.log(`Log: ${job.logFile}`);
       break;
   }
+  printVerdict(job);
   return code;
 }
 
@@ -1243,10 +1274,12 @@ function cmdStatus(repoRoot: string, args: string[]): number {
   console.log(`Machine: ${job.machine}`);
   if (job.branch) console.log(`Branch: ${job.branch}`);
   if (job.head) console.log(`Head: ${job.head}${job.headProblem ? ` (${job.headProblem})` : ""}`);
+  if (job.newApproach) console.log(`New approach: ${job.newApproach}`);
   console.log(`Worktree: ${job.worktree}`);
   if (job.conversationId) console.log(`Conversation: ${job.conversationId}`);
   console.log(`Start: ${job.start}`);
   if (job.end) console.log(`End: ${job.end} (exit ${job.exit ?? "?"})`);
+  printVerdict(job);
   if (job.status === "running") {
     console.log(`Next: ${RUNNER_CMD} wait ${job.id}`);
   } else if (job.status === "done") {
@@ -1299,7 +1332,8 @@ function cmdResult(repoRoot: string, args: string[]): number {
     process.stdout.write(localizeNext(res.stdout.toString()));
     process.stderr.write(res.stderr);
     const code = res.exitCode;
-    syncRemoteJobStatus(repoRoot, raw, code);
+    const verdict = code === 0 ? (res.stdout.toString().trim().split("\n", 1)[0] ?? "") : raw.verdict;
+    syncRemoteJobStatus(repoRoot, { ...raw, verdict }, code);
     return code;
   }
 
@@ -1325,14 +1359,12 @@ function cmdResult(repoRoot: string, args: string[]): number {
   }
 
   const text = (job.resultText ?? "").trim();
-  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
-  if (/^(Status|Verdict):\s*\S+/i.test(firstLine)) {
-    console.log(text);
-  } else {
-    const label = job.status === "attention" ? "ATTENTION" : "DONE";
-    console.log(`Status: ${label}`);
-    if (text) console.log(text);
-  }
+  const [firstLine = "", ...rest] = text.split("\n");
+  const labelled = /^(Status|Verdict):\s*\S+/i.test(firstLine.replace(/[*`]/g, ""));
+  console.log(labelled ? firstLine : `Status: ${job.status === "attention" ? "ATTENTION" : "DONE"}`);
+  if (job.newApproach) console.log(`New approach: ${job.newApproach}`);
+  const body = labelled ? rest.join("\n") : text;
+  if (body) console.log(body);
   if (job.status === "attention") {
     console.log(`\nNext: ${formatContinueCmd(job)}`);
     return 5;
@@ -1617,7 +1649,7 @@ function printHelp(): void {
   console.log(`Usage: ${RUNNER_CMD} <command>
 
 Commands:
-  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"]
+  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]
   wait <job-id> [--timeout 10m]
   status [job-id]
   result <job-id>

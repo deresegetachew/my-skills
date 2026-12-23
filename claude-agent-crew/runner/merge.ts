@@ -15,6 +15,7 @@ import {
   repoArgs,
   sameCommit,
 } from "./gh.ts";
+import { recordMerge } from "./results.ts";
 import { parseDurationMs } from "./store.ts";
 import { CrewCliError } from "./types.ts";
 
@@ -327,6 +328,7 @@ function merge(o: MergeOptions, d: MergeDeps, pr: PrView): number {
     );
   }
   d.print(`Merged #${pr.number || o.pr} (${o.method}) at ${pr.head}`);
+  recordMerge(o.pr, pr.branch, pr.head, d.note);
   return 0;
 }
 

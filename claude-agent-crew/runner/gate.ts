@@ -148,7 +148,7 @@ export async function readWaivers(i: { pr: string; repo?: string }, gate: GateNa
 
 // --- the recorded jobs ---
 
-function hasRole(role: string, gate: GateName): boolean {
+export function hasRole(role: string, gate: GateName): boolean {
   return role === GATES[gate].role || role.startsWith(`${GATES[gate].role}-`);
 }
 
@@ -160,7 +160,7 @@ interface Seen {
 }
 
 /** A finished job as recorded. A remote job is asked for on the machine that ran it, through `status` and `result`. */
-function look(root: string, job: JobRecord, rule: GateRule): Seen {
+export function look(root: string, job: JobRecord, rule: GateRule): Seen {
   if (job.remotePath === null) {
     return { state: job.status, head: `${job.head ?? "none recorded"}${job.headProblem ? ` (${job.headProblem})` : ""}`, report: job.resultText ?? "" };
   }
@@ -175,7 +175,7 @@ function look(root: string, job: JobRecord, rule: GateRule): Seen {
   return { state, head: /^Head: (.*)$/m.exec(status)?.[1] ?? "none recorded", report: state === "done" ? ask("result") : "" };
 }
 
-function assertRecordsReadable(root: string, gate: GateName): void {
+export function assertRecordsReadable(root: string, gate: GateName): void {
   if (!existsSync(jobsDir(root))) return;
   for (const name of readdirSync(jobsDir(root))) {
     const id = name.replace(/\.json$/, "");
@@ -188,7 +188,7 @@ function assertRecordsReadable(root: string, gate: GateName): void {
 }
 
 /** The line of a report that counts: "Verdict: PASS <sha>", the first line, and nothing after the sha. */
-function readVerdict(report: string): { pass: boolean; sha: string } | null {
+export function readVerdict(report: string): { pass: boolean; sha: string } | null {
   const first = (report.trimStart().split(/\r?\n/, 1)[0] ?? "").replace(/[*`]/g, "").trim();
   const m = /^Verdict:\s*(PASS|FAIL)\s+([0-9a-f]{40})\.?$/i.exec(first);
   return m ? { pass: m[1]?.toUpperCase() === "PASS", sha: (m[2] ?? "").toLowerCase() } : null;
