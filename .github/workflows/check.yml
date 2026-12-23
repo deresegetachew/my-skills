@@ -65,16 +65,39 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4"
+      # A pull request that changes only claude-agent-crew/ skips the factory's tests, which read none of it except the
+      # two named below. Anything else, a list that can't be read, and every push to main run them all.
+      - name: Does only the crew change?
+        id: scope
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          crew_only=0
+          if [ -n "$BASE" ]; then
+            changed="$(git diff --name-only --no-renames "origin/$BASE...HEAD")"
+            outside="$(awk 'index($0, "claude-agent-crew/") != 1' <<<"$changed")"
+            if [ -n "$changed" ] && [ -z "$outside" ]; then crew_only=1; fi
+          fi
+          echo "crew_only=$crew_only" | tee -a "$GITHUB_OUTPUT"
       - run: bun tools/check_skills.ts
       - name: Type check
         working-directory: software-factory
         run: |
           bun install --frozen-lockfile
           bun x tsc --noEmit -p tsconfig.json
+      - name: Factory tests that read the crew
+        if: steps.scope.outputs.crew_only == '1'
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          bun tools/run_tests.ts check_skills self_hosting
       - name: Factory tests
+        if: steps.scope.outputs.crew_only != '1'
         env:
           MB_TEST_URL: postgres://factory:mb-ci-3c9f7a1e@127.0.0.1:5432/postgres
         run: |
