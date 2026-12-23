@@ -15,8 +15,7 @@ import {
   repoArgs,
   sameCommit,
 } from "./gh.ts";
-import { getRepoRoot } from "./git.ts";
-import { mergeRecorder } from "./results.ts";
+import { recordMerge } from "./results.ts";
 import { parseDurationMs } from "./store.ts";
 import { CrewCliError } from "./types.ts";
 
@@ -320,7 +319,6 @@ function rerunFailedJobs(o: MergeOptions, d: MergeDeps, runIds: number[]): void 
 function merge(o: MergeOptions, d: MergeDeps, pr: PrView): number {
   // --match-head-commit makes GitHub refuse the merge if the head changed after the last look. Never --admin.
   const args = ["pr", "merge", o.pr, `--${o.method}`, "--match-head-commit", pr.head, ...repoArgs(o.repo)];
-  const record = mergeRecorder(getRepoRoot(process.cwd()), o.pr, pr.branch, pr.head, d.note);
   const res = d.gh(args);
   if (res.exitCode !== 0) {
     throw blocked(
@@ -330,7 +328,7 @@ function merge(o: MergeOptions, d: MergeDeps, pr: PrView): number {
     );
   }
   d.print(`Merged #${pr.number || o.pr} (${o.method}) at ${pr.head}`);
-  record();
+  recordMerge(o.pr, pr.branch, pr.head, d.note);
   return 0;
 }
 

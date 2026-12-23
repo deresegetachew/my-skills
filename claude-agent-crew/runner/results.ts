@@ -1,22 +1,22 @@
-// `crew results`: what each pull request took to build, to compare setups on numbers. `merge-when-green` records the
-// merge with the jobs of its branch; what the runner cannot see (a subagent's round, a mistake found later) is added.
+// `crew results`: what each pull request took to build, to compare setups on numbers. `merge-when-green` records each
+// merge in `.crew/results.jsonl`; the pull request's jobs are those of its branch since that branch's merge before. What
+// the runner cannot see (a subagent's round, a mistake found later) is added by hand.
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNNER_CMD, parseFlags, printTable, stringFlag } from "./cli.ts";
 import { isBuilder } from "./design_first.ts";
-import { readVerdict } from "./gate.ts";
 import { asRecord } from "./gh.ts";
-import { ensureCrewExcluded, isReadOnlyRole } from "./git.ts";
-import { jobsOnBranch } from "./rounds.ts";
-import { crewDir, ensureCrewDirs, listJobs, readJob } from "./store.ts";
+import { ensureCrewExcluded, getRepoRoot } from "./git.ts";
+import { gateOf, seenVerdict } from "./rounds.ts";
+import { crewDir, ensureCrewDirs, listJobs } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
 
 export const RESULTS_USAGE = `results
   results add <pr> --mistake "<what>" --found-by "<who>"
   results add <pr> --round <build|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]`;
 
-interface Merge { kind: "merge"; pr: string; branch: string; head: string; at: string; jobs: string[] }
+export interface Merge { kind: "merge"; pr: string; branch: string; head: string; at: string }
 interface Mistake { kind: "mistake"; pr: string; what: string; foundBy: string }
 interface Round { kind: "round"; pr: string; round: "build" | "review"; model: string; start: string; cost: number | null; failed: boolean }
 type Entry = Merge | Mistake | Round;
@@ -27,49 +27,42 @@ function parseEntry(line: string): Entry | null {
   try {
     const e = asRecord(JSON.parse(line));
     const text = (...keys: string[]): boolean => keys.every((k) => typeof e?.[k] === "string");
-    const usable = (e?.kind === "merge" && text("pr", "at") && Array.isArray(e.jobs)) || (e?.kind === "mistake" && text("pr", "what", "foundBy")) || (e?.kind === "round" && text("pr", "round", "model", "start"));
+    const usable = (e?.kind === "merge" && text("pr", "branch", "at")) || (e?.kind === "mistake" && text("pr", "what", "foundBy")) || (e?.kind === "round" && text("pr", "round", "model", "start"));
     return usable ? (e as unknown as Entry) : null;
   } catch {
     return null;
   }
 }
 
-function readEntries(root: string): Entry[] {
+/** The entries, oldest first, each once. `note` is told about lines that cannot be read. */
+function readEntries(root: string, note: (line: string) => void = () => {}): Entry[] {
   if (!existsSync(resultsFile(root))) return [];
-  const lines = readFileSync(resultsFile(root), "utf8").split("\n").filter(Boolean);
+  const lines = [...new Set(readFileSync(resultsFile(root), "utf8").split("\n").filter(Boolean))];
   const entries = lines.flatMap((line) => parseEntry(line) ?? []);
-  if (entries.length < lines.length) console.error(`${lines.length - entries.length} line(s) of ${resultsFile(root)} cannot be read and are left out.`);
+  if (entries.length < lines.length) note(`${lines.length - entries.length} line(s) of ${resultsFile(root)} cannot be read and are left out.`);
   return entries;
+}
+
+export function readMerges(root: string): Merge[] {
+  return readEntries(root).filter((e) => e.kind === "merge");
 }
 
 function append(root: string, entry: Entry): void {
   ensureCrewExcluded(root);
   ensureCrewDirs(root);
-  appendFileSync(resultsFile(root), `${JSON.stringify(entry)}\n`, "utf8");
+  // A half-written last line must not swallow this one.
+  const torn = existsSync(resultsFile(root)) && !/(^|\n)$/.test(readFileSync(resultsFile(root), "utf8"));
+  appendFileSync(resultsFile(root), `${torn ? "\n" : ""}${JSON.stringify(entry)}\n`, "utf8");
 }
 
-/**
- * Finds a pull request's jobs before the merge, while its branch still exists, and returns what records it afterwards.
- * Neither step may stop a merge: what goes wrong is said with `note`.
- */
-export function mergeRecorder(root: string, pr: string, branch: string, head: string, note: (line: string) => void): () => void {
-  const attempt = <T>(step: () => T): T | undefined => {
-    try {
-      return step();
-    } catch (err) {
-      note(`The results of pull request ${pr} are not recorded: ${err instanceof Error ? err.message : String(err)}`);
-      return undefined;
-    }
-  };
-  const jobs = attempt(() => {
-    if (!branch) throw new Error("gh did not name its branch.");
-    // A branch name used before keeps its old jobs with the pull request they belonged to.
-    const taken = new Set(readEntries(root).flatMap((e) => (e.kind === "merge" ? e.jobs : [])));
-    return jobsOnBranch(root, branch, listJobs(root).filter((j) => !taken.has(j.id))).map((j) => j.id);
-  });
-  return () => {
-    if (jobs) attempt(() => append(root, { kind: "merge", pr, branch, head, at: new Date().toISOString(), jobs }));
-  };
+/** Called once the pull request is merged; a record that fails is only said. */
+export function recordMerge(pr: string, branch: string, head: string, note: (line: string) => void): void {
+  try {
+    if (!branch) throw new Error("gh did not name its branch");
+    append(getRepoRoot(process.cwd()), { kind: "merge", pr, branch, head, at: new Date().toISOString() });
+  } catch (err) {
+    note(`The merge of pull request ${pr} is not recorded: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 // --- the table ---
@@ -80,39 +73,47 @@ interface Result {
   setup: string;
   builds: number;
   reviews: number;
-  failed: number;
+  /** The heads that failed a review, one entry each, and null for each review whose report nobody has seen. */
+  failed: Array<string | null>;
   hours: number | null;
   /** What each job and round cost, null where nobody knows. */
   costs: Array<number | null>;
   mistakes: Mistake[];
 }
 
-function jobRound(job: JobRecord): { round: Round["round"] | null; setup: string; failed: boolean } {
-  const gaveNothing = job.status === "error" || job.status === "canceled"; // it still has a cost
-  const kind = isBuilder([job.role, job.agent ?? job.role]) ? "build" : isReadOnlyRole(job.role) && job.role !== "researcher" ? "review" : null;
-  return {
-    round: gaveNothing ? null : kind,
-    setup: `${job.machine === "local" ? "local" : "remote"} job, ${job.model ?? "default model"}`,
-    failed: readVerdict(job.resultText ?? "")?.pass === false,
-  };
+/** The jobs of a merged pull request: those of its branch after the merge before it with that branch name. */
+function jobsOf(merge: Merge, entries: Entry[], jobs: JobRecord[]): JobRecord[] {
+  const before = entries.findLast((e) => e.kind === "merge" && e.branch === merge.branch && e.at < merge.at) as Merge | undefined;
+  return jobs.filter((j) => (gateOf(j.role) ? j.reviewOf : j.branch) === merge.branch && j.start > (before?.at ?? "") && j.start <= merge.at);
 }
 
-function summarize(root: string, pr: string, entries: Entry[]): Result {
+function summarize(pr: string, entries: Entry[], allJobs: JobRecord[]): Result {
   const mine = entries.filter((e) => e.pr === pr);
   const merge = mine.findLast((e) => e.kind === "merge");
-  const jobs = (merge?.jobs ?? []).flatMap((id) => readJob(root, id) ?? []);
+  const jobs = merge ? jobsOf(merge, entries, allJobs) : [];
   const added = mine.filter((e) => e.kind === "round");
-  const rounds = [...jobs.map(jobRound), ...added.map((r) => ({ ...r, setup: `subagent, ${r.model}` }))];
-  const builds = rounds.filter((r) => r.round === "build");
-  const reviews = rounds.filter((r) => r.round === "review");
+  // Only a job that gave an answer is a round: not a failed, canceled or timed-out one, nor one still running.
+  const answered = jobs.filter((j) => j.status === "done");
+  const builds = answered.filter((j) => isBuilder([j.role, j.agent ?? j.role]));
+  const reviews = answered.filter((j) => gateOf(j.role));
+  const addedBuilds = added.filter((r) => r.round === "build");
+  const addedReviews = added.filter((r) => r.round === "review");
+  const failed = reviews.flatMap((j) => {
+    const verdict = seenVerdict(j);
+    return verdict === undefined ? [null] : verdict && !verdict.pass ? [j.head ?? verdict.sha] : [];
+  });
+  const setups = [
+    ...builds.map((j) => `${j.machine === "local" ? "local" : "remote"} job, ${j.model ?? "default model"}`),
+    ...addedBuilds.map((r) => `subagent, ${r.model}`),
+  ];
   const starts = [...jobs, ...added].map((r) => Date.parse(r.start)).filter(Number.isFinite);
   return {
     pr,
     merged: merge !== undefined,
-    setup: [...new Set(builds.map((b) => b.setup))].sort().join(" + ") || "not recorded",
-    builds: builds.length,
-    reviews: reviews.length,
-    failed: reviews.filter((r) => r.failed).length,
+    setup: [...new Set(setups)].sort().join(" + ") || "not recorded",
+    builds: setups.length,
+    reviews: reviews.length + addedReviews.length,
+    failed: [...new Set(failed.filter((h) => h !== null)), ...failed.filter((h) => h === null), ...addedReviews.filter((r) => r.failed).map((r) => r.start)],
     hours: merge && starts.length > 0 ? Math.max(0, Date.parse(merge.at) - Math.min(...starts)) / 3_600_000 : null,
     costs: [...jobs.map((j) => j.costUsd ?? null), ...added.map((r) => r.cost)],
     mistakes: mine.filter((e) => e.kind === "mistake"),
@@ -120,14 +121,17 @@ function summarize(root: string, pr: string, entries: Entry[]): Result {
 }
 
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
-const known = (values: Array<number | null>): number[] => values.filter((v) => v !== null);
+const known = <T>(values: Array<T | null>): T[] => values.filter((v) => v !== null);
 
-function costCell(costs: Array<number | null>): string {
-  const priced = known(costs);
-  if (priced.length === 0) return "not known";
-  const missing = costs.length - priced.length;
-  return `$${sum(priced).toFixed(2)}${missing > 0 ? ` + ${missing} not known` : ""}`;
+/** What is known of a list, and how much is not. */
+function cell<T>(values: Array<T | null>, show: (seen: T[]) => string): string {
+  const missing = values.length - known(values).length;
+  if (missing === 0) return show(known(values));
+  return missing === values.length ? "not known" : `${show(known(values))} + ${missing} not known`;
 }
+
+const costCell = (costs: Array<number | null>): string => (costs.length === 0 ? "not known" : cell(costs, (seen) => `$${sum(seen).toFixed(2)}`));
+const failedCell = (failed: Array<string | null>): string => cell(failed, (seen) => String(seen.length));
 
 /** An average, saying how many pull requests it is of when some have no number. */
 function mean(values: Array<number | null>, show: (n: number) => string): string {
@@ -139,19 +143,20 @@ function mean(values: Array<number | null>, show: (n: number) => string): string
 function setupRow(setup: string, rows: Result[]): string[] {
   const average = (pick: (r: Result) => number): string => mean(rows.map(pick), (n) => n.toFixed(1));
   const whole = rows.map((r) => (r.costs.length > 0 && !r.costs.includes(null) ? sum(known(r.costs)) : null));
-  return [setup, String(rows.length), average((r) => r.builds), average((r) => r.reviews), average((r) => r.failed), mean(rows.map((r) => r.hours), (n) => n.toFixed(1)), mean(whole, (n) => `$${n.toFixed(2)}`), average((r) => r.mistakes.length)];
+  return [setup, String(rows.length), average((r) => r.builds), average((r) => r.reviews), mean(rows.map((r) => (r.failed.includes(null) ? null : r.failed.length)), (n) => n.toFixed(1)), mean(rows.map((r) => r.hours), (n) => n.toFixed(1)), mean(whole, (n) => `$${n.toFixed(2)}`), average((r) => r.mistakes.length)];
 }
 
 function show(root: string): number {
-  const entries = readEntries(root);
-  const results = [...new Set(entries.map((e) => e.pr))].sort((a, b) => Number(a) - Number(b)).map((pr) => summarize(root, pr, entries));
+  const entries = readEntries(root, (line) => console.error(line));
+  const jobs = listJobs(root);
+  const results = [...new Set(entries.map((e) => e.pr))].sort((a, b) => Number(a) - Number(b)).map((pr) => summarize(pr, entries, jobs));
   if (results.length === 0) {
     console.log("No results yet: `merge-when-green` records each merge, `results add` a subagent's round or a mistake.");
     return 0;
   }
   printTable([
     ["pr", "built by", "builds", "reviews", "failed", "hours", "cost", "mistakes"],
-    ...results.map((r) => [`#${r.pr}`, r.setup, String(r.builds), String(r.reviews), String(r.failed), r.merged ? (r.hours?.toFixed(1) ?? "not known") : "no merge", costCell(r.costs), String(r.mistakes.length)]),
+    ...results.map((r) => [`#${r.pr}`, r.setup, String(r.builds), String(r.reviews), failedCell(r.failed), r.merged ? (r.hours?.toFixed(1) ?? "not known") : "no merge", costCell(r.costs), String(r.mistakes.length)]),
   ]);
   const merged = results.filter((r) => r.merged);
   if (merged.length > 0) {

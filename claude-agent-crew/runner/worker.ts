@@ -192,6 +192,8 @@ export function buildSshCrewCommand(opts: {
   sshCommand: string;
   remotePath: string;
   crewArgs: string[];
+  /** Assignments put before the command, each followed by a space. */
+  env?: string;
 }): string[] {
   const sshParts = opts.sshCommand.trim().split(/\s+/).filter(Boolean);
   if (sshParts.length === 0) {
@@ -207,9 +209,12 @@ export function buildSshCrewCommand(opts: {
     'R=claude-agent-crew/runner/crew.ts && { [ -f "$R" ] || R="$HOME/.claude/skills/claude-agent-crew/runner/crew.ts"; }';
   // ssh runs a non-interactive shell, which often lacks the default install folders of bun and agy on PATH.
   const path = 'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"';
-  const remoteCmd = `${path} && cd ${shellQuote(opts.remotePath)} && ${runner} && bun "$R" ${opts.crewArgs.map(shellQuote).join(" ")}`;
+  const remoteCmd = `${path} && cd ${shellQuote(opts.remotePath)} && ${runner} && ${opts.env ?? ""}bun "$R" ${opts.crewArgs.map(shellQuote).join(" ")}`;
   return [...sshParts, remoteCmd];
 }
+
+/** Tells the runner on another machine that the one starting the job has counted its failed reviews: it sees them all. */
+export const COUNTED_ENV = "CREW_ROUNDS_COUNTED";
 
 export function buildSshStartCommand(opts: {
   sshCommand: string;
@@ -243,6 +248,7 @@ export function buildSshStartCommand(opts: {
     sshCommand: opts.sshCommand,
     remotePath: opts.remotePath,
     crewArgs,
+    env: `${COUNTED_ENV}=1 `,
   });
 }
 

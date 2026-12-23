@@ -23,6 +23,7 @@ interface Out {
 class Project {
   readonly gh = makeFakeGh();
   readonly repo = join(this.gh.dir, "repo");
+  readonly results = join(this.repo, ".crew", "results.jsonl");
   private made = 0;
 
   constructor(roles: Record<string, unknown> = {}) {
@@ -64,8 +65,8 @@ class Project {
     return id;
   }
 
-  review(head: string, verdict: string, over: Record<string, unknown> = {}): string {
-    return this.job("reviewer", { branch: head, head, resultText: `Verdict: ${verdict} ${head}`, ...over });
+  review(reviewOf: string, head: string, verdict: string, over: Record<string, unknown> = {}): string {
+    return this.job("reviewer", { branch: head, head, reviewOf, resultText: `Verdict: ${verdict} ${head}`, ...over });
   }
 
   merge(pr: string, branch: string, head: string, view: Record<string, unknown> = {}): Out {
@@ -88,29 +89,35 @@ describe("crew results", () => {
     const p = new Project();
     const old = p.branch("feat/cart");
     p.job("builder", { branch: "feat/cart", start: ago(5), machine: "pc", costUsd: 1.5 });
-    p.review(old, "FAIL", { start: ago(4), costUsd: 0.25 });
+    p.review("feat/cart", old, "FAIL", { start: ago(4), costUsd: 0.25 });
+    p.review("feat/cart", old, "FAIL", { start: ago(4), costUsd: 0.25 });
     p.job("builder", { branch: "feat/cart", start: ago(3), machine: "pc", status: "error", costUsd: 0.25 });
+    p.job("builder", { branch: "feat/cart", start: ago(3), machine: "pc", status: "attention", costUsd: 0.25 });
+    p.review("feat/cart", old, "FAIL", { status: "running", resultText: null, costUsd: 0 });
     p.job("builder", { branch: "feat/cart", start: ago(2), machine: "pc", costUsd: 1 });
     p.job("researcher", { branch: "feat/cart", costUsd: 0.5 });
     p.job("builder", { branch: "feat/other", start: ago(50), costUsd: 9 });
     p.git("commit", "-q", "--allow-empty", "-m", "fix");
     const head = p.git("rev-parse", "HEAD");
-    p.review(head, "PASS");
+    p.review("feat/cart", head, "PASS");
+    p.review("feat/other", old, "FAIL");
     expect(p.merge("12", "feat/cart", head).code).toBe(0);
 
-    expect(p.row("#12")).toEqual([["#12", "remote job, sonnet", "2", "2", "1", "5.0", "$3.50 + 1 not known", "0"]]);
+    expect(p.row("#12")).toEqual([["#12", "remote job, sonnet", "2", "3", "1", "5.0", "$4.00 + 1 not known", "0"]]);
   });
 
   test("setups are compared on their averages, and a job stays with the first pull request it was merged with", () => {
     const p = new Project();
-    for (const [pr, hours, costUsd] of [["1", 2, 1], ["2", 4, 2]] as const) {
+    // The first was started 10 hours ago and merged 8 hours ago, the second started 4 hours ago and merged now.
+    for (const [pr, start, costUsd] of [["1", 10, 1], ["2", 4, 2]] as const) {
       const head = p.branch("feat/again");
-      p.job("builder", { branch: "feat/again", start: ago(hours), machine: "pc", costUsd });
-      p.review(head, "PASS", { costUsd: 0.5 });
+      p.job("builder", { branch: "feat/again", start: ago(start), machine: "pc", costUsd });
+      p.review("feat/again", head, "PASS", { start: ago(start - 1), costUsd: 0.5 });
       expect(p.merge(pr, "feat/again", head).code).toBe(0);
+      if (pr === "1") writeFileSync(p.results, readFileSync(p.results, "utf8").replace(/"at":"[^"]+"/, `"at":"${ago(8)}"`));
     }
     const head = p.branch("feat/sub");
-    p.review(head, "PASS", { costUsd: 0.5 });
+    p.review("feat/sub", head, "PASS", { costUsd: 0.5 });
     p.merge("3", "feat/sub", head);
     p.crew("results", "add", "3", "--round", "build", "--model", "opus", "--start", minute(ago(10)), "--cost", "4");
     p.crew("results", "add", "3", "--round", "review", "--model", "opus", "--start", minute(ago(9)), "--failed");
@@ -124,7 +131,7 @@ describe("crew results", () => {
   test("a mistake found after merging is counted and listed with who found it; adding it twice keeps one", () => {
     const p = new Project();
     const head = p.branch("feat/cart");
-    p.review(head, "PASS");
+    p.review("feat/cart", head, "PASS");
     p.merge("12", "feat/cart", head);
     const add = ["results", "add", "#12", "--mistake", "the total is wrong\non an empty cart", "--found-by", "the human"];
     expect(p.crew(...add).out).toContain("Recorded for pull request 12");
@@ -156,18 +163,44 @@ describe("crew results", () => {
     expect(p.crew("results").out).toContain("No results yet");
   });
 
-  test("a merge that cannot be recorded still merges and says so; an unreadable line is left out and said", () => {
+  test("a finished review whose report nobody fetched is not known, never no failure; seen or averaged, it is said", () => {
     const p = new Project();
     const head = p.branch("feat/cart");
-    p.review(head, "PASS");
-    const res = p.merge("12", "feat/cart", head, { headRefName: undefined });
+    p.review("feat/cart", head, "PASS");
+    const far = { machine: "pc", machineTarget: "false", remotePath: "/srv/repo", resultText: null };
+    p.review("feat/cart", "a".repeat(40), "", far);
+    p.review("feat/cart", "b".repeat(40), "", { ...far, verdict: `Verdict: FAIL ${"b".repeat(40)}` });
+    p.job("builder", { branch: "feat/cart" });
+    p.merge("12", "feat/cart", head);
+    const { out } = p.crew("results");
+    expect(p.row("#12", out)[0]?.[4]).toBe("1 + 1 not known");
+    expect(p.row("local job", out)[0]?.[4]).toBe("not known");
+  });
+
+  test("a refused merge records nothing, and one that cannot be recorded still merges and says so", () => {
+    const p = new Project();
+    const head = p.branch("feat/cart");
+    p.review("feat/cart", head, "PASS");
+    p.gh.reply("pr merge", "", { exit: 1, stderr: "the rule on main refused it" });
+    expect(p.merge("12", "feat/cart", head).err).toContain("MERGE_FAILED");
+    expect(existsSync(p.results)).toBe(false);
+
+    p.gh.reply("pr merge", "", { exit: 0 });
+    mkdirSync(p.results);
+    const res = p.merge("12", "feat/cart", head);
     expect(res.code).toBe(0);
+    expect(res.out).toContain("Merged #12");
     expect(res.err).toContain("not recorded");
-    expect(p.crew("results", "add", "13", "--mistake", "x", "--found-by", "me").out).toContain("No merge of pull request 13");
-    const file = join(p.repo, ".crew", "results.jsonl");
-    writeFileSync(file, `${readFileSync(file, "utf8")}{"kind":"mer\n`);
+  });
+
+  test("a half-written last line does not swallow the next record, and a line that is there twice counts once", () => {
+    const p = new Project();
+    const mistake = ["results", "add", "13", "--mistake", "x", "--found-by", "me"];
+    expect(p.crew(...mistake).out).toContain("No merge of pull request 13");
+    writeFileSync(p.results, `${readFileSync(p.results, "utf8").repeat(2)}{"kind":"mer`);
+    p.crew(...mistake.with(4, "y"));
     const shown = p.crew("results");
-    expect(p.row("#13", shown.out)[0]?.[5]).toBe("no merge");
+    expect(p.row("#13 ", shown.out)[0]?.slice(5)).toEqual(["no merge", "not known", "2"]);
     expect(shown.err).toContain("1 line(s)");
   });
 });
@@ -188,11 +221,20 @@ describe("what a job cost", () => {
     expect(p.crew("status", id).out).toContain("Cost: $0.4217");
     expect(record(p, id).costUsd).toBe(0.4217);
 
-    script(p, "ssh", `case "\${@: -1}" in *"'status'"*) echo "Status: done";; esac; echo "Cost: $1.2000"`.replace("$1.2", "\\$1.2"));
-    for (const command of ["wait", "status"]) {
+    script(p, "ssh", `case "\${@: -1}" in *"'status'"*) echo "Status: done";; esac; echo "Cost: $1.2000"`.replace("$1.2", "\\$1.2").replace("esac;", "esac; [[ \"\${@: -1}\" == *\"'result'\"* ]] && exec >&2;"));
+    for (const command of ["wait", "status", "result"]) {
       const far = p.job("builder", { machine: "pc", machineTarget: "ssh u@pc", remotePath: "/srv/repo", status: "running" });
       p.crew(command, far);
       expect(record(p, far).costUsd).toBe(1.2);
     }
+  });
+
+  test("a runner there that is older than a flag: update the skill, not the ssh connection", () => {
+    const p = new Project({ builder: { worker: "claude", machine: "pc" } });
+    writeFileSync(join(p.gh.dir, "brief.md"), "Fix it.\n");
+    script(p, "ssh", `[[ "\${@: -1}" == *"'start'"* ]] || exit 0; echo '{"code":"UNKNOWN_FLAG","message":"Unknown flag."}' >&2; exit 1`);
+    const err = JSON.parse(p.crew("start", "--role", "builder", "--brief", join(p.gh.dir, "brief.md"), "--branch", "feat/a", "--new-approach", "split").err) as { code: string; fix: string };
+    expect(err.code).toBe("REMOTE_SKILL_OLD");
+    expect(err.fix).toContain("Update the skill on pc");
   });
 });

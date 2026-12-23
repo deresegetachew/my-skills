@@ -14,7 +14,7 @@ and Ponytail prompt ideas.
 
 | Command | What it does |
 | --- | --- |
-| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
+| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
@@ -22,7 +22,7 @@ and Ponytail prompt ideas.
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
-| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
+| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
@@ -311,28 +311,34 @@ is stored with the job, and `status` and `result` show it.
 - **What counts**: each head with a finished job of the role `reviewer` or `design-check` (or one with a suffix, as for
   the merge gates) whose first line is `Verdict: FAIL <full sha>`. A review and a design check that both fail the same
   head are one failed round. A later PASS takes none away.
-  Other reviewers, failed jobs and answers without that line do not count.
-- **Which branch**: the one the review was started with, or the one its commit is or was on, also after a force push.
-- **The count starts again** with each builder job that has `--new-approach`. A new branch starts at zero.
+- **Which branch**: written in the review's record when it starts (`reviewOf`), and printed as `Review of:` (`run` prints it on stderr). It is the
+  branch `--branch` names. For a commit it is the branch on origin whose tip is that commit at that moment. When there is
+  none, or more than one, `start` says the review will not count; `--of <branch>` says which it is.
+- **The count starts again** with a builder job that has `--new-approach`, and with a merge of that branch by
+  `merge-when-green`, which records it in `.crew/results.jsonl`. A merge made another way is not seen.
 - **Who**: builders only (`builder`, `builder-<something>`, or a role that runs such an agent), with `--continue` too.
-- **Other machines**: the runner that starts the job counts, and fetches each report once. It passes the reason that
-  holds to the other machine, whose copy of this skill must be as new. When a review cannot be read, the start is
-  refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
+- **Other machines**: the machine that starts the jobs counts. It keeps a review's verdict when `wait`, `status`,
+  `result` or `run` first shows it finished. Only a finished review of this branch that nobody has looked at is asked
+  for. When that fails, the start is refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
+  The other machine's copy of this skill must be as new.
 
 ## Results per pull request
 
 `results` compares setups on numbers: remote jobs, local jobs and subagents, each with its model.
 
-- **Recorded by itself**: `merge-when-green` writes the merge and the jobs of its branch. A merge made another way is
-  not recorded. A record that fails is said on stderr and never stops the merge.
+- **Recorded by itself**: `merge-when-green` writes one line after the merge. The pull request's jobs are those of its
+  branch (`reviewOf` for a review) since the merge before with that branch name. A merge made another way is not
+  recorded, and a record that fails is said on stderr.
 - **Added by hand**, because the runner cannot see it: a subagent's build or review round, and a mistake found after
   merging with who found it. Adding the same thing twice keeps one.
-- **Builds and reviews** count jobs that gave an answer, so not failed or canceled ones; their cost still counts.
-  `failed` is the reviews that said FAIL. Research and design jobs add cost only.
+- **Builds and reviews** count jobs that finished with an answer. Others (failed, canceled, timed out, still running)
+  add cost only, as do jobs of other roles.
+- **Failed** counts versions, like the two-failed-reviews rule: two checks that fail one head are one. An added review
+  with `--failed` is one of its own. A review whose report this machine never saw is `not known`; `status <id>` fetches it.
 - **Hours** run from the start of the first job or round to the merge.
 - **Cost** is what the worker reported (`claude` does; `agy` does not). A job on another machine passes it on through
-  `wait` or `status`; run `status <id>` for one that is not known. An average leaves out pull requests with an unknown
-  part and says of how many it is.
+  `wait`, `status`, `result` or `run`. An average leaves out pull requests with an unknown part and says of how many it
+  is.
 
 ## `clean` safety rules
 

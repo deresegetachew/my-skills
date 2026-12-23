@@ -458,6 +458,28 @@ function fetchRemote(repoRoot: string, remote: string): void {
   );
 }
 
+/**
+ * The branches a job's `--branch` stands for: itself when it names one, else those whose tip on the remote is that commit
+ * now. The remote is asked, because refs fetched earlier may be old or of deleted branches. Empty when none is known.
+ */
+export function branchesAt(repoRoot: string, given: string): string[] {
+  const name = given.replace(/^refs\/heads\/|^(refs\/remotes\/)?origin\//, "");
+  if (name !== "HEAD" && (hasRef(repoRoot, `refs/heads/${name}`) || hasRef(repoRoot, `refs/remotes/${CREW_REMOTE}/${name}`))) return [name];
+  const sha = commitOf(repoRoot, given) || given;
+  const heads = Bun.spawnSync(["git", "ls-remote", "--heads", CREW_REMOTE], {
+    cwd: repoRoot,
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: FETCH_TIMEOUT_MS,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  return heads.stdout.toString().split("\n").flatMap((line) => {
+    const [tip, ref = ""] = line.split("\t");
+    const branch = ref.replace("refs/heads/", "");
+    return branch && (tip === sha || branch === name) ? [branch] : [];
+  });
+}
+
 /** The commit a worktree has checked out; "" when git cannot say. */
 export function headOf(worktree: string): string {
   return commitOf(worktree, "HEAD");
@@ -554,40 +576,6 @@ function chooseBranchStart(repoRoot: string, branchName: string): BranchStart {
     );
   }
   return { addArgs: checkoutLocal.addArgs, notice };
-}
-
-/** Best effort: what cannot be fetched is judged from what is here. */
-export function refreshRemote(repoRoot: string): void {
-  if (runGit(repoRoot, ["remote", "get-url", CREW_REMOTE]).exitCode !== 0) return;
-  try {
-    fetchRemote(repoRoot, CREW_REMOTE);
-  } catch { /* offline */ }
-}
-
-/** The branch a job was given by name, here or on the remote; null when it was a commit or another ref. */
-export function namedBranch(repoRoot: string, given: string): string | null {
-  const name = given.replace(/^refs\/heads\//, "").replace(/^(refs\/remotes\/)?origin\//, "");
-  return hasRef(repoRoot, `refs/heads/${name}`) || hasRef(repoRoot, `refs/remotes/${CREW_REMOTE}/${name}`) ? name : null;
-}
-
-/**
- * The commits that are or were on a branch (its reflog keeps those a force push replaced), without the default
- * branch's and without the tips of other branches, such as the one it is stacked on.
- */
-export function branchCommits(repoRoot: string, branch: string): Set<string> {
-  const lines = (args: string[]): string[] => runGit(repoRoot, args).stdout.split("\n").filter(Boolean);
-  const own = [`refs/heads/${branch}`, `refs/remotes/${CREW_REMOTE}/${branch}`].filter((ref) => hasRef(repoRoot, ref));
-  if (own.length === 0) return new Set();
-  const seen = own.flatMap((ref) => [commitOf(repoRoot, ref), ...lines(["reflog", "show", "--format=%H", ref, "--"])]);
-  const base = [`refs/remotes/${CREW_REMOTE}/HEAD`, "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"]
-    .find((ref) => commitOf(repoRoot, ref) && !own.includes(ref));
-  const commits = new Set(lines(["rev-list", "--ignore-missing", ...new Set(seen), ...(base ? ["--not", base] : []), "--"]));
-  const tips = own.map((ref) => commitOf(repoRoot, ref));
-  for (const line of lines(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", `refs/remotes/${CREW_REMOTE}`])) {
-    const [sha = "", ref = ""] = line.split(" ");
-    if (!own.includes(ref) && !ref.startsWith("refs/heads/crew-backup/") && !tips.includes(sha)) commits.delete(sha);
-  }
-  return commits;
 }
 
 function resolveBaseBranch(repoRoot: string): string | null {
