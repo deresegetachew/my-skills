@@ -384,16 +384,22 @@ the size, the limit and the five largest files.
 `days`, and `--out <file>` writes it. `"pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 }` in
 `crew.json` are the defaults; `null` is for a workflow the project does not have.
 
-- **Shape**: `at` and `prs[]` with `n` number, `t` title, `u` link, `st` state, `c` created, `g` merged, `now` (`k`, `s`,
-  `w`) and the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v`
-  verdict, `c` cost. A test run also has `active` and `ln` (minutes and name of its longest job; the rest of the run is
+- **Shape**: `at` and `prs[]` with `n` number, `t` title, `u` link, `st` state, `c` created, `g` merged and the steps
+  `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v` verdict, `c` cost. A
+  test run also has `active` and `ln` (minutes and name of its longest job; the rest of the run is
   waiting), `busy` (machine minutes), `jobs`, `ms` (jobs per machine) and `at` (attempts, counted together).
-- **A job's kind** comes from its role and the agent that runs. It belongs to the pull request of its branch, else of its commit.
+- **A job's kind** comes from its role and the agent that runs. It belongs to the pull request of its branch, else of its
+  commit. A test run belongs to the one GitHub names, else to that of its branch in its own repository, else of its commit.
+- **A test run that hit its time limit** failed; GitHub calls it cancelled, as it does one that was stopped.
 - **A test machine** is the one in `machines` whose name is in the runner's name; else `GitHub` or `other`.
 - **Finished things** are asked for once and kept in `.crew/pipeline-cache.json`: a first run takes minutes.
-- **When GitHub does not answer**, its part stays as last read, and `old` says since `at` and `why`. If it was never read,
-  there is one piece for each branch, with `n` null. A verdict on a machine that does not answer, or whose address in
-  `crew.json` has changed, is empty.
+- **When GitHub does not answer**, its part stays as last read, and `old` says since `at` and `why`. A verdict on a machine
+  that does not answer, or whose address in `crew.json` has changed, is empty.
+- **Left out on purpose**: researchers' jobs, pull requests closed before those days, and closed ones with no steps.
+- **Left out because it cannot be placed or read**: jobs and test runs of no known pull request, damaged job records and
+  those without an end, records with a time that cannot be read, and what a day has over the 1000 runs GitHub gives. Each
+  is said on one line on stderr, with names, and counted in `left` (`why`, `n`).
+- **It writes too**: a running job is asked for its state with `status`, which updates its record, as `list` does.
 
 ## `clean` safety rules
 

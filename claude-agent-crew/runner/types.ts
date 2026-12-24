@@ -98,11 +98,7 @@ export interface JobSize {
 }
 
 /** What `crew pipeline` reads: workflow files, null for a step the project does not have, and how many days back. */
-export interface PipelineSettings {
-  tests: string | null;
-  deploy: string | null;
-  days: number;
-}
+export interface PipelineSettings { tests: string | null; deploy: string | null; days: number }
 
 export interface CrewConfig {
   roles: Record<string, RoleConfig>;
