@@ -110,10 +110,11 @@ passes `--admin`, so the rule on main still decides.
 - **A PASS of an earlier head counts** when the pull request's own change is provably the same, for both gates. This is for
   a stacked pull request: the lower one is squashed, `main` is taken in, and the head is new although nothing of its own
   changed. All of this must hold, and otherwise a new check is needed, as before, with the reason in the refusal:
-  - only merges lie between the two heads (by first parent), and the newest check of those heads says PASS;
+  - only merges lie between the two heads (by first parent), and no head from the checked one on has a FAIL that counts, also
+    when the older head was checked again later;
   - the job's record says from which commit its change was counted (`size.from`, so give a stacked review its `--base`);
-  - the change since that commit and the change since the merge base with the pull request's base now are the same in every
-    file: lines, spaces, context lines, modes and binary content;
+  - the change since that commit and the change since the merge base with the pull request's base, the commit GitHub
+    names, are the same in every file: lines, spaces, context lines, modes and binary content;
   - what the merges brought in does not meet it: for the code review no file of its own and none in the same folder, for the
     design check nothing that matches `design.screens`. An unchanged change can still break on new code beside it.
 
@@ -392,7 +393,7 @@ the size, the limit and the five largest files.
   <branch>` counts from the open branch this one stands on. A moved file counts for its edits only.
 - **What does not**: files that `sizeIgnore` names, read as `.gitignore` is: the last pattern that matches decides, and with
   `!` in front the file counts. A glob without `/` matches the file name; `docs/` is that folder at
-  any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `__tests__/`, `tests/`,
+  any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.py`, `*_test.go`, `__tests__/`, `tests/`,
   `*.snap`, `e2e/`, `test-support/`, `*.md` but not `SKILL.md`, `docs/`, `design/`, lockfiles, images, `*.expected.json`, `fixtures/`.
 - **`--owner-ok "<the owner's words>"`** lets one review start. The words are kept in the job's record; `results` and
   `merge-when-green` show them.

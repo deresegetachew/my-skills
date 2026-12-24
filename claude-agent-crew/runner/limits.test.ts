@@ -228,7 +228,7 @@ describe("a review of a big pull request is refused", () => {
     p.git("mv", "moved.ts", "src/moved.ts");
     p.git("commit", "-qm", "move");
     p.git("checkout", "-q", "main");
-    const free = ["src/a.test.ts", "src/a.spec.tsx", "e2e/cart.ts", "apps/web/e2e/cart.ts", "packages/x/test-support/db.ts", "docs/plan.md", "design/cart.html", "pnpm-lock.yaml", "bun.lock", "package-lock.json", "logo.svg", "out/guide.expected.json", "api/fixtures/manual.json", "README.md", "src/notes.md", "src/__tests__/a.ts", "api/tests/helper.ts", "src/a.snap"];
+    const free = ["src/a.test.ts", "src/a.spec.tsx", "e2e/cart.ts", "apps/web/e2e/cart.ts", "packages/x/test-support/db.ts", "docs/plan.md", "design/cart.html", "pnpm-lock.yaml", "bun.lock", "package-lock.json", "logo.svg", "out/guide.expected.json", "api/fixtures/manual.json", "README.md", "src/notes.md", "src/__tests__/a.ts", "api/tests/helper.ts", "src/a.snap", "infra/test_stack.py", "infra/stack_test.py", "cmd/run_test.go"];
     p.push("feat/cart", { "a.ts": 250, ...Object.fromEntries(free.map((f) => [f, 300])) });
     const r = p.run("reviewer", "feat/cart");
     expect(r.code).toBe(0);

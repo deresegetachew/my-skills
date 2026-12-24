@@ -91,7 +91,7 @@ export interface PrFacts {
   /** How many files it changes. */
   count: number;
   labels: string[];
-  /** The branch it goes into. */
+  /** The commit of the branch it goes into, as GitHub had it at the last push. */
   base: string;
 }
 
@@ -104,7 +104,7 @@ function parsePr(raw: unknown): PrFacts | null {
   const head = asString(asRecord(pr?.head)?.sha);
   if (!pr || !/^[0-9a-f]{40}$/.test(head) || typeof pr.changed_files !== "number") return null;
   const labels = Array.isArray(pr.labels) ? pr.labels.map((l) => asString(asRecord(l)?.name)) : [];
-  return { head, count: pr.changed_files, labels, base: asString(asRecord(pr.base)?.ref) };
+  return { head, count: pr.changed_files, labels, base: asString(asRecord(pr.base)?.sha) };
 }
 
 export async function readPr(i: { pr: string; repo?: string }, d: GateDeps): Promise<PrFacts> {
