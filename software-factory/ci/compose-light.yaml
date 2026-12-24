@@ -5,7 +5,7 @@
 
 services:
   runner:
-    image: ghcr.io/actions/actions-runner:${RUNNER_VERSION:-2.338.0}
+    image: ghcr.io/actions/actions-runner:${RUNNER_VERSION:?}
     entrypoint: ['/bin/bash', '/opt/factory-ci/entrypoint.sh']
     mem_limit: 1g
     cpus: 1.0

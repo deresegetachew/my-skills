@@ -92,6 +92,7 @@ case " $* " in
     [ "\${RUNNER_TOKEN:-}" = "given-token" ] && echo "token ok" >>"$FAKE_DB.docker.log"
     echo "name $RUNNER_NAME label $RUNNER_LABEL" >>"$FAKE_DB.docker.log"
     echo "image \${RUNNER_IMAGE:-}" >>"$FAKE_DB.docker.log"
+    echo "runner version \${RUNNER_VERSION:-none}" >>"$FAKE_DB.docker.log"
     exit 3 ;;
 esac
 exit 0
@@ -1086,6 +1087,43 @@ test("two instances get their own cache networks", () => {
   contains(dl, "network inspect widget-ci-cache", "network inspect widget-ci-2-cache",
     "network connect widget-ci-cache widget-ci-mirror", "network connect widget-ci-2-cache widget-ci-mirror", "registry:2.8.3");
   lacks(dl, "volume create");
+});
+
+/** The one place that names GitHub's runner. */
+const RUNNER = /^ARG RUNNER_VERSION=([\d.]+)$/m.exec(readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8"))?.[1] ?? "";
+
+test("the runner's version is written once and every compose command gets it", () => {
+  expect(RUNNER).toMatch(/^\d+\.\d+\.\d+$/);
+  const named = readdirSync(join(SF, "ci")).filter((f) => /actions-runner:\d|RUNNER_VERSION[:=]-?\d/.test(readFileSync(join(SF, "ci", f), "utf8")));
+  expect(named).toEqual(["runner.Dockerfile"]);
+  const { d, db, env } = project();
+  expect(ci(d, env, "install")[0]).toBe(0);
+  const n = names(d, env);
+  // One left in the service's environment by hand must not hold the light lane back when the number is raised.
+  const service = { ...plistEnv(env, "dev.software-factory.widget-ci-light"), RUNNER_VERSION: "1.0.0" };
+  runLoopOnce(env, service, join(n.CI_INSTALLED as string, n.CI_NAME as string), n.CI_INSTALLED as string);
+  contains(log(db, "docker"), `runner version ${RUNNER}`);
+  lacks(log(db, "docker"), "runner version 1.0.0", "runner version none");
+});
+
+test("status says when github sends every job a newer runner than the image has", () => {
+  const { d, db, env } = project();
+  expect(ci(d, env, "install")[0]).toBe(0);
+  update(db, { vars: { CI_RUNS_ON: '["self-hosted","widget-local"]' } });
+  runsAndPulls(db, [run("main")], [], []);
+  const logged = join(names(d, env).CI_STATE as string, "runner-light.log");
+  const says = (...lines: string[]): string => {
+    writeFileSync(logged, lines.map((l) => `runner-1  | [RUNNER 2026-12-24 08:00:00Z INFO Terminal] WRITE LINE: ${l}\n`).join(""));
+    return ci(d, env, "status")[1];
+  };
+  const newer = RUNNER.replace(/\d+$/, (x) => String(Number(x) + 10));
+  const out = says("Downloading 1.0.0 runner", `Downloading ${newer} runner`, "Listening for Jobs");
+  expect(out).toContain(`Runner version: GitHub sends every job runner ${newer}, and the runners here are built with ${RUNNER}`);
+  expect(out).toContain("factory update");
+  // The same or an older one in the log is from before the image was rebuilt.
+  for (const lines of [[`Downloading ${RUNNER} runner`], ["Downloading 1.0.0 runner"], ["Listening for Jobs"]]) {
+    expect(says(...lines)).not.toContain("Runner version:");
+  }
 });
 
 test("status says when the image is older than the checkouts tools", () => {
