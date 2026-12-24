@@ -49,6 +49,10 @@ describe("crew agents", () => {
   });
 
   test("what the merge gate reads from a review stands in its agent's form", () => {
+    // As roles/*.md say it: the two the merge gate reads start with the verdict, the two others with their status.
+    for (const role of ["security-reviewer", "architecture-reviewer"]) {
+      expect(readFileSync(join(PLUGIN, "agents", `${role}.md`), "utf8")).toMatch(/strictly as:\n\nStatus: <[^\n]*>\nConflicts with the brief: [^\n]*\nVerdict: </);
+    }
     for (const role of ["reviewer", "security-reviewer", "architecture-reviewer", "design-check"]) {
       expect(readFileSync(join(PLUGIN, "agents", `${role}.md`), "utf8")).toContain("Verdict: <PASS | FAIL> <the full commit sha the brief names>");
     }

@@ -15,6 +15,8 @@ You run commands to look and to test: `git diff`, searches, the project's tests,
 
 Structure your review strictly as:
 
+Status: <DONE | DONE_WITH_CONCERNS | BLOCKED>
+Conflicts with the brief: <what was false in it; leave the line out when nothing was>
 Verdict: <PASS | FAIL> <the full commit sha the brief names>
 (PASS only with no open critical or high finding.)
 

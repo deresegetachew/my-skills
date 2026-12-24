@@ -462,7 +462,7 @@ describe("guard payload and CLI contract", () => {
       expect(verdict.decision).toBe("deny");
       expect(verdict.decision === "deny" && verdict.reason).toContain("typing into a running command");
     }
-    expect(evaluateHookInput(call("send_command_input", { CommandId: "1", Input: "sh" })).decision).toBe("deny");
+    expect(JSON.stringify(evaluateHookInput(call("send_command_input", { CommandId: "1", Input: "sh" })))).toContain("typing into a running command");
   });
 
   test("a job may list, watch and end its own background commands", () => {
