@@ -31,7 +31,7 @@ job records and the test runs) and take **the one thing that cost the most time*
 1. **See.** Which step took clearly longer than usual (half as long again), or happens so often that its usual time is
    the biggest cost? Count how often times how long.
 2. **Ask why until the answer is a number.** Split the time: waiting, setting up, working, done again. "The tests are
-   slow" is no answer. "Two of 210 test files take 10 minutes, and 9 of those build an image" is one.
+   slow" is no answer. "Two test files take 10 minutes, and 9 of those build an image" is one.
    - Waiting: what held the places? Was it needed?
    - Working: did this change need all of that? What is the slowest part?
    - Done again: a flaky test, a red branch, a push that threw a run away, a review sent back? What would have caught
@@ -51,7 +51,7 @@ Keep one list where the human sees it (the crew's page, or one pinned issue), ne
 | What we saw | A small change ran all tests: 113 machine minutes |
 | Why, measured | It added a package, so the lockfile changed, and the rule was "lockfile means everything" |
 | Ideas, for and against | Read the lockfile's change: less to run / more rules to get wrong. Leave it: simple / 2 h per case |
-| Chosen, expected | Read the change; 14 jobs become 6 |
+| Chosen, expected | Read the change; 69 chosen test files instead of all |
 | Measured after | (filled in later, with the date) |
 
 A row without "measured after" is not finished. Tests are never weakened, dropped or given a longer limit to save time.
