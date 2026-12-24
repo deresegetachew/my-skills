@@ -17,7 +17,7 @@ claude -p --output-format json --settings <settings.worker.json> --append-system
 - **Read-only roles** (`reviewer`, `*-reviewer`, `*-check`, `*auditor`, `researcher`, by the role's name or its agent, with
   any suffix) have no Edit, Write or NotebookEdit tool and work on a detached copy of the commit. They do have a shell, and
   a shell can write files (`>>`, `sed -i`, a script). Two things stand against that: the guard refuses `git commit`,
-  `git push`, approving, adding labels and writes through `gh api`, and the runner records when the checkout moved or a
+  `git push`, approving, changing labels, `gh pr ready/close/reopen`, `gh workflow run` and writes through `gh api`, and the runner records when the checkout moved or a
   tracked file changed, so that such a review does not count. A name and an agent that disagree (`type-check-fixer` with
   agent `builder`) are refused (`ROLE_UNCLEAR`).
 - **Skill routes:** when the project has `skillRoutes`, the job's skills are named above the brief as files to read, and
@@ -47,9 +47,17 @@ claude -p --output-format json --settings <settings.worker.json> --append-system
 As with agy, the guard is a first layer only. The hard guarantees are the rule on main, per-role GitHub tokens and
 a crew OS user without sudo (see `project-setup.md` and `machines.md`).
 
-What the guard does not see, for a review job as for a builder: a command kept in a variable or a script file, `curl` with
-the job's token, other git commands that make commits (`merge`, `cherry-pick`, `am`), and the list in
-https://github.com/deresegetachew/my-skills/issues/684.
+For every worker it also refuses a merge: `gh pr merge`, writes to the merge addresses of `gh api`, an address with a
+variable where a merge could stand, the graphql merges, and a graphql query that is in a variable. `crew merge-when-green`
+and `crew waive` refuse to run inside a job.
+
+What the guard does not see is left as risk:
+
+- **Any job:** a command, or a word of it, in a variable (`$CMD`); a script that is written and then run; `curl` or another
+  program with the job's token; `gh alias import` and `gh extension install`; and the list in
+  https://github.com/deresegetachew/my-skills/issues/684.
+- **A review job:** other git commands that make commits or push them (`merge`, `cherry-pick`, `am`, `revert`, `rebase`,
+  `commit-tree`, `send-pack`, `subtree push`, `submodule foreach`), `gh run rerun`, and writing files from the shell.
 
 ## Proven
 
