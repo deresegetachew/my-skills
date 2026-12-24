@@ -15,6 +15,7 @@
   "maxJobs": { "mac": 2, "dev-pc": 2 },
   "maxChangedLines": 400,
   "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 },
+  "queue": { "required": ["<workflow / name of the check that must pass>"], "inTest": 2 },
   "skillRoutes": [
     { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }
   ],

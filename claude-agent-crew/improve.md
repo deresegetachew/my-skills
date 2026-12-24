@@ -12,12 +12,14 @@ minutes instead of 34.)
 
 - **At most two pull requests in test at a time.** They share all test machines; the next one starts when one of them
   is merged or fails. Tying one pull request to one machine leaves places empty while its last job runs.
-- **Reviewed ones only.** A builder opens a draft. Mark it ready after its reviews pass (`gh pr ready <pr>`). The
+- **One list decides**: `crew queue` (runner README). `next` takes the next reviewed ones until two are in test. (In the
+  pilot two waiting scripts held the same pull request, and the second closed it 17 minutes into its test.)
+- **Reviewed ones only.** A builder opens a draft; `crew queue next` marks it ready after its reviews pass. The
   project's tests skip drafts: they start when a pull request is marked ready, and again on a push to a ready one,
   because a merge needs green tests on its exact head. Before a fix, turn it back into a draft
   (`gh pr ready --undo <pr>`); the new head needs its review again first.
-  GitHub tests the merge it made at the last push: when main has changed what matters since, bring main in, or close
-  and reopen the pull request, which keeps the reviewed head.
+  GitHub tests the merge it made at the last push: `crew queue next` has it made anew against main as it is now, by
+  closing and reopening the draft, which keeps the reviewed head.
 - **Pull requests before the main branch's own tests.** Where pull requests run only the tests their change needs, main
   runs the full suite at quiet hours. Setting that up is a CI change: agree it with the human.
 - **Stop starting.** Nothing new is built while four reviewed pull requests are unmerged, counting those in test.

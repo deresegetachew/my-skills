@@ -29,6 +29,7 @@ and Ponytail prompt ideas.
 | `results` | What each pull request took, and the averages per setup (see "Results per pull request"). |
 | `results add <pr> --mistake "<what>" --found-by "<who>"` / `results add <pr> --round <build\|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]` | Adds a mistake found after merging, or a subagent's round. |
 | `pipeline [--json] [--out <file>]` | Where every piece of work is, and where its time went (see "Pipeline"). |
+| `queue [next \| add <pr> \| move <pr> <place> \| remove <pr>]` | The one list of what goes into test (see "Queue"). |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
 Job ids contain only letters, digits, `_` and `-`; anything else is refused (`INVALID_JOB_ID`).
@@ -449,6 +450,30 @@ writes. The comment at its top says what to store. One document holds 256 KiB, a
   is said on one line on stderr, with names, and counted in `left` (`why`, `n`).
 - **It writes too**: a running job is asked for its state with `status`, which updates its record, as `list` does.
 
+## Queue
+
+One list, `.crew/queue.json`, says what goes into test and in which order. `queue` shows for each pull request its place,
+what it waits for and since when, and how many are in test now. `add`, `move` and `remove` change only the list.
+
+```json
+"queue": { "required": ["CI / build"], "inTest": 2 }
+```
+
+- **A real run** is one with a check that `required` names (as `--require` of `merge-when-green`) and that is not skipped.
+  Give the check that a draft does not have.
+- **In test** counts every open pull request whose real run is going, also those that are not in the list, and what `next`
+  made ready in the last 15 minutes.
+- **`next`** goes through the list and marks drafts ready (`gh pr ready`) until `inTest` are in test. It takes only those
+  that the merge gates would let through; for the others it says what is missing and goes on to the next one.
+- **Against the base branch as it is now.** GitHub makes the merge commit it tests on a push or a reopen, not on `ready`.
+  When it is of an older base, `next` closes and reopens the draft, says so, and waits up to 5 minutes for the new one.
+  One that conflicts, or whose merge does not come, stays an open draft, and one with any run still going is not closed.
+- **Never touched**: a pull request with a real run on its head, whatever became of it, and one that is not a draft.
+- **When it is stopped** between closing and reopening, the next `queue` command opens the pull request again. When GitHub
+  refuses that, it ends with `PR_LEFT_CLOSED`.
+- What is merged or closed leaves the list by itself. `queue` neither merges nor waits for tests, and a crew job may only
+  look at it.
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -489,7 +514,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `pipeline_page.test.ts` (its page), `results.test.ts` (results per pull request),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `pipeline_page.test.ts` (its page), `queue.test.ts` (`queue`, against a small GitHub that keeps its state), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

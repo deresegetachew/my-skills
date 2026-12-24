@@ -12,6 +12,7 @@ import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { readVerdict } from "./gate.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { PIPELINE_USAGE, cmdPipeline } from "./pipeline.ts";
+import { QUEUE_USAGE, cmdQueue } from "./queue.ts";
 import { RESULTS_USAGE, cmdResults } from "./results.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
@@ -1778,6 +1779,7 @@ Commands:
   ${SKILLS_USAGE}
   ${RESULTS_USAGE}
   ${PIPELINE_USAGE}
+  ${QUEUE_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
 start and run refuse a review of a change over maxChangedLines without --owner-ok, and a job on a machine that already
@@ -1789,7 +1791,8 @@ waive records the human's instruction to skip one gate for one head: a comment w
 ci says why CI is red for a pull request, commit or branch.
 skills finds an installed skill, shows what a job would get, and reports broken or unused ones.
 results shows what each merged pull request took, by setup; results add records a mistake found later or a subagent's round.
-pipeline says where every piece of work is; --json gives the whole timeline.`);
+pipeline says where every piece of work is; --json gives the whole timeline.
+queue is the one list of what goes into test; next makes the next ones ready, against the base branch of today.`);
 }
 
 /** Commands that only talk to GitHub: they need no crew repository around them. */
@@ -1832,6 +1835,7 @@ async function main(): Promise<number> {
     "skills",
     "results",
     "pipeline",
+    "queue",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1875,6 +1879,8 @@ async function main(): Promise<number> {
       return cmdResults(repoRoot, rest);
     case "pipeline":
       return await cmdPipeline(repoRoot, rest);
+    case "queue":
+      return await cmdQueue(repoRoot, rest, (fn) => withLock(join(crewDir(repoRoot), "queue.lock"), fn));
     default:
       throw new CrewCliError(
         "UNKNOWN_COMMAND",

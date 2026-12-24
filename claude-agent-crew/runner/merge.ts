@@ -147,7 +147,7 @@ export function checkLabel(check: Check): string {
 }
 
 /** `required` is a check's "workflow / name", or its bare name. */
-function isRequired(check: Check, required: string): boolean {
+export function isRequired(check: Check, required: string): boolean {
   return check.name === required || checkLabel(check) === required;
 }
 
