@@ -107,6 +107,7 @@ class Hub {
     this.env = { ...(process.env as Record<string, string>), PATH: `${this.root}/bin:${process.env.PATH ?? ""}`, WORLD: this.root, HOME: this.root, CREW_POLL_MS: "5", CREW_GH_RETRY_MS: "1", CREW_HEAD_WAIT_MS: "1500" };
     delete this.env.CREW_JOB;
     this.git("init", "-q", "-b", "main");
+    for (const [key, value] of [["useConfigOnly", "true"], ["name", "T"], ["email", "t@example.com"]] as const) this.git("config", `user.${key}`, value);
     mkdirSync(join(this.root, ".claude"));
     this.settings(settings);
     mkdirSync(join(this.root, ".crew", "jobs"), { recursive: true });
@@ -124,7 +125,7 @@ class Hub {
   }
 
   git(...args: string[]): string {
-    const r = Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: this.root, stderr: "pipe" });
+    const r = Bun.spawnSync(["git", ...args], { cwd: this.root, stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
     return r.stdout.toString().trim();
   }
