@@ -255,6 +255,8 @@ const NOT_THE_PRS_RUN = new Set(["workflow_dispatch", "schedule"]);
 interface Run {
   id: number;
   workflow: string;
+  /** One of the pull request's own checks: not started by hand or by a schedule. */
+  own: boolean;
   done: boolean;
   failed: boolean;
   /** 1 for a run that was never rerun; GitHub counts up with each rerun. */
@@ -267,10 +269,10 @@ function parseRuns(raw: unknown): Run[] | null {
   for (const item of raw) {
     const run = asRecord(item);
     if (!run || typeof run.databaseId !== "number") return null;
-    if (NOT_THE_PRS_RUN.has(asString(run.event).toLowerCase())) continue;
+    const own = !NOT_THE_PRS_RUN.has(asString(run.event).toLowerCase());
     const done = asString(run.status).toLowerCase() === "completed";
     const failed = done && FAILED_RUN.has(asString(run.conclusion).toLowerCase());
-    runs.push({ id: run.databaseId, workflow: asString(run.workflowName), done, failed, attempt: typeof run.attempt === "number" ? run.attempt : 1 });
+    runs.push({ id: run.databaseId, workflow: asString(run.workflowName), own, done, failed, attempt: typeof run.attempt === "number" ? run.attempt : 1 });
   }
   return runs;
 }
@@ -298,9 +300,10 @@ const about = (runs: Run[]): string => runs.map((r) => `run ${r.id} of ${r.workf
  * change that check, so waiting for it would only run into the time limit.
  */
 async function rerunPlan(o: MergeOptions, d: MergeDeps, pr: PrView, failed: Check[]): Promise<{ rerun: Run[]; going: Run[] }> {
-  const runs = await listRuns(o, d, pr);
-  const going = runs.filter((r) => !r.done);
+  const all = await listRuns(o, d, pr);
+  const going = all.filter((r) => !r.done); // also one started by hand: a rerun could cancel it
   if (going.length > 0) return { rerun: [], going };
+  const runs = all.filter((r) => r.own);
   const usedBy = rerunAlreadyUsed(runs);
   // One rerun per commit, not per invocation: a run already at attempt 2 had it.
   if (usedBy) throw failedError(o, failed, true, usedBy);

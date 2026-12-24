@@ -713,6 +713,14 @@ describe("crew merge-when-green", () => {
     gh.reply("pr merge", "");
     expect(gh.run([...RERUN, "--timeout", "20s"]).exitCode).toBe(0);
     expect(reruns(gh)).toEqual([]);
+    const hand = fake(); // one started by hand is not rerun, but a rerun could cancel it all the same
+    hand.reply("pr view", view([failed("build")]), { nth: 1 });
+    hand.reply("pr view", view([failed("build")]), { nth: 2 });
+    hand.reply("pr view", view([passed("build", { startedAt: "2026-12-20T10:10:00Z" })]));
+    hand.reply("run list", [run(501, "check", "failure", 1), { ...run(502, "check", "", 1, "workflow_dispatch"), status: "in_progress" }]);
+    hand.reply("pr merge", "");
+    expect(hand.run([...RERUN, "--timeout", "20s"]).exitCode).toBe(0);
+    expect(reruns(hand)).toEqual([]);
     const dry = fake();
     dry.reply("pr view", view([failed("build")]));
     dry.reply("run list", [run(501, "check", "failure", 1), { ...run(502, "check", "", 1), status: "in_progress" }]);

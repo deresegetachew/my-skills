@@ -2926,6 +2926,23 @@ describe("where a job branch starts (#698)", () => {
     runCrew(there.t, ["wait", extractJobId(r.stdout), "--timeout", "10s"]);
   });
 
+  test("a --branch that git would read as an instruction to write a branch is refused, and no branch changes", () => {
+    const { t, push } = setupBehindRemote();
+    push("feat/small", "small.ts");
+    commitLocally(t, "feat/mine", "main", "mine.ts");
+    const refs = (): string => gitIn(t, ["for-each-ref", "--format=%(refname) %(objectname)"]).stdout;
+    const before = refs();
+    for (const given of ["+feat/small:refs/heads/feat/mine", "refs/heads/*:refs/heads/*", "feat/small:feat/mine", "+feat/small"]) {
+      const flags: Array<[string, string[]]> = [["--branch", ["--branch", given]], ["--base", ["--branch", "feat/mine", "--base", given]], ["--of", ["--branch", "feat/mine", "--of", given]]];
+      for (const [flag, args] of flags) {
+        const r = runCrew(t, ["start", "--role", "reviewer", "--brief", join(t.repo, "brief.md"), ...args]);
+        expect({ given, flag, refused: r.exitCode !== 0, same: refs() === before }).toEqual({ given, flag, refused: true, same: true });
+      }
+      expect(errorCode(runCrew(t, ["start", "--role", "reviewer", "--brief", join(t.repo, "brief.md"), "--branch", given]).stderr)).toBe("INVALID_BRANCH");
+    }
+    expect(existsSync(join(t.repo, ".crew", "jobs")) ? readdirSync(join(t.repo, ".crew", "jobs")) : []).toEqual([]);
+  });
+
   test("the remote's default branch is used when it is not main", () => {
     const { t, push } = setupBehindRemote();
     const trunk = push("trunk", "on-trunk.txt");

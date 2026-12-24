@@ -214,11 +214,11 @@ export function isUnderWorktreesDir(repoRoot: string, wtPath: string): boolean {
 }
 
 export function validateBranchName(repoRoot: string, branch: string, readOnly: boolean): void {
-  if (!branch.trim() || branch.trim().startsWith("-")) {
+  if (!branch.trim() || /^\s*[-+]|[:*?[\s]/.test(branch)) {
     throw new CrewCliError(
       "INVALID_BRANCH",
       `Invalid branch or ref "${branch}".`,
-      "Pass a valid branch name not starting with '-' or omit --branch.",
+      "Pass one branch name or commit, without spaces or any of : * ? [ and not starting with '-' or '+', or omit --branch.",
     );
   }
   if (!readOnly) {
@@ -474,9 +474,14 @@ function fetchRemote(repoRoot: string, remote: string): void {
 
 const ASK_TIMEOUT_MS = 10_000;
 
-/** Fetches one branch or commit, best effort: when origin does not answer in time, what is already here counts. */
+/**
+ * Fetches one branch or commit, best effort: when origin does not answer in time, what is already here counts. Anything
+ * else is not handed to git, which reads "a:b" as "write a into the branch b here".
+ */
 export function refreshRef(repoRoot: string, ref: string): void {
-  Bun.spawnSync(["git", "fetch", "--quiet", "--", CREW_REMOTE, ref], {
+  const isCommit = /^[0-9a-f]{40}$/.test(ref);
+  if (!isCommit && runGit(repoRoot, ["check-ref-format", `refs/heads/${ref}`]).exitCode !== 0) return;
+  Bun.spawnSync(["git", "fetch", "--quiet", "--", CREW_REMOTE, isCommit ? ref : `refs/heads/${ref}`], {
     cwd: repoRoot,
     stdout: "ignore",
     stderr: "ignore",
