@@ -11,6 +11,7 @@ import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { readVerdict } from "./gate.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
+import { PIPELINE_USAGE, cmdPipeline } from "./pipeline.ts";
 import { RESULTS_USAGE, cmdResults } from "./results.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
@@ -1765,6 +1766,7 @@ Commands:
   ${CI_USAGE}
   ${SKILLS_USAGE}
   ${RESULTS_USAGE}
+  ${PIPELINE_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
 start and run refuse a review of a change over maxChangedLines without --owner-ok, and a job on a machine that already
@@ -1775,7 +1777,8 @@ a design-check PASS.
 waive records the human's instruction to skip one gate for one head: a comment with their words, and a label.
 ci says why CI is red for a pull request, commit or branch.
 skills finds an installed skill, shows what a job would get, and reports broken or unused ones.
-results shows what each merged pull request took, by setup; results add records a mistake found later or a subagent's round.`);
+results shows what each merged pull request took, by setup; results add records a mistake found later or a subagent's round.
+pipeline says where every piece of work is; --json gives the whole timeline.`);
 }
 
 /** Commands that only talk to GitHub: they need no crew repository around them. */
@@ -1817,6 +1820,7 @@ async function main(): Promise<number> {
     "ci",
     "skills",
     "results",
+    "pipeline",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1858,6 +1862,8 @@ async function main(): Promise<number> {
       return cmdClean(repoRoot, rest);
     case "results":
       return cmdResults(repoRoot, rest);
+    case "pipeline":
+      return await cmdPipeline(repoRoot, rest);
     default:
       throw new CrewCliError(
         "UNKNOWN_COMMAND",

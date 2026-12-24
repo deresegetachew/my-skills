@@ -39,6 +39,17 @@ export const realGh: GhFn = (args) => {
   }
 };
 
+/** The same, without holding up the caller: for a command that asks many things at once. */
+export async function ghLater(args: string[]): Promise<GhResult> {
+  try {
+    const proc = Bun.spawn(["gh", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: ghTimeoutMs(), killSignal: "SIGKILL" });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return proc.signalCode === null ? { exitCode, stdout, stderr } : { exitCode: 124, stdout: "", stderr: "gh did not answer in time" };
+  } catch (err) {
+    return { exitCode: 127, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export const GH_ATTEMPTS = 4;
 
 export type Sleep = (ms: number) => Promise<void>;

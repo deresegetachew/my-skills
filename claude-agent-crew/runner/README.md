@@ -28,6 +28,7 @@ and Ponytail prompt ideas.
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
 | `results` | What each pull request took, and the averages per setup (see "Results per pull request"). |
 | `results add <pr> --mistake "<what>" --found-by "<who>"` / `results add <pr> --round <build\|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]` | Adds a mistake found after merging, or a subagent's round. |
+| `pipeline [--json] [--out <file>]` | Where every piece of work is, and where its time went (see "Pipeline"). |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
 Job ids contain only letters, digits, `_` and `-`; anything else is refused (`INVALID_JOB_ID`).
@@ -377,6 +378,29 @@ the size, the limit and the five largest files.
   `wait`, `status`, `result` or `run`. An average leaves out pull requests with an unknown part and says of how many it
   is.
 
+## Pipeline
+
+`pipeline` prints one line; `--json` prints the timeline of every pull request that is open or was closed in the last
+`days`, and `--out <file>` writes it. `"pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 }` in
+`crew.json` are the defaults; `null` is for a workflow the project does not have.
+
+- **Shape**: `at` and `prs[]` with `n` number, `t` title, `u` link, `st` state, `c` created, `g` merged and the steps
+  `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v` verdict, `c` cost. A
+  test run also has `active` and `ln` (minutes and name of its longest job; the rest of the run is
+  waiting), `busy` (machine minutes), `jobs`, `ms` (jobs per machine) and `at` (attempts, counted together).
+- **A job's kind** comes from its role and the agent that runs. It belongs to the pull request of its branch, else of its
+  commit. A test run belongs to the one GitHub names, else to that of its branch in its own repository, else of its commit.
+- **A test run that hit its time limit** failed; GitHub calls it cancelled, as it does one that was stopped.
+- **A test machine** is the one in `machines` whose name is in the runner's name; else `GitHub` or `other`.
+- **Finished things** are asked for once and kept in `.crew/pipeline-cache.json`: a first run takes minutes.
+- **When GitHub does not answer**, its part stays as last read, and `old` says since `at` and `why`. A verdict on a machine
+  that does not answer, or whose address in `crew.json` has changed, is empty.
+- **Left out on purpose**: researchers' jobs, pull requests closed before those days, and closed ones with no steps.
+- **Left out because it cannot be placed or read**: jobs and test runs of no known pull request, damaged job records and
+  those without an end, records with a time that cannot be read, and what a day has over the 1000 runs GitHub gives. Each
+  is said on one line on stderr, with names, and counted in `left` (`why`, `n`).
+- **It writes too**: a running job is asked for its state with `status`, which updates its record, as `list` does.
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -417,7 +441,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `results.test.ts` (results per pull request),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and
