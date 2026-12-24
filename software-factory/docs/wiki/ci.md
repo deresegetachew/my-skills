@@ -69,6 +69,10 @@ third, the project's packages, when you turn it on.
    - The image sets `FACTORY_CI_IMAGE=1`, so a workflow can leave out `--with-deps` there.
    - It is labelled with the three versions. `factory ci status` says when the checkout wants others (after a Node
      bump on main, say): then run `install` again, which rebuilds it.
+   - GitHub's runner has its version in one place, `RUNNER_VERSION` in `ci/runner.Dockerfile`; the light lane uses the same.
+     GitHub updates an older one at the start of a job. Our runners live for one job, so each job would download the update
+     again (140 to 230 MB). `factory ci status` says "Runner version: ..." when the logs show that. A factory update brings
+     the newer one; `factory ci install` then rebuilds the image.
    - If the build fails, the runners use GitHub's plain image and say so. `"image": "base"` skips the build. The
      light lane always uses the plain image.
 2. **A pull-through mirror of Docker Hub** (`ci.caches`, default on; heavy runners only). It is `<name>-mirror`, a
