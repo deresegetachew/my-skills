@@ -1314,8 +1314,8 @@ function imageScriptStep(d: string, script: string | null): number {
   const step = /^RUN (\[ ! -f \/tmp\/project-tools[\s\S]*?)\nUSER runner/m.exec(readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8"));
   for (const f of ["tmp", "opt", "bin"]) mkdirSync(join(d, f), { recursive: true });
   if (script !== null) write(join(d, "tmp", "project-tools.sh"), script);
-  const text = (step?.[1] as string).replaceAll("/usr/local/bin", join(d, "bin")).replaceAll("/opt/", `${join(d, "opt")}/`)
-    .replace(/(?<![\w.])\/tmp\//g, `${join(d, "tmp")}/`);
+  // In one pass: on Linux `d` itself is below /tmp.
+  const text = (step?.[1] as string).replace(/\/usr\/local\/(bin)|\/(opt|tmp)\//g, (_m, bin?: string, top?: string) => bin ? join(d, bin) : `${join(d, top as string)}/`);
   return Bun.spawnSync(["/bin/sh", "-c", text]).exitCode;
 }
 
