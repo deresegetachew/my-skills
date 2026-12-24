@@ -289,6 +289,7 @@ export const SETTINGS: Record<string, Setting> = table([
   S("ci.light", "bool", "ci", "Also run one small runner without Docker for light jobs (the Factory guard), label `<repo>-light`.", { default: true }),
   S("ci.image", "str", "ci", "The heavy runners' image: build (with the project's Node, pnpm and Playwright, faster jobs) or base.", { options: ["build", "base"], default: "build" }),
   S("ci.caches", "bool", "ci", "Keep a pull-through Docker Hub mirror between jobs (heavy runners; read-only to jobs, no workspace or secrets).", { default: true }),
+  S("ci.imageScript", "str", "ci", "A script of the project that adds tools to the heavy runners' image (a path in the repository), for a tool its jobs would download each time.", { default: "" }),
   S("ci.projectImage", "bool", "ci", "Run the heavy runners' jobs in an image that also holds the packages of main's pnpm lockfile, so jobs install from local disk. Built on the machine from main only, read-only to jobs; needs ci.image build.", { default: false }),
   S("turbo.api", "str", "ci", "The shared Turborepo cache's address, as agents and CI reach it: http://<Tailscale or LAN address>:3335. Empty: no shared cache. `factory turbo install` starts it.", { default: "" }),
   S("turbo.team", "str", "ci", "The cache's team name (default: the repository's name).", { default: "" }),
@@ -525,6 +526,10 @@ const MORE: Record<string, More> = {
     "own count (`factory ci runners <n>`, saved outside the repo) wins over it, and `FACTORY_CI_RUNNERS` wins over both " +
     "for one shell. Run `factory ci install` again after changing it.",
   examples: ["factory settings set ci.runners 3"] },
+  "ci.imageScript": { long: "It runs once, as root, while `factory ci install` builds the image, as a job step would: it installs below " +
+    "`$RUNNER_TEMP` and writes folders to `$GITHUB_PATH`; their commands are then on every heavy job's PATH. Keep the step in " +
+    "the workflow too, for a runner without it. When the script changes, run `factory ci install` again (`factory ci stale` says so).",
+  examples: ["factory settings set ci.imageScript tools/deploy/ensure-aws-cli.sh"] },
   "ci.projectImage": { long: "The runner loops build `<name>-runner:project` on top of the runner image: a pnpm store " +
     "at `/opt/factory-ci/cache/pnpm-store`, fetched from the default branch's `pnpm-lock.yaml` with no package script run. " +
     "They rebuild it only when main's lockfile changes, and keep the last good image when a build fails. A job can " +

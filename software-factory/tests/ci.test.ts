@@ -83,7 +83,8 @@ const FAKE_DOCKER = `#!/usr/bin/env bash
 echo "$*" >>"$FAKE_DB.docker.log"
 [ "\${FAKE_DOCKER_UP:-1}" = 1 ] || exit 1
 case " $* " in
-  *" build "*) [ -z "\${FAKE_DOCKER_BUILD_FAILS:-}" ] || exit 1 ;;
+  *" build "*) [ -z "\${FAKE_DOCKER_BUILD_FAILS:-}" ] || exit 1
+    if [ -n "\${FAKE_SCRIPT_FAILS:-}" ] && [ -f "\${@: -1}/project-tools.sh" ]; then exit 4; fi ;;
   *" info "*"MemTotal"*) [ -n "\${FAKE_DOCKER_MEMTOTAL:-}" ] && echo "$FAKE_DOCKER_MEMTOTAL"; exit 0 ;;
   *" image inspect"*" \${FAKE_DOCKER_NO_IMAGE:-no such image} "*) exit 1 ;;  # the one image that is not on this machine
   *" image inspect "*) [ -n "\${FAKE_DOCKER_IMAGE_LABELS:-}" ] || exit 1; echo "$FAKE_DOCKER_IMAGE_LABELS"; exit 0 ;;
@@ -1255,6 +1256,85 @@ test("factory help and the commands page list ci status --json", () => {
   const out = sh(["bash", join(SF, "factory"), "help"], { cwd: project().d }).stdout;
   expect(out).toContain("ci status [--json]");
   expect(readFileSync(join(SF, "docs", "wiki", "commands.md"), "utf8")).toContain("| `factory ci status [--json]` |");
+});
+
+// --- ci.imageScript: the project's own tools in the runner image -----------------------------------------------------
+
+test("a projects image script is copied and built in, and a changed one makes the install stale", () => {
+  const { d, db, env } = tooledProject({ ci: { imageScript: "tools/ensure-cli.sh" } });
+  write(join(d, "tools", "ensure-cli.sh"), "echo one\n");
+  expect(ci(d, env, "install")[0]).toBe(0);
+  const copy = join(names(d, env).CI_INSTALLED as string, "project-tools.sh");
+  expect(readFileSync(copy, "utf8")).toBe("echo one\n");
+  expect((statSync(copy).mode & 0o777).toString(8)).toBe("600");
+  contains(log(db, "docker"), "build --quiet --tag widget-ci-runner:latest");
+  expect(ci(d, env, "stale")[0]).toBe(0);
+  write(join(d, "tools", "ensure-cli.sh"), "echo two\n");
+  const [rc, out] = ci(d, env, "stale");
+  expect([rc, out]).toEqual([3, expect.stringContaining("project-tools.sh")]);
+  // Turned off again, the next image has none of it.
+  write(join(d, ".claude", "factory.json"), JSON.stringify({ ci: {} }));
+  expect(ci(d, env, "install")[0]).toBe(0);
+  expect(existsSync(copy)).toBe(false);
+});
+
+test("an image script that is not there or points out of the repository changes nothing", () => {
+  for (const path of ["tools/gone.sh", "../outside.sh", "/etc/passwd", "a b.sh"]) {
+    const { d, db, env } = tooledProject({ ci: { imageScript: path } });
+    write(join(d, "..", "outside.sh"), "echo no\n");
+    const [rc, out] = ci(d, env, "install");
+    expect(rc, path).not.toBe(0);
+    expect(out).toContain("ci.imageScript");
+    lacks(log(db, "docker"), "build ");
+  }
+});
+
+test("an image script that fails costs only its own tool, not Node, pnpm and Playwright", () => {
+  const { d, env } = tooledProject({ ci: { imageScript: "tools/ensure-cli.sh" } });
+  write(join(d, "tools", "ensure-cli.sh"), "exit 4\n");
+  const [rc, out] = ci(d, { ...env, FAKE_SCRIPT_FAILS: "1" }, "install");
+  expect(rc, out).toBe(0);
+  contains(out, "without tools/ensure-cli.sh", "factory ci install");
+  lacks(out, "the runner image didn't build");
+  lacks(out, "which failed"); // the first build may have failed for another reason
+  expect(plistEnv(env, "dev.software-factory.widget-ci").RUNNER_IMAGE).toBe("widget-ci-runner:latest");
+  // Still owed: `factory update` installs again when this says so.
+  expect(ci(d, env, "stale")[0]).toBe(3);
+});
+
+test("the dockerfile runs the script as root and links what it adds onto the path", () => {
+  const text = readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8");
+  // Optional: without the setting there is no such file, and the glob matches nothing.
+  contains(text, "COPY install-tools.sh project-tools.sh* /tmp/", "[ ! -f /tmp/project-tools.sh ]", "GITHUB_PATH=/tmp/project-tools.path");
+  expect(text.indexOf("project-tools.path")).toBeLessThan(text.lastIndexOf("USER runner"));
+});
+
+/** Runs the Dockerfile's own step for the script, with its folders below `d`. Returns the exit code. */
+function imageScriptStep(d: string, script: string | null): number {
+  const step = /^RUN (\[ ! -f \/tmp\/project-tools[\s\S]*?)\nUSER runner/m.exec(readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8"));
+  for (const f of ["tmp", "opt", "bin"]) mkdirSync(join(d, f), { recursive: true });
+  if (script !== null) write(join(d, "tmp", "project-tools.sh"), script);
+  // In one pass: on Linux `d` itself is below /tmp.
+  const text = (step?.[1] as string).replace(/\/usr\/local\/(bin)|\/(opt|tmp)\//g, (_m, bin?: string, top?: string) => bin ? join(d, bin) : `${join(d, top as string)}/`);
+  return Bun.spawnSync(["/bin/sh", "-c", text]).exitCode;
+}
+
+test("the image gets every folder the script names, also one without a line break at the end", () => {
+  const d = tmp();
+  const tool = (name: string, end: string) => `mkdir -p "$RUNNER_TEMP/${name}"; echo x >"$RUNNER_TEMP/${name}/${name}"; printf '%s${end}' "$RUNNER_TEMP/${name}" >>"$GITHUB_PATH"\n`;
+  expect(imageScriptStep(d, tool("one", "\\n") + tool("two", ""))).toBe(0);
+  expect(readdirSync(join(d, "bin")).sort()).toEqual(["one", "two"]);
+  expect(readdirSync(join(d, "tmp"))).toEqual([]);
+  expect(imageScriptStep(tmp(), "exit 4\n")).not.toBe(0);
+  expect(imageScriptStep(tmp(), null)).toBe(0); // no ci.imageScript
+});
+
+test("a changed or removed script leaves the layer with Node, pnpm and Playwright as it is", () => {
+  const lines = readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8").split("\n");
+  const tools = lines.findIndex((l) => l.includes("bash /tmp/install-tools.sh"));
+  expect(tools).toBeGreaterThan(0);
+  expect(lines.slice(0, tools + 1).filter((l) => l.startsWith("COPY")).join()).not.toContain("project-tools");
+  expect(lines.slice(tools).filter((l) => l.startsWith("COPY")).join()).toContain("project-tools.sh*");
 });
 
 // --- the project image: main's packages in a layer of the runner image (ci.projectImage) -----------------------------
