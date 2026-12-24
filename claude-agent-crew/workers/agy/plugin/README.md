@@ -7,7 +7,7 @@ The crew plugin for `agy`.
 - `plugin.json` — plugin manifest (`claude-agent-crew`, MIT)
 - `rules/AGENTS.md` — always-on repository safety, workflow, and terse reporting rules
 - `agents/` — ten role agents (`test-writer`, `builder`, `reviewer`, `security-reviewer`, `architecture-reviewer`, `auditor`, `journey-tester`, `designer`, `design-check`, `researcher`), each with `mainAgent: true` and `subagent: true`
-- `hooks.json` + `scripts/guard.ts` — `PreToolUse` guard on `run_command` blocking pushes to `main`/`master`, force-pushes, branch deletes, history rewrites on `main`, `gh pr merge`, `gh repo delete`, `gh api` merges (REST and graphql) and branch-protection/ruleset writes, `sudo`, `/teamwork`/`/swarm`/`/boost` invocations, and unreadable shell constructs; for a job that only reviews (`CREW_READ_ONLY=1`, set by the runner) also `git commit`, `git push`, approving, changing labels, `gh pr ready/close/reopen`, `gh workflow run` and every write through `gh api`
+- `hooks.json` + `scripts/guard.ts` — `PreToolUse` guard on `run_command` (and on `manage_task`: no typing into a running command) blocking pushes to `main`/`master`, force-pushes, branch deletes, history rewrites on `main`, `gh pr merge`, `gh repo delete`, `gh api` merges (REST and graphql) and branch-protection/ruleset writes, `sudo`, `/teamwork`/`/swarm`/`/boost` invocations, and unreadable shell constructs; for a job that only reviews (`CREW_READ_ONLY=1`, set by the runner) also `git commit`, `git push`, approving, changing labels, `gh pr ready/close/reopen`, `gh workflow run` and every write through `gh api`
 - `settings.worker.json` — headless worker permissions (`always-proceed` + prefix deny rules)
 
 ## Safety layers

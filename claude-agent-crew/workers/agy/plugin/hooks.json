@@ -2,7 +2,7 @@
   "claude-agent-crew-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command",
+        "matcher": "run_command|manage_task|send_command_input",
         "hooks": [
           {
             "type": "command",
