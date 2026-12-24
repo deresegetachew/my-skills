@@ -4,7 +4,9 @@ The orchestrator runs on one always-on machine; crew runs go wherever `crew.json
 
 **Each machine that runs crew jobs:**
 1. A my-skills checkout with the skill linked where Claude and the runner find it:
-   `ln -s <my-skills>/claude-agent-crew ~/.claude/skills/claude-agent-crew`. Update it with `git pull`.
+   `ln -s <my-skills>/claude-agent-crew ~/.claude/skills/claude-agent-crew`. Update it with `git pull`,
+   the other machines first and the orchestrator's machine last: a newer runner here refuses to start a job on an older
+   one (`REMOTE_SKILL_OLD`).
 2. The worker CLIs signed in once interactively (headless runs reuse the login). For agy: `agy` once, then
    `agy plugin install <my-skills>/claude-agent-crew/workers/agy/plugin`. For claude: `claude` once.
 3. A clone of each project for crew work, separate from any human's working copy, with the git pre-push hook that

@@ -266,5 +266,6 @@ describe("what a job cost", () => {
     const err = JSON.parse(p.crew("start", "--role", "builder", "--brief", join(p.gh.dir, "brief.md"), "--branch", "feat/a", "--new-approach", "split").err) as { code: string; fix: string };
     expect(err.code).toBe("REMOTE_SKILL_OLD");
     expect(err.fix).toContain("Update the skill on pc");
+    expect(err.fix).toContain("`ssh u@pc 'git -C ~/.claude/skills/claude-agent-crew pull --ff-only'`");
   });
 });
