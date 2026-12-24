@@ -110,3 +110,6 @@ jobs:
       - name: Crew guard tests
         working-directory: claude-agent-crew/ci
         run: bun test
+      - name: Crew workers' tests (the guard on their shell commands, their hooks)
+        working-directory: claude-agent-crew/workers
+        run: bun test
