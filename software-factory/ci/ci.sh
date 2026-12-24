@@ -166,7 +166,7 @@ build_image() {
   elif [ -n "$CI_IMAGE_SCRIPT" ] && rm -f "$CI_INSTALLED/project-tools.sh" && "$@" >/dev/null; then
     # The project's script must not cost the jobs Node, pnpm and Playwright. Its copy is gone, so `stale` says it is owed.
     RUNNER_IMAGE_BUILT="$tag"
-    echo "Warning: the runner image is built without $CI_IMAGE_SCRIPT (ci.imageScript), which failed. Jobs download that tool. Run \`factory ci install\` again."
+    echo "Warning: the runner image is built without $CI_IMAGE_SCRIPT (ci.imageScript): the build with it failed, see the error above. Jobs download that tool. Run \`factory ci install\` again."
   else
     echo "Warning: the runner image didn't build; the runners use GitHub's plain image (jobs download their tools)."
   fi
