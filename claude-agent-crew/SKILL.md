@@ -120,8 +120,9 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    the screen on staging after it deploys. Keep changes to one screen at a time, built from shared components that
    mirror the design.
 9. **Merge** when review is clean, audits find nothing and CI is green, through the rule on main; you are the only
-   one who merges. When its reviews have passed and fewer than two are in test, mark it ready (`gh pr ready <pr>`): that
-   starts its tests. The one nearest to merged goes first (`improve.md`).
+   one who merges. What goes into test stands in one list: `crew queue add <pr>`, and `crew queue next` brings the next
+   reviewed drafts up to date with main and marks them ready, which starts their tests, two at a time. The one nearest to
+   merged goes first (`improve.md`). Keep no waiting script of your own for it.
    Rerun an unrelated flaky test once; a second failure is a task. If CI stays red for a reason
    outside the change (runner, quota, infrastructure), tell the human; never merge red.
    Do not type the wait-and-merge loop by hand; one command does it:

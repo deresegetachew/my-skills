@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import type { CrewConfig, JobRecord, PipelineSettings, RoleConfig, UsageRecord } from "./types.ts";
+import type { CrewConfig, JobRecord, PipelineSettings, QueueSettings, RoleConfig, UsageRecord } from "./types.ts";
 import { parseDesign } from "./design_first.ts";
 import { parseLimits } from "./limits.ts";
 import { parseSkillRoutes } from "./skills.ts";
@@ -60,6 +60,32 @@ export function ensureCrewDirs(repoRoot: string): void {
     assertSafeCrewDirPath(dir);
     mkdirSync(dir, { recursive: true });
   }
+}
+
+export function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** When a process started, in seconds; 0 when it is gone or `ps` cannot say. */
+export function startOf(pid: number): number {
+  try {
+    const ps = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+    return (Date.parse(`${ps.stdout.toString().trim()} UTC`) || 0) / 1000;
+  } catch {
+    return 0; // no `ps` here
+  }
+}
+
+/** Whether a process that was written down still runs, and is not a later one with its number. */
+export function isSameProcess({ pid, started }: { pid: number; started: number }): boolean {
+  if (!isPidAlive(pid)) return false;
+  const now = started > 0 ? startOf(pid) : 0;
+  return now === 0 || Math.abs(now - started) < 10; // Linux counts it from the boot time, which can shift a little
 }
 
 const JOB_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -232,7 +258,7 @@ export function readCrewConfig(repoRoot: string): CrewConfig {
     }
   }
 
-  return { roles, machines, paths, skillRoutes: parseSkillRoutes(parsed.skillRoutes, cfgPath), design: parseDesign(parsed.design, cfgPath), limits: parseLimits(parsed, machines, cfgPath), pipeline: parsePipeline(parsed.pipeline, cfgPath) };
+  return { roles, machines, paths, skillRoutes: parseSkillRoutes(parsed.skillRoutes, cfgPath), design: parseDesign(parsed.design, cfgPath), limits: parseLimits(parsed, machines, cfgPath), pipeline: parsePipeline(parsed.pipeline, cfgPath), queue: parseQueue(parsed.queue, cfgPath) };
 }
 
 function parsePipeline(raw: unknown, cfgPath: string): PipelineSettings {
@@ -242,6 +268,14 @@ function parsePipeline(raw: unknown, cfgPath: string): PipelineSettings {
   const words = testJobs === null || (Array.isArray(testJobs) && testJobs.length > 0 && testJobs.every((w) => typeof w === "string" && w.trim() !== ""));
   if (isFile(tests) && isFile(deploy) && words && typeof days === "number" && Number.isInteger(days) && days > 0) return { tests, deploy, testJobs, days };
   throw new CrewCliError("CONFIG_INVALID", `${cfgPath}: "pipeline" is not usable.`, 'Write "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "testJobs": ["test"], "days": 7 }, with null for a workflow the project does not have, or remove it.');
+}
+
+function parseQueue(raw: unknown, cfgPath: string): QueueSettings | undefined {
+  if (raw === undefined) return undefined;
+  const { required, inTest = 2 } = isPlainObject(raw) ? raw : {};
+  const names = Array.isArray(required) && required.length > 0 && required.every((n) => typeof n === "string" && n.trim() !== "");
+  if (names && typeof inTest === "number" && Number.isInteger(inTest) && inTest > 0) return { required, inTest };
+  throw new CrewCliError("CONFIG_INVALID", `${cfgPath}: "queue" is not usable.`, 'Write "queue": { "required": ["CI / build"], "inTest": 2 }, or remove it.');
 }
 
 /** An optional positive number (a whole number when `integer`) from a role's config; anything else is refused. */

@@ -87,7 +87,7 @@ function readAnswer<T>(res: GhResult, parse: (value: unknown) => T | null): { va
  * (GH_ATTEMPTS times, CREW_GH_RETRY_MS apart, default 10 s); after that it throws GH_FAILED (exit 3).
  */
 export async function ghJson<T>(
-  gh: GhFn,
+  gh: (args: string[]) => GhResult | Promise<GhResult>,
   args: string[],
   parse: (value: unknown) => T | null,
   what: string,
@@ -95,7 +95,7 @@ export async function ghJson<T>(
 ): Promise<T> {
   let reason = "";
   for (let attempt = 1; attempt <= GH_ATTEMPTS; attempt++) {
-    const answer = readAnswer(gh(args), parse);
+    const answer = readAnswer(await gh(args), parse);
     if ("value" in answer) return answer.value;
     reason = answer.reason;
     if (attempt < GH_ATTEMPTS) await sleep(envMs("CREW_GH_RETRY_MS", 10_000));

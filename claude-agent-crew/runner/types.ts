@@ -106,6 +106,9 @@ export interface JobSize {
 /** What `crew pipeline` reads: workflow files (null: the project has none), words in the names of the test jobs, days back. */
 export interface PipelineSettings { tests: string | null; deploy: string | null; testJobs: string[] | null; days: number }
 
+/** What `crew queue` goes by: the checks that must pass before a merge, and how many pull requests may be in test at once. */
+export interface QueueSettings { required: string[]; inTest: number }
+
 export interface CrewConfig {
   roles: Record<string, RoleConfig>;
   machines?: Record<string, string>;
@@ -115,6 +118,7 @@ export interface CrewConfig {
   design?: DesignSettings;
   limits: CrewLimits;
   pipeline: PipelineSettings;
+  queue?: QueueSettings;
 }
 
 export interface UsageMetrics {
