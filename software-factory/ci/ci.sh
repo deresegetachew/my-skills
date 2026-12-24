@@ -30,6 +30,9 @@ fh() {
   command -v bun >/dev/null 2>&1 || { printf '{"code": "bun_missing", "message": "%s needs Bun, and bun is not on the PATH.", "fix": "Install Bun (curl -fsSL https://bun.sh/install | bash), open a new terminal, then run the command again."}\n' "${s##*/}.ts" >&2; return 127; }
   bun --no-env-file --config=/dev/null "$s.ts" "$@"
 }
+# GitHub's runner for the compose files: always the one runner.Dockerfile names.
+RUNNER_VERSION="$(sed -n 's/^ARG RUNNER_VERSION=//p' "$kit/runner.Dockerfile")"
+export RUNNER_VERSION
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$root"
 eval "$(fh "$kit/ci_names")"
@@ -111,6 +114,22 @@ image_note() {
   if [ "$built" != "$want" ]; then
     echo "Runner image: built for $built, and this checkout wants $want. Run \`factory ci install\` to rebuild it."
   fi
+}
+
+# GitHub updates a runner that is older than the one it offers. Ours live for one job, so each job downloads the update
+# again. The runners' logs say which version was sent.
+runner_version_note() {
+  local id sent have
+  have="$(sed -n 's/^ARG RUNNER_VERSION=//p' "$CI_INSTALLED/runner.Dockerfile" 2>/dev/null || true)"
+  [ -n "$have" ] || return 0
+  sent="$(for id in $(installed_ids); do
+    use_instance "$id"
+    { tail -c 3000000 "$I_LOG" 2>/dev/null | LC_ALL=C grep -aoE 'Downloading [0-9]+(\.[0-9]+)+ runner' | tail -n 1 | cut -d' ' -f2; } || true
+  done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+  [ -n "$sent" ] && [ "$sent" != "$have" ] || return 0
+  [ "$(printf '%s\n%s\n' "$sent" "$have" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$sent" ] || return 0
+  echo "Runner version: GitHub sends every job runner $sent, and the runners here are built with $have, so each job downloads"
+  echo "  it again (140 to 230 MB). Run \`factory update\` for a factory with the newer one, then \`factory ci install\`."
 }
 
 # ci.projectImage: which lockfile of main the project image holds. The runner loops build it (project-image.sh).
@@ -275,8 +294,8 @@ probe_container() {
   command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || return 0
   local image out
   image="$CI_NAME-runner:latest"
-  docker image inspect "$image" >/dev/null 2>&1 || image="$(sed -n 's/^[[:space:]]*image:[[:space:]]*\${RUNNER_IMAGE:-\(.*\)}[[:space:]]*$/\1/p' "$kit/compose.yaml" | head -1)"
-  [ -n "$image" ] && docker image inspect "$image" >/dev/null 2>&1 || return 0
+  docker image inspect "$image" >/dev/null 2>&1 || image="ghcr.io/actions/actions-runner:$RUNNER_VERSION"
+  docker image inspect "$image" >/dev/null 2>&1 || return 0
   if ! out="$(docker run --rm --network none -v "$CI_INSTALLED/entrypoint.sh:/opt/factory-ci/entrypoint.sh:ro" \
         --entrypoint /bin/bash "$image" -n /opt/factory-ci/entrypoint.sh 2>&1)"; then
     echo "the runner container cannot start its entrypoint ($image): ${out:-no output}"
@@ -940,7 +959,7 @@ cmd_status() {
       echo "  $CI_RUNNERS heavy runner(s) ($(runners_from))$([ "$CI_LIGHT" = 1 ] && echo " and the light lane") make $want instance(s) here; \`factory ci install\` brings it to that."
     if docker info >/dev/null 2>&1; then
       docker=1
-      [ -n "$json" ] || { echo "Docker: running"; image_note; project_image_note; }
+      [ -n "$json" ] || { echo "Docker: running"; image_note; runner_version_note; project_image_note; }
     else
       docker=0
       say "Docker: not running. Jobs for $machine wait in GitHub's queue until it is."

@@ -21,6 +21,9 @@ set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 : "${CI_NAME:?}" "${CI_LABEL:?}" "${RUNNER_REPO:?}" "${CI_STATE:?}"
+# GitHub's runner for the compose files: always the one runner.Dockerfile names.
+RUNNER_VERSION="$(sed -n 's/^ARG RUNNER_VERSION=//p' "$here/runner.Dockerfile")"
+export RUNNER_VERSION
 project="${CI_PROJECT:-$CI_NAME}"
 compose=(docker compose --file "$here/${CI_COMPOSE:-compose.yaml}")
 # CI_CACHES=1 (heavy runners, ci.caches on): the Docker Hub mirror that outlives a job (compose-caches.yaml, #60),
