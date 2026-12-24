@@ -8,6 +8,7 @@ import { RUNNER_CMD, parseFlags, printTable, stringFlag } from "./cli.ts";
 import { isBuilder } from "./design_first.ts";
 import { asRecord } from "./gh.ts";
 import { branchName, ensureCrewExcluded, getRepoRoot } from "./git.ts";
+import { describeSize } from "./limits.ts";
 import { gateOf, seenVerdict } from "./rounds.ts";
 import { crewDir, ensureCrewDirs, listJobs } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
@@ -79,6 +80,8 @@ interface Result {
   /** What each job and round cost, null where nobody knows. */
   costs: Array<number | null>;
   mistakes: Mistake[];
+  /** Reviews over the size limit that the owner allowed, each once. */
+  oversize: string[];
   /** Jobs that ran in its time and name no branch: they may be its own, so they are said and not counted. */
   unplaced: string[];
 }
@@ -128,6 +131,7 @@ function summarize(pr: string, entries: Entry[], allJobs: JobRecord[]): Result {
     hours: merge && starts.length > 0 ? Math.max(0, Date.parse(merge.at) - first) / 3_600_000 : null,
     costs: [...jobs.map((j) => j.costUsd ?? null), ...added.map((r) => r.cost)],
     mistakes: mine.filter((e) => e.kind === "mistake"),
+    oversize: [...new Set(jobs.flatMap((j) => (j.size?.ownerOk === undefined ? [] : describeSize(j.size))))],
     unplaced: near.filter((j) => branchOf(j) === null && Date.parse(j.start) >= first).map((j) => j.id),
   };
 }
@@ -181,6 +185,8 @@ function show(root: string): number {
   if (count > 0) {
     console.log(`\n${count} job${count === 1 ? " is" : "s are"} not counted: no branch is recorded for ${count === 1 ? "it" : "them"} (a review from before this version, or a job started by a commit). The numbers for ${unsure.map((r) => `#${r.pr}`).join(", ")} may be too low.`);
   }
+  if (results.some((r) => r.oversize.length > 0)) console.log("\nReviewed over the size limit:");
+  for (const r of results) for (const size of r.oversize) console.log(`#${r.pr}: ${size}`);
   const mistakes = results.flatMap((r) => r.mistakes);
   if (mistakes.length > 0) console.log("\nMistakes found after merging:");
   for (const m of mistakes) console.log(`#${m.pr}: ${m.what} (found by ${m.foundBy})`);

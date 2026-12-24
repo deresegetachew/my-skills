@@ -14,7 +14,9 @@ import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { RESULTS_USAGE, cmdResults } from "./results.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
+import { assertFreePlace, jobLimit, thisMachine } from "./limits.ts";
 import { assertRoundsLeft, reviewedBranch } from "./rounds.ts";
+import { reviewSize, sizeWarning } from "./size.ts";
 import { WAIVE_USAGE, cmdWaive } from "./waive.ts";
 import {
   type CleanResult,
@@ -44,7 +46,7 @@ import {
 } from "./store.ts";
 import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefusal } from "./skills.ts";
 import { SKILLS_USAGE, cmdSkills } from "./skills_cmd.ts";
-import { CrewCliError, type JobRecord, type JobStatus } from "./types.ts";
+import { CrewCliError, type CrewErrorPayload, type JobRecord, type JobStatus } from "./types.ts";
 import {
   COUNTED_ENV,
   assertWorkerSupported,
@@ -428,13 +430,30 @@ function syncRemoteJobStatus(repoRoot: string, job: JobRecord, exitCode: number)
   writeJob(repoRoot, updated);
 }
 
+/** Tells the file a brief is copied to apart from those of other starts; a start that waits writes the same one again. */
+const BRIEF_COPY = `.crew/briefs/brief-${Date.now()}-${randomBytes(3).toString("hex")}.md`;
+const TRY_LATER = ["MACHINE_FULL", "LOCK_TIMEOUT"];
+
+/** With --queue a start that finds no place looks again until there is one, and makes every other check anew. */
 async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
+  for (let said = false; ; said = true) {
+    try {
+      return await startJob(repoRoot, args);
+    } catch (err) {
+      if (!(err instanceof CrewCliError) || !TRY_LATER.includes(err.code) || !args.includes("--queue")) throw err;
+      if (!said) console.error(`Waiting for a place: ${err.message.replace(/ Nothing was started\.$/, "")}`);
+      await Bun.sleep(envMs("CREW_QUEUE_POLL_MS", 15_000));
+    }
+  }
+}
+
+async function startJob(repoRoot: string, args: string[]): Promise<number> {
   const { flags, help } = parseFlags(args, {
-    booleanFlags: ["local"],
-    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design", "new-approach", "of"],
+    booleanFlags: ["local", "queue"],
+    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design", "new-approach", "of", "base", "owner-ok", "max-jobs"],
     listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
-    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]`,
+    usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--base <branch>] [--owner-ok "<the owner's words>"] [--queue]`,
   });
   if (help) {
     printHelp();
@@ -502,7 +521,11 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   assertWorkerSupported(roleConfig.worker, role);
   if (roleConfig.worker === "claude") workerTimeoutMs(timeout);
 
-  const machineName = roleConfig.machine ?? "local";
+  // Set when another machine's runner asked for this job: it has made the checks that need its records.
+  const counted = process.env[COUNTED_ENV] !== undefined;
+  delete process.env[COUNTED_ENV]; // not for the worker
+  const ownMachine = roleConfig.machine ?? "local";
+  const machineName = forceLocal && !counted && config.machines?.[ownMachine] !== "local" ? thisMachine(config) : ownMachine;
   const machineTarget =
     machineName === "local" ? "local" : (config.machines?.[machineName] ?? "");
 
@@ -516,13 +539,19 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
 
   const continued = continueId && isValidJobId(continueId) ? readJob(repoRoot, continueId) : null;
   const given = branch ?? continued?.branch ?? undefined;
-  const counted = process.env[COUNTED_ENV] !== undefined;
-  delete process.env[COUNTED_ENV]; // not for the worker
+  const roles = [role, roleConfig.agent ?? role];
   const asked = stringFlag(flags, "new-approach");
-  const newApproach = counted ? asked : assertRoundsLeft({ repoRoot, roles: [role, roleConfig.agent ?? role], branch: given, newApproach: asked });
+  const newApproach = counted ? asked : assertRoundsLeft({ repoRoot, roles, branch: given, newApproach: asked });
   const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of"), continued: continued?.reviewOf });
 
-  if (!forceLocal && machineTarget !== "local") {
+  const maxJobs = stringFlag(flags, "max-jobs");
+  if (maxJobs !== undefined && !counted) throw new CrewCliError("UNKNOWN_FLAG", 'Unknown flag "--max-jobs".', 'Set "maxJobs" in .claude/crew.json.');
+  const limit = Number(maxJobs) || jobLimit(config, machineName);
+  const remote = !forceLocal && machineTarget !== "local";
+  const base = stringFlag(flags, "base");
+  const { size, line: sizeLine } = counted ? {} : reviewSize({ repoRoot, roles, given: given ?? stringFlag(flags, "of"), remote, base, offline: review.offline, ownerOk: stringFlag(flags, "owner-ok"), limits: config.limits });
+
+  if (remote) {
     if (!existsSync(briefPath)) {
       throw new CrewCliError(
         "BRIEF_NOT_FOUND",
@@ -541,7 +570,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
     let remoteBrief = toRemoteBriefPath(repoRoot, briefPath, remotePath);
     if (isAbsolute(remoteBrief)) {
       // A brief outside the repo (the usual case: the orchestrator's scratch folder) is copied to the remote.
-      remoteBrief = `.crew/briefs/brief-${Date.now()}-${randomBytes(3).toString("hex")}.md`;
+      remoteBrief = BRIEF_COPY;
       const copy = runSsh(
         [
           ...machineTarget.trim().split(/\s+/).filter(Boolean),
@@ -567,6 +596,8 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       continueJobId: continueId,
       timeout,
       extraArgs: [
+        "--max-jobs",
+        String(limit),
         ...paths.flatMap((p) => ["--paths", p]),
         ...withoutSkills.flatMap((s) => ["--without-skill", s]),
         ...designs.flatMap((d) => ["--design", d]),
@@ -577,6 +608,11 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
     const res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget });
     if (/"code":"UNKNOWN_FLAG"/.test(res.stderr.toString())) {
       throw new CrewCliError("REMOTE_SKILL_OLD", `The claude-agent-crew skill on "${machineName}" is older than this one: ${res.stderr.toString().trim()}`, `Update the skill on ${machineName} to this machine's version, then start the job again.`);
+    }
+    const busy = res.stderr.toString().split("\n").find((l) => TRY_LATER.some((code) => l.startsWith(`{"code":"${code}"`)));
+    if (busy) {
+      const { code, message, fix } = JSON.parse(busy) as CrewErrorPayload;
+      throw new CrewCliError(code, message, fix);
     }
     if (res.exitCode !== 0) {
       throw new CrewCliError(
@@ -633,6 +669,8 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       stdoutFile: "",
       newApproach,
       reviewOf: review.branch,
+      base,
+      size,
       resultText: null,
       error: null,
     };
@@ -640,6 +678,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
 
     console.log(`Started remote job on ${machineName} (${remotePath}):\n${localizeNext(out)}`);
     if (review.line) console.log(review.line);
+    if (sizeLine) console.log(sizeLine);
     return 0;
   }
 
@@ -677,6 +716,9 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
     const runningJobs = listJobs(repoRoot)
       .map((j) => syncJobLiveness(repoRoot, j))
       .filter((j) => j.status === "running");
+    // Two builders on one branch are refused below, whatever room there is: waiting for a place would not help.
+    const held = !isReadOnlyRole(role) && runningJobs.some((j) => j.remotePath === null && j.branch === branch && !isReadOnlyRole(j.role));
+    if (!held) assertFreePlace(runningJobs, machineName, limit);
 
     let id = generateJobId(role);
     for (let n = 0; n < 20 && existsSync(jobFilePath(repoRoot, id)); n++) id = generateJobId(role);
@@ -731,6 +773,8 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       ...inputs,
       newApproach,
       reviewOf: review.branch,
+      base,
+      size,
       resultText: null,
       error: null,
     };
@@ -820,6 +864,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   if (design) console.log(describeDesign(design, assignment.worktree));
   if (newApproach) console.log(`New approach: ${newApproach}`);
   if (review.line) console.log(review.line);
+  if (sizeLine) console.log(sizeLine);
   if (current.head) console.log(`Head: ${current.head}`);
   console.log(`Next: ${RUNNER_CMD} wait ${jobId}`);
   return 0;
@@ -1300,6 +1345,11 @@ function cmdStatus(repoRoot: string, args: string[]): number {
   return 0;
 }
 
+function warnAboutSize(repoRoot: string, job: JobRecord): void {
+  const warning = sizeWarning(repoRoot, job, () => readCrewConfig(repoRoot).limits);
+  if (warning) console.error(warning);
+}
+
 function cmdResult(repoRoot: string, args: string[]): number {
   const { positionals, help } = parseFlags(args, {
     maxPositionals: 1,
@@ -1342,6 +1392,7 @@ function cmdResult(repoRoot: string, args: string[]): number {
     process.stdout.write(localizeNext(res.stdout.toString()));
     process.stderr.write(res.stderr);
     const code = res.exitCode;
+    if (code === 0) warnAboutSize(repoRoot, raw);
     const verdict = code === 0 ? (res.stdout.toString().trim().split("\n", 1)[0] ?? "") : raw.verdict;
     syncRemoteJobStatus(repoRoot, { ...raw, costUsd: remoteFacts(raw, res.stderr.toString()).costUsd, verdict }, code);
     return code;
@@ -1368,7 +1419,9 @@ function cmdResult(repoRoot: string, args: string[]): number {
     return 3;
   }
 
-  if (job.costUsd !== undefined) console.error(costLine(job.costUsd)); // beside the report, not in it
+  // Beside the report, not in it. A job started from another machine is measured there.
+  if (job.costUsd !== undefined) console.error(costLine(job.costUsd));
+  if (job.machineTarget === "local") warnAboutSize(repoRoot, job);
   const text = (job.resultText ?? "").trim();
   const [firstLine = "", ...rest] = text.split("\n");
   const labelled = /^(Status|Verdict):\s*\S+/i.test(firstLine.replace(/[*`]/g, ""));
@@ -1660,7 +1713,7 @@ function printHelp(): void {
   console.log(`Usage: ${RUNNER_CMD} <command>
 
 Commands:
-  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]
+  start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--base <branch>] [--owner-ok "<the owner's words>"] [--queue]
   wait <job-id> [--timeout 10m]
   status [job-id]
   result <job-id>
@@ -1675,6 +1728,8 @@ Commands:
   ${RESULTS_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
+start and run refuse a review of a change over maxChangedLines without --owner-ok, and a job on a machine that already
+runs maxJobs (--queue waits for a place); both are set in .claude/crew.json.
 merge-when-green waits for a pull request's checks and merges only when every --require check passed
 and that head has a reviewer's PASS and, for a changed screen where .claude/crew.json has "design" settings,
 a design-check PASS.

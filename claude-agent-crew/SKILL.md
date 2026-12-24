@@ -172,7 +172,8 @@ reviewer on another machine never sees them.
 - Long runs are what drain the quota, not expensive models: an agy builder re-reads its context on every step, so a
   big task in a big repo costs millions of cached tokens even on Flash (the pilot's main build read 27M). Small
   tasks keep runs short. Don't debug the crew itself on a real repo task; use a tiny throwaway repo.
-- Keep a task to one PR of about 300 changed lines. A big diff makes every review expensive, and each fix round
+- Keep a task to one PR of about 300 changed lines; a review of more than 400 is refused, and only the human's words
+  (`--owner-ok`) let it through. A big diff makes every review expensive, and each fix round
   adds code for the next review to find.
 - A guard that parses shell commands is never airtight. Don't chase its bypasses round after round: record what is
   left as residual risk and rely on the hard guarantees.
