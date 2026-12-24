@@ -1,6 +1,8 @@
 <!--
 The crew's live page: where every piece of work is, how long each step takes, and what is slow. One file, no build and no
-names of a project in it. Publish it as an artifact with the capability {"db": {}} and write its data to the database:
+names of a project in it. Publish it as an artifact with this capability, so that only its owner writes and the others read:
+  {"db": {"rules": [{"path": "", "read": "view", "write": "owner"}]}}
+Write its data to the database:
 
   pipeline/latest   the object that `crew pipeline --json` prints, as it is
   notes/<step>      {text}: one short comment on a step (build, review, tests, staging)
@@ -8,7 +10,8 @@ names of a project in it. Publish it as an artifact with the capability {"db": {
   jobs/<id>         {title, link, note, stage, stageAt, state}: a better title and a note for the pull request behind
                     `link`, or a piece of work that is no pull request (left out when `state` is "done")
 
-Only the first is needed. A step the project does not have (no test or deploy workflow) is not shown.
+Only the first is needed; one document holds 256 KiB. A step the project does not have (no test or deploy workflow) is not
+shown. What cannot be read is left out, and the page says so.
 -->
 <title>Crew right now</title>
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -22,53 +25,33 @@ Only the first is needed. A step the project does not have (no test or deploy wo
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#11161c;--fg:#e6ebf0;--muted:#9aa7b5;--card:#1a2129;--line:#2d3742;--grid:#28313b;--sel:#1d2c42;--link:#83b1f5;--build:#338ced;--review:#e76624;--tests:#00a888;--staging:#9887ef;--wait:#5e6b79;--idle:#28313b;--good:#83d3ab;--bad:#f79a8e;--old:#f0c069;color-scheme:dark}}
 :root[data-theme="dark"]{--bg:#11161c;--fg:#e6ebf0;--muted:#9aa7b5;--card:#1a2129;--line:#2d3742;--grid:#28313b;--sel:#1d2c42;--link:#83b1f5;--build:#338ced;--review:#e76624;--tests:#00a888;--staging:#9887ef;--wait:#5e6b79;--idle:#28313b;--good:#83d3ab;--bad:#f79a8e;--old:#f0c069;color-scheme:dark}
 body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--body)}
-main{max-width:1120px;margin:0 auto;padding-block:26px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
-h1{font:600 28px/1.2 var(--head);margin:0 0 4px}
-h2{font:600 19px/1.3 var(--head);margin:36px 0 4px}
-h3{font:600 15px/1.35 var(--body);margin:0}
-h2.first{margin:0}p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}
-.old{color:var(--old);font-weight:600}
-button{font:inherit;color:inherit}
-:focus-visible{outline:2px solid var(--link);outline-offset:2px}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:18px;align-items:start}
+main{overflow-wrap:anywhere;max-width:1120px;margin:0 auto;padding-block:26px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font:600 28px/1.2 var(--head);margin:0 0 4px}h2{font:600 19px/1.3 var(--head);margin:36px 0 4px}h3{font:600 15px/1.35 var(--body);margin:0}
+h2.first{margin:0}p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.old{color:var(--old);font-weight:600}button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:18px;align-items:start}
 .step{background:var(--card);border:1px solid var(--line);border-radius:10px;min-width:0}
-.step>button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:10px;padding:12px 14px;cursor:pointer}
-.step>button:hover{background:var(--sel)}
-.step.on{border-color:var(--link);box-shadow:inset 0 0 0 1px var(--link)}
-.sname{display:flex;align-items:center;gap:8px;font:600 16px/1.3 var(--head)}
-.sw{width:11px;height:11px;border-radius:3px;flex:none}
-.big{font:600 26px/1.15 var(--head);margin-top:6px}
-.pcs{list-style:none;margin:0;padding:0 8px 8px}
+.step>button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:10px;padding:12px 14px;cursor:pointer}.step>button:hover{background:var(--sel)}
+.step.on{border-color:var(--link);box-shadow:inset 0 0 0 1px var(--link)}.sname{display:flex;align-items:center;gap:8px;font:600 16px/1.3 var(--head)}
+.sw{width:11px;height:11px;border-radius:3px;flex:none}.big{font:600 26px/1.15 var(--head);margin-top:6px}.pcs{list-style:none;margin:0;padding:0 8px 8px}
 .pcs button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--grid);padding:9px 6px;cursor:pointer;min-height:44px}
-.pcs button:hover{background:var(--sel)}
-.pcs b{display:block;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
+.pcs button:hover{background:var(--sel)}.pcs b{display:block;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:12px}
-.note{border-left:3px solid var(--link);padding:2px 0 2px 12px;max-width:72ch;margin:10px 0 0}
-.tiles{display:flex;flex-wrap:wrap;gap:10px 34px;margin:16px 0 4px}
-.tile b{display:block;font:600 24px/1.2 var(--head)}
-.charts{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:26px 34px;margin-top:20px}
-.wide{grid-column:1/-1}
-svg{display:block;width:100%;height:auto;overflow:visible}
-svg text{fill:var(--muted);font:12px var(--body)}svg text.v{fill:var(--fg);font-weight:600}
+.note{border-left:3px solid var(--link);padding:2px 0 2px 12px;max-width:72ch;margin:10px 0 0}.tiles{display:flex;flex-wrap:wrap;gap:10px 34px;margin:16px 0 4px}
+.tile b{display:block;font:600 24px/1.2 var(--head)}.charts{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:26px 34px;margin-top:20px}.wide{grid-column:1/-1}
+svg{display:block;width:100%;height:auto;overflow:visible}svg text{fill:var(--muted);font:12px var(--body)}svg text.v{fill:var(--fg);font-weight:600}
 .dot{cursor:pointer}.dot:hover .d,.dot:focus-visible .d{stroke:var(--fg)}.dot:focus-visible{outline:none}
-.leg{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0 0;font-size:13px;color:var(--muted)}
-.leg span{display:inline-flex;align-items:center;gap:6px}
+.leg{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0 0;font-size:13px;color:var(--muted)}.leg span{display:inline-flex;align-items:center;gap:6px}
 .bars{display:grid;grid-template-columns:84px minmax(0,1fr);gap:9px 10px;align-items:center;margin-top:9px}.bars>span{overflow-wrap:anywhere}
-.bar{display:flex;align-items:center;gap:8px}.bar i{display:block;height:16px;border-radius:0 4px 4px 0;flex:none}
-.filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.bar{display:flex;align-items:center;gap:8px}.bar i{display:block;height:16px;border-radius:0 4px 4px 0;flex:none}.filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .filters button{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:9px 16px;min-height:44px;cursor:pointer}
-.filters button[aria-pressed="true"]{border-color:var(--link);background:var(--sel);font-weight:600}
-.rows{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.filters button[aria-pressed="true"]{border-color:var(--link);background:var(--sel);font-weight:600}.rows{background:var(--card);border:1px solid var(--line);border-radius:10px}
 .row{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr) 84px;gap:4px 16px;align-items:center;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--grid);padding:10px 14px;min-height:44px;cursor:pointer}
-.row:first-child{border-top:0}.row:hover{background:var(--sel)}
-.row .ttl{overflow-wrap:anywhere;line-height:1.35}
+.row:first-child{border-top:0}.row:hover{background:var(--sel)}.row .ttl{overflow-wrap:anywhere;line-height:1.35}
 .empty{padding:14px}.row .tot{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
 .track{display:flex;height:16px;gap:2px}.track i{display:block;height:100%;min-width:2px}.track i:last-child{border-radius:0 4px 4px 0}
 .det{padding:4px 14px 16px;border-top:1px solid var(--grid)}
 .tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;font-weight:600;color:var(--muted);font-size:13px}th,td{padding:6px 14px 6px 0;border-bottom:1px solid var(--grid);white-space:nowrap}td.n{font-variant-numeric:tabular-nums}
-td.took{white-space:normal;min-width:240px}
-.ok{color:var(--good)}.no{color:var(--bad)}
-details{margin-top:12px}summary{cursor:pointer;color:var(--link);min-height:30px}
+td.took{white-space:normal;min-width:240px}.ok{color:var(--good)}.no{color:var(--bad)}details{margin-top:12px}summary{cursor:pointer;color:var(--link);min-height:30px}
 .other{margin:12px 0 0;padding:0;list-style:none}.other li{padding:8px 0;border-top:1px solid var(--grid)}.other li:first-child{border:0}
 .mach{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px}.mach div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:0}
 a{color:var(--link)}
@@ -84,10 +67,8 @@ a{color:var(--link)}
 <section class="panel" id="panel" aria-live="polite" hidden></section>
 <div id="otherbox" hidden><h2>Other work, not a pull request</h2><ul class="other" id="other"></ul></div>
 <h2>Each piece of work, and where its time went</h2>
-<p class="muted">From the first session to the merge (or until now). Click a row for every session and test run in it.</p>
-<div class="tiles" id="merge"></div>
-<div class="filters" id="filters"></div>
-<div class="leg" id="legend"></div>
+<p class="muted">From the first session to the merge (or until now). Click a row for every session and test run in it. A session is an AI agent at work on one task.</p>
+<div class="tiles" id="merge"></div><div class="filters" id="filters"></div><div class="leg" id="legend"></div>
 <div class="rows" id="rows" style="margin-top:12px"></div>
 <div id="machbox" hidden><h2>Machines</h2><div class="mach" id="mach"></div></div>
 </main>
@@ -105,10 +86,9 @@ const button = (cls, onclick, ...children) => Object.assign(el("button", cls, ..
 const svg = (tag, attributes, text) => {
   const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
-  if (text !== undefined) e.textContent = text;
-  return e;
+  return Object.assign(e, text === undefined ? {} : { textContent: text });
 };
-const link = (text, url) => (/^https:\/\//.test(url ?? "") ? Object.assign(el("a", "", text), { href: url }) : text);
+const link = (text, url) => (/^https:\/\//.test(url) ? Object.assign(el("a", "", text), { href: url }) : text);
 
 const ms = (time) => new Date(time).getTime();
 const since = (time) => (Date.now() - ms(time)) / 6e4;
@@ -137,13 +117,44 @@ const PARTS = [
   ["Waiting for free test machines", "var(--wait)"], ["No session running", "var(--idle)"],
 ];
 
-let data = null, jobs = [], info = null, notes = {}; // what the database holds
+let data = null, jobs = [], machines = [], notes = {}; // what the database holds
 let chosen = null, open = null, filter = "open"; // the step and the piece that are opened
+
+// Everything from the database is checked here, once. What cannot be used is left out and counted.
+const unread = {}; // how many, by where they were read
+let from = "";
+const bad = (instead) => { unread[from] += 1; return instead; };
+const missing = (v) => v === null || v === undefined;
+const text = (v) => (typeof v === "string" ? v : missing(v) ? "" : bad(""));
+const number = (v) => (Number.isFinite(v) ? v : missing(v) ? 0 : bad(0));
+const date = (v) => (missing(v) ? null : typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : bad(null));
+const object = (v) => (typeof v === "object" && !missing(v) && !Array.isArray(v) ? v : bad({}));
+const list = (v, make) => (Array.isArray(v) ? v.map((x) => make(object(x))).filter((x) => x !== null) : bad([]));
+const read = (where, make) => { from = where; unread[where] = 0; return make(); };
+
+function readStep(x) {
+  const s = date(x.s), e = date(x.e);
+  if (!Object.hasOwn(NAME, x.k) || !s || (!e && !missing(x.e)) || (e && ms(e) < ms(s))) return bad(null);
+  const jobsOn = Object.entries(object(x.ms ?? {})).map(([m, n]) => [m, number(n)]);
+  return { k: x.k, s, e, m: text(x.m), v: text(x.v), ln: text(x.ln), busy: number(x.busy), active: number(x.active), jobs: number(x.jobs), at: number(x.at), ms: Object.fromEntries(jobsOn) };
+}
+function readPiece(p) {
+  const n = Number.isInteger(p.n) ? p.n : null, t = text(p.t) || (n === null ? "" : `Pull request ${n}`), now = object(p.now ?? {}), since = date(now.s);
+  if (!t || !["open", "merged", "closed"].includes(p.st)) return bad(null);
+  const s = list(p.s, readStep).sort((a, b) => ms(a.s) - ms(b.s));
+  return { n, t, u: text(p.u), st: p.st, g: date(p.g), s, now: since && Object.values(STEP_OF).includes(now.k) ? { k: now.k, s: since, w: text(now.w) } : null };
+}
+function readData(raw) {
+  const d = object(raw), old = missing(d.old) ? null : object(d.old);
+  return { at: date(d.at), prs: list(d.prs, readPiece), left: list(d.left ?? [], (x) => ({ why: text(x.why), n: number(x.n) })), old: old && { at: date(old.at), why: text(old.why) || "no reason given" } };
+}
+const readJob = (raw) => { const j = object(raw), title = text(j.title); return title ? { title, link: text(j.link), note: text(j.note), stage: text(j.stage), stageAt: date(j.stageAt), state: text(j.state) } : bad(null); };
+const readMachines = (raw) => list(object(raw).machines ?? [], (m) => (text(m.name) ? { name: m.name, doing: text(m.doing) } : bad(null)));
 
 /** A piece has no number when GitHub was never read: then its branch names it. */
 const key = (p) => String(p.n ?? p.t);
 /** What the orchestrator wrote about a pull request, found by its link. */
-const about = (p) => jobs.find((j) => p.u && (j.link === p.u || /^[/?#]/.test((j.link ?? "").slice(p.u.length)) && j.link.startsWith(p.u)));
+const about = (p) => jobs.find((j) => p.u && j.link.startsWith(p.u) && /^([/?#]|$)/.test(j.link.slice(p.u.length)));
 const titleOf = (p) => about(p)?.title || p.t.replace(/\s*\((?:Part of |Closes )?#\d+\)\s*$/, "");
 const firstDay = () => day(Math.min(...data.prs.flatMap((p) => p.s.map((x) => ms(x.s)))));
 /** Every finished run of a step; one that was thrown away or cut off says nothing about how long it takes. */
@@ -185,8 +196,7 @@ function drawSteps() {
     const b = button("", () => { chosen = chosen === k ? "none" : k; draw(); },
       el("span", "sname", swatch(`var(--${k})`), name), el("div", "big", now.length),
       el("div", "muted small", `here now${done.length > 0 ? ` · usually ${dur(median(done.map((x) => x.took)))}` : ""}`));
-    b.id = `s-${k}`;
-    b.setAttribute("aria-expanded", String(chosen === k));
+    Object.assign(b, { id: `s-${k}` }).setAttribute("aria-expanded", String(chosen === k));
     b.setAttribute("aria-controls", "panel");
     const list = now.map((p) => el("li", "", button("", () => show(p, "open"), el("b", "", titleOf(p)), el("span", "muted small", `${p.now.w} · ${dur(since(p.now.s))}`))));
     return el("div", `step${chosen === k ? " on" : ""}`, b, list.length > 0 ? el("ul", "pcs", ...list) : null);
@@ -241,16 +251,15 @@ function bars(rows, color, unit = dur) {
 
 function drawPanel() {
   const step = steps().find(([k]) => k === chosen);
-  $("panel").hidden = !step;
-  if (!step) return;
+  if (($("panel").hidden = !step)) return;
   const [k, name, what] = step, runs = finished(k), took = runs.map((x) => x.took), color = `var(--${k})`;
   const usual = (list, of = (x) => x.took) => median(list.map(of));
   const failed = (list) => list.filter((x) => x.v === "fail").length;
-  const top = [el("h2", "first", name), el("p", "muted", what), notes[k]?.text ? el("p", "note", notes[k].text) : ""];
+  const top = [el("h2", "first", name), el("p", "muted", what), notes[k] ? el("p", "note", notes[k]) : ""];
   if (runs.length === 0) return $("panel").replaceChildren(...top.filter(Boolean), el("p", "muted", "Nothing finished here yet."));
 
   const tiles = [tile(dur(median(took)), "usually (half are faster)")];
-  if (k === "tests") tiles.push(tile(dur(usual(runs, (x) => x.active ?? 0)), "of it, the longest job; the rest is waiting"));
+  if (k === "tests") tiles.push(tile(dur(usual(runs, (x) => x.active)), "of it, the longest job; the rest is waiting"));
   tiles.push(tile(dur(average(took)), "on average"), tile(dur(Math.max(...took)), "slowest"), tile(runs.length, `finished since ${firstDay()}`));
   const judged = runs.filter((x) => x.v).length;
   if (k === "review" && judged > 0) tiles.push(tile(`${Math.round((failed(runs) / judged) * 100)}%`, "sent back to Build"));
@@ -267,9 +276,9 @@ function drawPanel() {
   const charts = [wide, chart("Day by day", "The usual time for that day", bars(days.map(([d, l]) => [d, usual(l), `${l.length} runs`]), color))];
   const machines = group(runs, (x) => x.m).sort((a, b) => b[1].length - a[1].length);
   if (k === "tests") {
-    charts.push(chart("Of that, waiting for a free machine", "The usual wait for that day", bars(days.map(([d, l]) => [d, usual(l, (x) => Math.max(0, x.took - (x.active ?? 0)))]), "var(--wait)")));
+    charts.push(chart("Of that, waiting for a free machine", "The usual wait for that day", bars(days.map(([d, l]) => [d, usual(l, (x) => Math.max(0, x.took - x.active))]), "var(--wait)")));
     const count = {};
-    for (const x of runs) for (const [m, n] of Object.entries(x.ms ?? {})) count[m] = (count[m] ?? 0) + n;
+    for (const x of runs) for (const [m, n] of Object.entries(x.ms)) count[m] = (count[m] ?? 0) + n;
     charts.push(chart("Test jobs done by each machine", "One run is several jobs", bars(Object.entries(count).sort((a, b) => b[1] - a[1]), color, (n) => `${n} jobs`)));
   } else if (machines.length > 1) charts.push(chart("By machine", "The usual time, and how many it did", bars(machines.map(([m, l]) => [m, usual(l), `${l.length} done`]), color)));
   if (k === "review") charts.push(chart("Code review and design check", "The usual time, and how many failed", bars(group(runs, (x) => NAME[x.k]).map(([n, l]) => [n, usual(l), `${l.length} done, ${failed(l)} failed`]), color)));
@@ -278,10 +287,10 @@ function drawPanel() {
 
 /** Where the time of a piece went, in the order of PARTS. Each minute counts once: build, else review, else tests, else waiting. */
 function share(p) {
-  if (p.s.length === 0) return null;
+  if (p.s.length === 0) return { parts: PARTS.map(() => 0), total: 0 }; // open, and nobody began
   const from = ms(p.s[0].s), to = p.g ? ms(p.g) : Date.now(), spans = [];
   for (const x of p.s.filter((s) => s.k !== "deploy")) {
-    const s = ms(x.s), e = Math.min(to, x.e ? ms(x.e) : Date.now()), ran = Math.max(s, e - (x.active ?? 0) * 6e4);
+    const s = ms(x.s), e = Math.min(to, x.e ? ms(x.e) : Date.now()), ran = Math.max(s, e - x.active * 6e4);
     if (isRun(x)) spans.push([ran, e, 2], [s, ran, 3]);
     else spans.push([s, e, x.k === "build" ? 0 : 1]);
   }
@@ -307,21 +316,20 @@ function details(p, { parts }) {
     cell({ pass: "ok", fail: "no" }[x.v], x.e ? RESULT[x.v] ?? (x.v || "done") : "running"), cell("n took", tookText(x))));
   return el("div", "det", about(p)?.note ? el("p", "", about(p).note) : null, p.u ? el("p", "small", link(`Pull request ${p.n} on GitHub`, p.u)) : null,
     el("p", "small muted", parts.map((v, i) => (v >= 1 ? `${PARTS[i][0]} ${dur(v)}` : "")).filter(Boolean).join(" · ")),
-    table(["Step", "Machine", "Started", "Result", "Took"], rows));
+    rows.length > 0 ? table(["Step", "Machine", "Started", "Result", "Took"], rows) : el("p", "muted", "No session or test run yet."));
 }
 
 function drawRows() {
-  const merged = data.prs.filter((p) => p.g).flatMap((p) => share(p)?.total ?? []);
+  const merged = data.prs.filter((p) => p.g && p.s.length > 0).map((p) => share(p).total);
   $("merge").replaceChildren(...(merged.length === 0 ? [] : [tile(dur(median(merged)), "from start to merge, usually"), tile(dur(average(merged)), "on average"), tile(dur(Math.max(...merged)), "slowest"), tile(merged.length, `merged since ${firstDay()}`)]));
   $("filters").replaceChildren(...[["open", "Open now"], ["merged", "Merged"], ["all", "All"]].map(([k, name]) => {
-    const b = button("", () => { filter = k; open = null; draw(); }, name);
-    b.id = `f-${k}`;
+    const b = Object.assign(button("", () => { filter = k; open = null; draw(); }, name), { id: `f-${k}` });
     b.setAttribute("aria-pressed", String(filter === k));
     return b;
   }));
   $("legend").replaceChildren(...PARTS.map(([name, color]) => el("span", "", swatch(color), name)));
   const shown = data.prs.filter((p) => (filter === "all" ? p.st !== "closed" || key(p) === open : p.st === filter));
-  const list = shown.map((p) => ({ p, time: share(p) })).filter((x) => x.time).sort((a, b) => b.time.total - a.time.total);
+  const list = shown.map((p) => ({ p, time: share(p) })).sort((a, b) => b.time.total - a.time.total);
   const most = Math.max(...list.map((x) => x.time.total), 60);
   $("rows").replaceChildren(...list.flatMap(({ p, time }) => {
     const track = el("span", "track", ...time.parts.map((v, i) => {
@@ -332,28 +340,27 @@ function drawRows() {
       hover(s, [dur(v), PARTS[i][0], titleOf(p)]);
       return s;
     }));
-    const on = open === key(p), b = button("row", () => { open = on ? null : key(p); draw(); }, el("span", "ttl", titleOf(p)), track, el("span", "tot", dur(time.total)));
-    b.id = `r-${key(p)}`;
-    b.setAttribute("aria-expanded", String(on));
+    const on = open === key(p), b = button("row", () => { open = on ? null : key(p); draw(); }, el("span", "ttl", titleOf(p)), track, el("span", "tot", p.s.length > 0 ? dur(time.total) : "no session yet"));
+    Object.assign(b, { id: `r-${key(p)}` }).setAttribute("aria-expanded", String(on));
     return on ? [b, details(p, time)] : [b];
   }), ...(list.length === 0 ? [el("p", "empty muted", "Nothing here.")] : []));
 }
 
 function drawRest() {
-  const age = since(data.at), { old } = data;
-  $("fresh").textContent = `Updated at ${clock(data.at)}, ${dur(age)} ago. The numbers come from the sessions' own records and from GitHub.`;
+  const { at, old, left } = data, age = at ? since(at) : Infinity;
+  $("fresh").textContent = `${at ? `Updated at ${clock(at)}, ${dur(age)} ago.` : "It is not known when these numbers are from."} The numbers come from the sessions' own records and from GitHub.`;
   $("fresh").className = age > 45 ? "old" : "muted";
   $("stale").hidden = !old;
   if (old) $("stale").textContent = old.at ? `GitHub could not be read (${old.why}). Pull requests and tests are as they were at ${day(old.at)} ${clock(old.at)}.` : `GitHub was never read (${old.why}). Only the crew's own sessions are shown, by branch.`;
-  const left = data.left ?? [];
-  $("left").hidden = left.length === 0;
-  $("left").textContent = `Not shown: ${left.map(({ why, n }) => `${n} ${why}`).join(", ")}.`;
-  const machines = info?.machines ?? [];
+  const lost = Object.values(unread).reduce((a, b) => a + b, 0);
+  const said = [left.length > 0 && `Not shown: ${left.map(({ why, n }) => `${n} ${why}`).join(", ")}.`, lost > 0 && `${lost} ${lost === 1 ? "thing" : "things"} in the data could not be read and ${lost === 1 ? "is" : "are"} left out.`];
+  $("left").textContent = said.filter(Boolean).join(" ");
+  $("left").hidden = !said.some(Boolean);
   $("machbox").hidden = machines.length === 0;
   $("mach").replaceChildren(...machines.map((m) => el("div", "", el("h3", "", m.name), el("p", "muted small", m.doing))));
   const others = jobs.filter((j) => j.state !== "done" && !data.prs.some((p) => about(p) === j));
   $("otherbox").hidden = others.length === 0;
-  $("other").replaceChildren(...others.map((j) => el("li", "", link(j.title, j.link), el("div", "muted small", [j.stage && `${j.stage}, ${dur(since(j.stageAt))}`, j.note].filter(Boolean).join(" · ")))));
+  $("other").replaceChildren(...others.map((j) => el("li", "", link(j.title, j.link), el("div", "muted small", [j.stage + (j.stageAt ? `, ${dur(since(j.stageAt))}` : ""), j.note].filter(Boolean).join(" · ")))));
 }
 
 function draw() {
@@ -374,10 +381,10 @@ const db = await window.claude?.use?.("db");
 if (db) {
   const onError = () => failed("The numbers could not be read. Reload the page to try again.");
   const watch = (source, take) => source.onSnapshot((snap) => { take(snap); draw(); }, onError);
-  watch(db.doc("pipeline/latest"), (s) => { if (s.exists) { clearTimeout(slow); data = s.data(); } });
-  watch(db.doc("meta/now"), (s) => { info = s.exists ? s.data() : null; });
-  watch(db.collection("jobs"), (s) => { jobs = s.docs.map((d) => d.data()); });
-  watch(db.collection("notes"), (s) => { notes = Object.fromEntries(s.docs.map((d) => [d.id, d.data()])); });
+  watch(db.doc("pipeline/latest"), (s) => { if (s.exists) { clearTimeout(slow); data = read("pipeline", () => readData(s.data())); } });
+  watch(db.doc("meta/now"), (s) => { machines = read("meta", () => (s.exists ? readMachines(s.data()) : [])); });
+  watch(db.collection("jobs"), (s) => { jobs = read("jobs", () => s.docs.map((d) => readJob(d.data())).filter((j) => j !== null)); });
+  watch(db.collection("notes"), (s) => { notes = read("notes", () => Object.fromEntries(s.docs.map((d) => [d.id, text(object(d.data()).text)]))); });
 }
 let resized;
 addEventListener("resize", () => { clearTimeout(resized); resized = setTimeout(draw, 150); });

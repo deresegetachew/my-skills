@@ -384,7 +384,9 @@ the size, the limit and the five largest files.
 `days`, and `--out <file>` writes it. `"pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "testJobs": ["test"],
 "days": 7 }` in `crew.json` are the defaults; `null` is for a workflow the project does not have.
 
-`../page/pipeline.html` shows it: publish it as an artifact with a database; the comment at its top says what to store.
+`../page/pipeline.html` shows it. Publish it as an artifact with the capability
+`{"db": {"rules": [{"path": "", "read": "view", "write": "owner"}]}}`: everybody who may open it reads, only its owner
+writes. The comment at its top says what to store. One document holds 256 KiB, and stderr says so when the data comes near.
 
 - **Shape**: `at` and `prs[]` with `n` number, `t` title, `u` link, `st` state, `c` created, `g` merged, `now` (`k`,
   `s`, `w`: the step it is in, since when, in words) and the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`,

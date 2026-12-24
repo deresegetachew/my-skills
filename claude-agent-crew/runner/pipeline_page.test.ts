@@ -8,7 +8,7 @@ import type { Piece, Step } from "./pipeline.ts";
 const HTML = readFileSync(resolve(import.meta.dir, "..", "page", "pipeline.html"), "utf8");
 const SCRIPT = /<script type="module">([^]*)<\/script>/.exec(HTML)?.[1] ?? "";
 
-/** An element: what the page uses of one, and no more. */
+/** An element: what the page uses of one, and no more. Setting anything else, such as markup by any name, stops the page. */
 class El {
   children: Array<El | string> = [];
   id = "";
@@ -22,10 +22,14 @@ class El {
   readonly clientWidth = 900;
   readonly offsetWidth = 100;
   readonly offsetHeight = 20;
-  constructor(readonly tag: string) {}
+  type = "";
+  constructor(readonly tag: string) { Object.preventExtensions(this); }
   append(...more: Array<El | string>): void { this.children.push(...more); }
   replaceChildren(...all: Array<El | string>): void { this.children = all; }
-  setAttribute(name: string, value: unknown): void { this.attributes[name] = String(value); }
+  setAttribute(name: string, value: unknown): void {
+    if (/^on|^srcdoc$|href$/i.test(name)) throw new Error(`setAttribute("${name}") can run what is in the data`);
+    this.attributes[name] = String(value);
+  }
   addEventListener(): void {}
   scrollIntoView(): void {}
   focus(): void {}
@@ -35,7 +39,7 @@ class El {
 }
 
 type Snapshot = { exists: boolean; data: () => unknown; docs: Array<{ id: string; data: () => unknown }> };
-interface Stored { data?: object; jobs?: object[]; notes?: Record<string, { text: string }>; now?: object }
+interface Stored { data?: unknown; jobs?: unknown[]; notes?: Record<string, unknown>; now?: unknown }
 
 class Page {
   readonly body = new El("body");
@@ -55,14 +59,14 @@ class Page {
       activeElement: null,
     };
     const one = (value: unknown) => ({ onSnapshot: (take: (s: Snapshot) => void) => take({ exists: value !== undefined, data: () => value, docs: [] }) });
-    const many = (docs: Array<[string, object]>) => ({ onSnapshot: (take: (s: Snapshot) => void) => take({ exists: true, data: () => null, docs: docs.map(([id, d]) => ({ id, data: () => d })) }) });
+    const many = (docs: Array<[string, unknown]>) => ({ onSnapshot: (take: (s: Snapshot) => void) => take({ exists: true, data: () => null, docs: docs.map(([id, d]) => ({ id, data: () => d })) }) });
     const db = stored && {
       doc: (path: string) => one(path === "pipeline/latest" ? stored.data : stored.now),
       collection: (path: string) => many(path === "jobs" ? (stored.jobs ?? []).map((j, i) => [String(i), j]) : Object.entries(stored.notes ?? {})),
     };
     const later = (run: () => void): number => page.timers.push(run);
     const AsyncFunction = (async () => {}).constructor as new (...args: string[]) => (...values: unknown[]) => Promise<void>;
-    await new AsyncFunction("document", "window", "innerWidth", "addEventListener", "setTimeout", "clearTimeout", "setInterval", SCRIPT)(document, { claude: { use: async () => db } }, 1000, () => {}, later, () => {}, () => 0);
+    await new AsyncFunction("document", "window", "innerWidth", "addEventListener", "setTimeout", "clearTimeout", "setInterval", `"use strict";${SCRIPT}`)(document, { claude: { use: async () => db } }, 1000, () => {}, later, () => {}, () => 0);
     return page;
   }
 
@@ -202,7 +206,73 @@ describe("the crew's live page", () => {
   test("text from the data stays text", async () => {
     const page = await Page.open({ data: data([piece(1, { t: "<img src=x onerror=alert(1)>", s: [step("build", 9, 5)] })]) });
     expect(page.text("rows")).toContain("<img src=x onerror=alert(1)>");
-    expect(SCRIPT).not.toMatch(/innerHTML|insertAdjacentHTML|document\.write/);
+    expect(SCRIPT).not.toMatch(/HTML|\bwrite\(|createContextualFragment|DOMParser|\beval\b|new Function/);
+    // Another spelling is stopped by the stand-in: it has no such property.
+    for (const name of ["innerHTML", "outerHTML", "srcdoc"]) expect(() => Object.assign(new El("p"), { [["", name].join("")]: "<b>" })).toThrow();
+  });
+
+  test("one field that cannot be used costs that field, not the page, and it is said", async () => {
+    const good = [cart, merged];
+    const broken = (more: object): object => data([...good, { ...piece(9), ...more } as Piece]);
+    const nine = { s: [step("build", 30, 20)] };
+    const cases: Record<string, Stored> = {
+      "prs missing": { data: { at: ago(5) } },
+      "prs no list": { data: { at: ago(5), prs: { 0: cart } } },
+      "the data is text": { data: "oops" },
+      "a piece that is null": { data: data([...good, null as unknown as Piece]) },
+      "a piece without title and number": { data: broken({ t: undefined, n: null }) },
+      "a title that is an object": { data: broken({ ...nine, t: { a: 1 } }) },
+      "no steps": { data: broken({ s: undefined }) },
+      "steps no list": { data: broken({ s: "build" }) },
+      "a step of an unknown kind": { data: broken({ s: [{ ...step("build", 9, 8), k: "toString" }] }) },
+      "a state that is none": { data: broken({ ...nine, st: "lost" }) },
+      "a bad start": { data: broken({ s: [{ ...step("build", 9, 8), s: "yesterday" }, step("review", 7, 6)] }) },
+      "a bad end": { data: broken({ s: [{ ...step("build", 9, 8), e: 5 }] }) },
+      "an end before the start": { data: broken({ s: [step("build", 5, 9)] }) },
+      "numbers that are text": { data: broken({ s: [step("ci", 9, 8, { active: "8" as unknown as number, busy: null as unknown as number, ms: { mac: "x" } as unknown as Record<string, number> })] }) },
+      "a merge time that is none": { data: broken({ ...nine, st: "merged", g: "later" }) },
+      "a now without a time": { data: broken({ ...nine, now: { k: "build", s: "?", w: "x" } }) },
+      "a now that is text": { data: broken({ ...nine, now: "build" }) },
+      "an address that is a number": { data: broken({ ...nine, u: 9 }) },
+      "no time of the data": { data: { prs: good } },
+      "left no list": { data: data(good, { left: 14 }) },
+      "a left without a number": { data: data(good, { left: [{ why: "x", n: "2" }] }) },
+      "old without a reason": { data: data(good, { old: { at: 5, why: {} } }) },
+      "a link that is a number": { data: data(good), jobs: [{ title: "Move it", link: 7, state: "open" }] },
+      "a job without a title": { data: data(good), jobs: [{ link: "https://example.com/x" }, null] },
+      "a stage without a time": { data: data(good), jobs: [{ title: "Move it", stage: "Build", stageAt: "soon", state: "open" }] },
+      "machines no list": { data: data(good), now: { machines: "mac" } },
+      "a machine without a name": { data: data(good), now: { machines: [{ doing: "x" }] } },
+      "a note that is a number": { data: data(good), notes: { tests: { text: 4 }, build: null } },
+    };
+    const silent = ["no time of the data"]; // said in the line above it
+    for (const [what, stored] of Object.entries(cases)) {
+      const page = await Page.open(stored).catch((err: unknown) => { throw new Error(`${what}: ${String(err)}`); });
+      for (const id of ["f-all", "s-review", "s-build", "r-9"]) if (page.body.all().some((e) => e.id === id)) page.click(id);
+      const text = page.body.textContent;
+      expect({ what, loading: text.includes("Loading"), said: /could not be read and (is|are) left out/.test(text), nonsense: /NaN|Infinity|Invalid|undefined|null|\[object/.exec(text)?.[0] }).toEqual({ what, loading: false, said: !silent.includes(what), nonsense: undefined });
+      const whole = !["prs missing", "prs no list", "the data is text"].includes(what);
+      if (whole) expect({ what, rows: page.rows().filter((r) => r === "r-7" || r === "r-70") }).toEqual({ what, rows: ["r-7", "r-70"] });
+    }
+    const page = await Page.open({ data: { prs: good } });
+    expect(page.text("fresh")).toContain("It is not known when these numbers are from.");
+    expect((await Page.open({ data: data(good) })).body.textContent).not.toContain("left out");
+  });
+
+  test("an open piece without a session yet can be opened", async () => {
+    const page = await Page.open({ data: data([cart, piece(9, { now: { k: "review", s: ago(500), w: "waiting for its review" } })]) });
+    expect(page.rows()).toEqual(["r-7", "r-9"]);
+    page.el("steps").all().find((e) => e.tag === "button" && e.textContent.includes("Piece 9"))?.onclick?.();
+    expect(page.opened()).toEqual(["r-9"]);
+    expect(page.text("rows")).toContain("Piece 9 no session yet");
+    expect(page.text("rows")).toContain("No session or test run yet.");
+  });
+
+  test("the words on publishing let only the owner write", () => {
+    const rules = '{"db": {"rules": [{"path": "", "read": "view", "write": "owner"}]}}';
+    expect(HTML).toContain(rules);
+    expect(readFileSync(resolve(import.meta.dir, "README.md"), "utf8")).toContain(rules);
+    expect(HTML).toContain("A session is an AI agent at work");
   });
 
   test("with no data and with no database it says so after a while", async () => {
