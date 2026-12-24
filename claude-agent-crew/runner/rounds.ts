@@ -5,7 +5,7 @@
 import { RUNNER_CMD } from "./cli.ts";
 import { isBuilder } from "./design_first.ts";
 import { GATES, type GateName, assertRecordsReadable, hasRole, look, readVerdict } from "./gate.ts";
-import { branchesAt } from "./git.ts";
+import { branchName, branchesAt, missingBranch } from "./git.ts";
 import { readMerges } from "./results.ts";
 import { listJobs } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
@@ -17,16 +17,43 @@ export function gateOf(role: string): GateName | undefined {
   return GATE_NAMES.find((gate) => hasRole(role, gate));
 }
 
+/** How many letters must be added, removed or replaced to turn one name into the other. */
+function difference(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next.push(Math.min((row[j] ?? 0) + 1, (next[j - 1] ?? 0) + 1, (row[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    }
+    row = next;
+  }
+  return row[b.length] ?? 0;
+}
+
+/** The branch `--of` names, refused when there is none of that name: a slip would leave its FAILs uncounted. */
+function toldBranch(repoRoot: string, of: string): string {
+  const name = branchName(of);
+  const missing = missingBranch(repoRoot, name);
+  if (!missing) return name;
+  const alike = missing.others.filter((b) => (name && (b.includes(name) || name.includes(b))) || difference(name, b) <= Math.max(2, name.length / 4)).slice(0, 5);
+  throw new CrewCliError(
+    "OF_UNKNOWN",
+    `--of "${of}" is no branch here${missing.asked ? " or on origin" : ", and origin did not answer"}. Nothing was started.`,
+    alike.length > 0 ? `Did you mean ${alike.join(" or ")}?` : "Give the name of the branch the review is of, as `git branch -a` lists it.",
+  );
+}
+
 /** The branch a new code review or design check is of, and the line `start` prints about it. */
-export function reviewedBranch(o: { repoRoot: string; role: string; given?: string; of?: string }): { branch?: string; line?: string } {
+export function reviewedBranch(o: { repoRoot: string; role: string; given?: string; of?: string; continued?: string }): { branch?: string; line?: string } {
   if (!gateOf(o.role)) {
     if (o.of === undefined) return {};
     throw new CrewCliError("OF_NOT_USED", "--of is only for a reviewer or design-check job.", "Leave the flag out.");
   }
-  if (o.of === undefined && o.given === undefined) return {}; // it names no version, such as the check of a brief
-  const found = o.of !== undefined ? [o.of.trim().replace(/^origin\//, "")] : branchesAt(o.repoRoot, o.given ?? "");
-  if (found.length === 1 && found[0]) return { branch: found[0], line: `Review of: ${found[0]}` };
-  const why = found.length > 1 ? `it is the tip of ${found.join(" and ")}` : `no branch on origin has ${o.given} as its tip`;
+  const told = o.of === undefined ? o.continued : toldBranch(o.repoRoot, o.of);
+  if (told === undefined && o.given === undefined) return {}; // it names no version, such as the check of a brief
+  const found = told === undefined ? branchesAt(o.repoRoot, o.given ?? "") : [told];
+  if (found?.length === 1 && found[0]) return { branch: found[0], line: `Review of: ${found[0]}` };
+  const why = found === null ? "origin did not answer" : found.length > 1 ? `it is the tip of ${found.join(" and ")}` : `no branch on origin has ${o.given} as its tip`;
   return { line: `Review of: not known (${why}), so a FAIL will not count for any branch. To count it, start it with --of <branch>.` };
 }
 

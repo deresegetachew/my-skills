@@ -177,6 +177,35 @@ describe("crew results", () => {
     expect(p.row("local job", out)[0]?.[4]).toBe("not known");
   });
 
+  test("jobs that name no branch are said under the table, for the pull requests they may belong to", () => {
+    const p = new Project();
+    const head = p.branch("feat/cart");
+    p.job("builder", { branch: "feat/cart", start: ago(3) });
+    p.review("feat/cart", head, "PASS", { start: ago(1) });
+    p.job("reviewer", { branch: head, head, start: ago(2) }); // from before reviewOf
+    p.job("auditor", { branch: head, head, start: ago(2) }); // started by a commit
+    p.job("auditor", { branch: "origin/feat/cart", start: ago(2), costUsd: 2 }); // named: counted
+    p.job("reviewer", { start: ago(2) }); // the check of a brief names no version
+    p.job("reviewer", { branch: head, head, start: ago(30) }); // before this pull request
+    p.merge("12", "feat/cart", head);
+    p.review("feat/quiet", p.branch("feat/quiet"), "PASS", { start: ago(0) });
+    p.crew("results", "add", "13", "--mistake", "x", "--found-by", "me");
+    const { out } = p.crew("results");
+    expect(p.row("#12", out)[0]?.[6]).toBe("$2.00 + 2 not known");
+    const line = out.split("\n").find((l) => l.includes("not counted")) ?? "";
+    expect(line).toStartWith("2 jobs are ");
+    expect(line).toContain("#12");
+    expect(line).not.toContain("#13");
+  });
+
+  test("with every job on a branch, nothing is said about others", () => {
+    const p = new Project();
+    const head = p.branch("feat/cart");
+    p.review("feat/cart", head, "PASS");
+    p.merge("12", "feat/cart", head);
+    expect(p.crew("results").out).not.toContain("not counted");
+  });
+
   test("a refused merge records nothing, and one that cannot be recorded still merges and says so", () => {
     const p = new Project();
     const head = p.branch("feat/cart");

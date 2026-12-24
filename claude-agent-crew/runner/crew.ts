@@ -520,7 +520,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   delete process.env[COUNTED_ENV]; // not for the worker
   const asked = stringFlag(flags, "new-approach");
   const newApproach = counted ? asked : assertRoundsLeft({ repoRoot, roles: [role, roleConfig.agent ?? role], branch: given, newApproach: asked });
-  const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of") ?? continued?.reviewOf });
+  const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of"), continued: continued?.reviewOf });
 
   if (!forceLocal && machineTarget !== "local") {
     if (!existsSync(briefPath)) {

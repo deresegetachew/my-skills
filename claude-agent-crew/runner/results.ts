@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { RUNNER_CMD, parseFlags, printTable, stringFlag } from "./cli.ts";
 import { isBuilder } from "./design_first.ts";
 import { asRecord } from "./gh.ts";
-import { ensureCrewExcluded, getRepoRoot } from "./git.ts";
+import { branchName, ensureCrewExcluded, getRepoRoot } from "./git.ts";
 import { gateOf, seenVerdict } from "./rounds.ts";
 import { crewDir, ensureCrewDirs, listJobs } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
@@ -79,18 +79,28 @@ interface Result {
   /** What each job and round cost, null where nobody knows. */
   costs: Array<number | null>;
   mistakes: Mistake[];
+  /** Jobs that ran in its time and name no branch: they may be its own, so they are said and not counted. */
+  unplaced: string[];
 }
 
-/** The jobs of a merged pull request: those of its branch after the merge before it with that branch name. */
-function jobsOf(merge: Merge, entries: Entry[], jobs: JobRecord[]): JobRecord[] {
+/** The branch a job is of; null when it was given a version but no branch is known, undefined when it was given none. */
+function branchOf(job: JobRecord): string | null | undefined {
+  if (job.branch === null) return undefined;
+  if (gateOf(job.role)) return job.reviewOf ?? null;
+  return /^([0-9a-f]{7,40}|HEAD.*)$/.test(job.branch) ? null : branchName(job.branch);
+}
+
+/** The jobs after the merge before this one with that branch name, up to this merge. */
+function jobsUpTo(merge: Merge, entries: Entry[], jobs: JobRecord[]): JobRecord[] {
   const before = entries.findLast((e) => e.kind === "merge" && e.branch === merge.branch && e.at < merge.at) as Merge | undefined;
-  return jobs.filter((j) => (gateOf(j.role) ? j.reviewOf : j.branch) === merge.branch && j.start > (before?.at ?? "") && j.start <= merge.at);
+  return jobs.filter((j) => j.start > (before?.at ?? "") && j.start <= merge.at);
 }
 
 function summarize(pr: string, entries: Entry[], allJobs: JobRecord[]): Result {
   const mine = entries.filter((e) => e.pr === pr);
   const merge = mine.findLast((e) => e.kind === "merge");
-  const jobs = merge ? jobsOf(merge, entries, allJobs) : [];
+  const near = merge ? jobsUpTo(merge, entries, allJobs) : [];
+  const jobs = near.filter((j) => branchOf(j) === merge?.branch);
   const added = mine.filter((e) => e.kind === "round");
   // Only a job that gave an answer is a round: not a failed, canceled or timed-out one, nor one still running.
   const answered = jobs.filter((j) => j.status === "done");
@@ -107,6 +117,7 @@ function summarize(pr: string, entries: Entry[], allJobs: JobRecord[]): Result {
     ...addedBuilds.map((r) => `subagent, ${r.model}`),
   ];
   const starts = [...jobs, ...added].map((r) => Date.parse(r.start)).filter(Number.isFinite);
+  const first = starts.length > 0 ? Math.min(...starts) : 0;
   return {
     pr,
     merged: merge !== undefined,
@@ -114,9 +125,10 @@ function summarize(pr: string, entries: Entry[], allJobs: JobRecord[]): Result {
     builds: setups.length,
     reviews: reviews.length + addedReviews.length,
     failed: [...new Set(failed.filter((h) => h !== null)), ...failed.filter((h) => h === null), ...addedReviews.filter((r) => r.failed).map((r) => r.start)],
-    hours: merge && starts.length > 0 ? Math.max(0, Date.parse(merge.at) - Math.min(...starts)) / 3_600_000 : null,
+    hours: merge && starts.length > 0 ? Math.max(0, Date.parse(merge.at) - first) / 3_600_000 : null,
     costs: [...jobs.map((j) => j.costUsd ?? null), ...added.map((r) => r.cost)],
     mistakes: mine.filter((e) => e.kind === "mistake"),
+    unplaced: near.filter((j) => branchOf(j) === null && Date.parse(j.start) >= first).map((j) => j.id),
   };
 }
 
@@ -163,6 +175,11 @@ function show(root: string): number {
     console.log("\nAverage per merged pull request:");
     const setups = [...new Set(merged.map((r) => r.setup))].sort();
     printTable([["built by", "prs", "builds", "reviews", "failed", "hours", "cost", "mistakes"], ...setups.map((s) => setupRow(s, merged.filter((r) => r.setup === s)))]);
+  }
+  const unsure = results.filter((r) => r.unplaced.length > 0);
+  const count = new Set(unsure.flatMap((r) => r.unplaced)).size;
+  if (count > 0) {
+    console.log(`\n${count} job${count === 1 ? " is" : "s are"} not counted: no branch is recorded for ${count === 1 ? "it" : "them"} (a review from before this version, or a job started by a commit). The numbers for ${unsure.map((r) => `#${r.pr}`).join(", ")} may be too low.`);
   }
   const mistakes = results.flatMap((r) => r.mistakes);
   if (mistakes.length > 0) console.log("\nMistakes found after merging:");

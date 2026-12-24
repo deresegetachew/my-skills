@@ -205,7 +205,7 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 - `.crew/worktrees/`: one worktree per builder branch, one detached worktree per read-only job (reviewers etc.).
 - `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
   machine that ran the job.
-- `.crew/results.jsonl`: one line per merge, mistake and subagent's round, on the machine that merges.
+- `.crew/results.jsonl`: one line per merge, mistake and subagent's round, in the folder that merges.
 - `.crew/start.lock/`: held by `start` and `clean`. It holds the owner pid; a lock is only taken over when
   that pid is dead, never because it is old.
 
@@ -313,12 +313,13 @@ is stored with the job, and `status` and `result` show it.
   head are one failed round. A later PASS takes none away.
 - **Which branch**: written in the review's record when it starts (`reviewOf`), and printed as `Review of:`. It
   is the branch `--branch` names. For a commit it is the branch on origin whose tip is that
-  commit at that moment. When there is none, or more than one, `start` says the review will not count; `--of <branch>`
-  says which it is. A review started without `--branch` names no version and does not count.
+  commit at that moment. When there is none, or more than one, or origin does not answer within 10 seconds, `start` says
+  the review will not count; `--of <branch>` says which it is, and must name a branch here or on origin. A review started without `--branch` names no version and does not count.
 - **The count starts again** with a builder job that has `--new-approach`, and with a merge of that branch by
   `merge-when-green`, which records it in `.crew/results.jsonl`. A merge made another way is not seen.
 - **Who**: builders only (`builder`, `builder-<something>`, or a role that runs such an agent), with `--continue` too.
-- **Other machines**: the machine that starts the jobs counts. It keeps a review's verdict when `wait`, `status`,
+- **Other machines and folders**: the folder the jobs are started from counts, from its own `.crew/`: start a branch's
+  reviews and its builders from the same one. It keeps a review's verdict when `wait`, `status`,
   `result` or `run` first shows it finished. Only a finished review of this branch that nobody has looked at is asked
   for. When that fails, the start is refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
   The other machine's copy of this skill must be as new.
@@ -330,6 +331,8 @@ is stored with the job, and `status` and `result` show it.
 - **Recorded by itself**: `merge-when-green` writes one line after the merge. The pull request's jobs are those of its
   branch (`reviewOf` for a review) since the merge before with that branch name. A merge made another way is not
   recorded, and a record that fails is said on stderr.
+- **Not counted**: a review from before this version and a job started by a commit have no branch. A line under the table
+  says how many there are, and for which pull requests the numbers may be too low.
 - **Added by hand**, because the runner cannot see it: a subagent's build or review round, and a mistake found after
   merging with who found it. Adding the same thing twice keeps one.
 - **Builds and reviews** count jobs that finished with an answer. Others (failed, canceled, timed out, still running)
