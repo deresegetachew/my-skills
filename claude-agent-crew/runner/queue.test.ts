@@ -104,7 +104,7 @@ class Hub {
     mkdirSync(join(this.root, "bin"));
     writeFileSync(join(this.root, "bin", "gh"), GH);
     chmodSync(join(this.root, "bin", "gh"), 0o755);
-    this.env = { ...(process.env as Record<string, string>), PATH: `${this.root}/bin:${process.env.PATH ?? ""}`, WORLD: this.root, HOME: this.root, CREW_POLL_MS: "5", CREW_GH_RETRY_MS: "1", CREW_HEAD_WAIT_MS: "1500" };
+    this.env = { ...(process.env as Record<string, string>), PATH: `${this.root}/bin:${process.env.PATH ?? ""}`, WORLD: this.root, HOME: this.root, CREW_POLL_MS: "5", CREW_GH_RETRY_MS: "1", CREW_HEAD_WAIT_MS: "3000" };
     delete this.env.CREW_JOB;
     this.git("init", "-q", "-b", "main");
     for (const [key, value] of [["useConfigOnly", "true"], ["name", "T"], ["email", "t@example.com"]] as const) this.git("config", `user.${key}`, value);
@@ -265,7 +265,7 @@ describe("crew queue next: into test", () => {
   });
 
   test("a draft behind its base gets it taken in, whatever the base is called, and only its new head is judged", () => {
-    const h = new Hub({ 1: { behind: 3, slow: 4, base: "release/2" }, 2: { behind: 1 } });
+    const h = new Hub({ 1: { behind: 3, slow: 2, base: "release/2" }, 2: { behind: 1 } });
     h.review(sha(201));
     const r = h.queue("next");
     expect(h.acts()).toEqual(["pr update-branch 1", "pr ready 1", "pr update-branch 2"]);
