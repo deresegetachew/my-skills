@@ -26,9 +26,10 @@ import {
   getRepoRoot,
   headOf,
   headProblem,
-  isReadOnlyRole,
+  isReadOnly,
   listWorktrees,
   prepareWorktree,
+  rolesOf,
   runGit,
   validateBranchName,
 } from "./git.ts";
@@ -40,6 +41,7 @@ import {
   generateJobId,
   isValidJobId,
   jobFilePath,
+  jobsDir,
   listJobs,
   logsDir,
   parseDurationMs,
@@ -267,12 +269,28 @@ function withRepoLock<T>(repoRoot: string, fn: () => T): T {
   return withLock(join(common, "crew-start.lock"), () => withStartLock(repoRoot, fn));
 }
 
-/** The jobs that run on this machine and were started from other worktrees of this repository. */
+const warned = new Set<string>(); // a start that waits looks again and again
+
+/** The jobs that run on this machine and were started from another worktree. What cannot be read there never stops a start. */
+function runningIn(folder: string): Array<{ job: JobRecord; folder: string }> {
+  const warn = (why: string): void => {
+    if (!warned.has(folder)) console.error(`Warning: jobs of ${folder} are not counted: ${why}.`);
+    warned.add(folder);
+  };
+  try {
+    const jobs = listJobs(folder);
+    const usable = jobs.filter((j) => typeof j.start === "string" && isValidJobId(String(j.id)));
+    if (usable.length < jobs.length) warn(`${jobs.length - usable.length} damaged record(s) in ${jobsDir(folder)}`);
+    const running = usable.filter((j) => j.status === "running" && j.remotePath === null).map((j) => ({ job: syncJobLiveness(folder, j), folder }));
+    return running.filter(({ job }) => job.status === "running");
+  } catch (err) {
+    warn(err instanceof Error ? err.message : String(err));
+    return [];
+  }
+}
+
 function jobsElsewhere(repoRoot: string): Array<{ job: JobRecord; folder: string }> {
-  return listWorktrees(repoRoot)
-    .filter((w) => canonicalizePath(w.path) !== canonicalizePath(repoRoot))
-    .flatMap(({ path }) => listJobs(path).filter((j) => j.status === "running" && j.remotePath === null).map((j) => ({ job: syncJobLiveness(path, j), folder: path })))
-    .filter(({ job }) => job.status === "running");
+  return listWorktrees(repoRoot).filter((w) => canonicalizePath(w.path) !== canonicalizePath(repoRoot)).flatMap((w) => runningIn(w.path));
 }
 
 function withLock<T>(lockDir: string, fn: () => T): T {
@@ -534,8 +552,9 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
     );
   }
 
+  const roles = rolesOf({ role, agent: roleConfig.agent });
   if (branch !== undefined) {
-    validateBranchName(repoRoot, branch, isReadOnlyRole(role));
+    validateBranchName(repoRoot, branch, isReadOnly(roles));
   }
 
   assertWorkerSupported(roleConfig.worker, role);
@@ -559,7 +578,6 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
 
   const continued = continueId && isValidJobId(continueId) ? readJob(repoRoot, continueId) : null;
   const given = branch ?? continued?.branch ?? undefined;
-  const roles = [role, roleConfig.agent ?? role];
   const asked = stringFlag(flags, "new-approach");
   const newApproach = counted ? asked : assertRoundsLeft({ repoRoot, roles, branch: given, newApproach: asked });
   const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of"), continued: continued?.reviewOf });
@@ -737,7 +755,7 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
       .map((j) => syncJobLiveness(repoRoot, j))
       .filter((j) => j.status === "running");
     // Two builders on one branch are refused below, whatever room there is: waiting for a place would not help.
-    const held = !isReadOnlyRole(role) && runningJobs.some((j) => j.remotePath === null && j.branch === branch && !isReadOnlyRole(j.role));
+    const held = !isReadOnly(roles) && runningJobs.some((j) => j.remotePath === null && j.branch === branch && !isReadOnly(rolesOf(j)));
     if (!held) assertFreePlace([...runningJobs.map((job) => ({ job })), ...jobsElsewhere(repoRoot)], machineName, limit);
 
     let id = generateJobId(role);
@@ -745,6 +763,7 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
     const wtAssignment = prepareWorktree(repoRoot, {
       jobId: id,
       role,
+      agent: roleConfig.agent,
       branch,
       continueJob,
       runningJobs,
@@ -995,7 +1014,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
           model: job.model,
           settingsJson,
           rulesText: readCrewRules(),
-          readOnly: isReadOnlyRole(job.role),
+          readOnly: isReadOnly(rolesOf(job)),
           hideSkills: job.skills !== undefined,
           sessionId,
           resume,
@@ -1144,7 +1163,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       exit: exitCode,
       status,
       conversationId: effectiveConversationId,
-      headProblem: job.head && isReadOnlyRole(job.role) ? headProblem(job.worktree, job.head) : null,
+      headProblem: job.head && isReadOnly(rolesOf(job)) ? headProblem(job.worktree, job.head) : null,
       resultText: parsed.resultText || null,
       error: errorPayload,
       costUsd: parsed.usage?.total_cost_usd,

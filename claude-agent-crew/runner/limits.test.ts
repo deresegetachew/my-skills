@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type FakeGh, makeFakeGh } from "./gh_fake.ts";
 import type { JobRecord } from "./types.ts";
@@ -245,11 +245,22 @@ describe("a review of a big pull request is refused", () => {
     expect(p.run("reviewer", "feat/gen").code).toBe(0);
     p.push("feat/other", { "x/apps/api/generated/x.ts": 11 });
     expect(p.start("reviewer", "feat/other").err.code).toBe("PR_TOO_BIG");
-    for (const bad of [{ maxChangedLines: 0 }, { maxChangedLines: "400" }, { sizeIgnore: "docs/" }, { sizeIgnore: ["!a.ts"] }, { maxJobs: 2 }, { maxJobs: { mac: 0 } }, { maxJobs: { mca: 3 } }]) {
+    for (const bad of [{ maxChangedLines: 0 }, { maxChangedLines: "400" }, { sizeIgnore: "docs/" }, { sizeIgnore: ["!"] }, { maxJobs: 2 }, { maxJobs: { mac: 0 } }, { maxJobs: { mca: 3 } }]) {
       p.settings(bad);
       const { err } = p.start("reviewer", "feat/gen");
       expect({ bad, code: err.code, named: err.message.includes(Object.keys(bad)[0] ?? "") }).toEqual({ bad, code: "CONFIG_INVALID", named: true });
     }
+  });
+
+  test("a SKILL.md counts although other documents do not; in sizeIgnore the last pattern that matches decides, and ! counts the file", () => {
+    const p = new Project();
+    p.push("feat/skill", { "my-skill/SKILL.md": 401, "my-skill/notes.md": 500, "fixtures/x/SKILL.md": 500 });
+    const { err } = p.start("reviewer", "feat/skill");
+    expect(err.code).toBe("PR_TOO_BIG");
+    expect(err.message).toContain("my-skill/SKILL.md 401.");
+    p.push("feat/rules", { "rules/a.md": 11, "rules/old.md": 100, "docs/a.md": 100, "api.gen.ts": 7 });
+    p.settings({ sizeIgnore: ["!rules/", "*.md", "!rules/*.md", "!api.gen.ts", "rules/old.md"] });
+    expect(p.run("reviewer", "feat/rules").out).toContain("Size: 18 changed lines");
   });
 
   test("only the branch's own change counts, also when main has moved on and was merged into it", () => {
@@ -468,6 +479,36 @@ describe("a machine takes two jobs", () => {
     const both = await Promise.all([here.done, there.done]);
     expect(both.map((r) => r.err.code).sort()).toEqual(["", "MACHINE_FULL"]);
     expect(p.running().length + p.running(second).length).toBe(2);
+  });
+
+  test("a damaged .crew in another worktree does not stop a start: it is named once, and the jobs that can be read count", () => {
+    const damage: Record<string, (jobs: string) => void> = {
+      "a file where the jobs are": (jobs) => { rmSync(jobs, { recursive: true, force: true }); writeFileSync(jobs, "x"); },
+      "records without a start": (jobs) => { for (const n of [1, 2]) writeFileSync(join(jobs, `j${n}.json`), JSON.stringify({ id: `j${n}`, status: "running", pid: null, remotePath: null })); },
+      "no right to read": (jobs) => chmodSync(jobs, 0o000),
+    };
+    for (const [what, make] of Object.entries(damage)) {
+      const p = new Project({ maxJobs: { mac: 1 } });
+      const second = join(p.root, "second");
+      p.git("worktree", "add", "-q", "--detach", second);
+      const jobs = join(second, ".crew", "jobs");
+      mkdirSync(jobs, { recursive: true });
+      make(jobs);
+      const r = p.start("builder", "feat/one");
+      chmodSync(jobs, 0o755);
+      rmSync(jobs, { recursive: true }); // so that the clean-up after the test can read it
+      expect({ what, code: r.code, warnings: r.stderr.split("Warning: ").length - 1, named: r.stderr.includes(second) }).toEqual({ what, code: 0, warnings: 1, named: true });
+    }
+    const p = new Project({ maxJobs: { mac: 1 } });
+    const second = join(p.root, "second");
+    p.git("worktree", "add", "-q", "--detach", second);
+    p.from(second);
+    const running = p.hold("builder", "feat/one");
+    damage["records without a start"]?.(join(second, ".crew", "jobs"));
+    p.from(p.repo);
+    const { err } = p.start("builder", "feat/two");
+    expect({ code: err.code, named: err.message.includes(running) }).toEqual({ code: "MACHINE_FULL", named: true });
+    for (const n of [1, 2]) rmSync(join(second, ".crew", "jobs", `j${n}.json`));
   });
 
   test("maxJobs sets it per machine, and a job on another machine does not count here", () => {
