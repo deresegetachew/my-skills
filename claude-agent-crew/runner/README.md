@@ -388,7 +388,7 @@ the size, the limit and the five largest files.
   `w`) and the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v`
   verdict, `c` cost. A test run also has `active` and `ln` (minutes and name of its longest job; the rest of the run is
   waiting), `busy` (machine minutes), `jobs`, `ms` (jobs per machine) and `at` (attempts, counted together).
-- **A job's kind** comes from the agent its role runs. It belongs to the pull request of its branch, else of its commit.
+- **A job's kind** comes from its role and the agent that runs. It belongs to the pull request of its branch, else of its commit.
 - **A test machine** is the one in `machines` whose name is in the runner's name; else `GitHub` or `other`.
 - **Finished things** are asked for once and kept in `.crew/pipeline-cache.json`: a first run takes minutes.
 - **When GitHub does not answer**, its part stays as last read, and `old` says since `at` and `why`. If it was never read,

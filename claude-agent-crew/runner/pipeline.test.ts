@@ -125,6 +125,14 @@ describe("crew pipeline: the timeline of every piece of work", () => {
     });
   });
 
+  test("a role with a suffix, or one that only names its agent, is the step the runner takes it for", () => {
+    const p = new Project({ pipeline: { tests: null, deploy: null } });
+    p.pulls({ number: 7, headRefName: "feat/cart" });
+    const roles: Array<[string, string, string?]> = [["builder-claude-2", "builder", "build"], ["test-writer", "test-writer", "build"], ["security-reviewer-claude", "security-reviewer-claude", "review"], ["second-look", "security-reviewer", "review"], ["auditor-claude", "auditor-claude", "review"], ["screens", "design-check", "design"], ["researcher-2", "researcher-2"]];
+    roles.forEach(([role, agent], i) => p.job(agent, "feat/cart", i * 10, i * 10 + 5, { role }));
+    expect(p.data().prs[0]?.s.map((s) => s.k)).toEqual(roles.flatMap(([, , k]) => k ?? []));
+  });
+
   test("a run that ran again after a failure: the longest job of all attempts, and a job that was only carried over counts once", () => {
     const p = new Project({ pipeline: { deploy: null } });
     p.pulls({ number: 7, headRefName: "feat/cart" }, { number: 6, headRefName: "feat/new" });
