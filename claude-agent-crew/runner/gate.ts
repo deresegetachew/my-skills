@@ -47,6 +47,8 @@ export interface GateDeps {
 export interface GateOutcome {
   /** One line for the output: what the gate decided and why. */
   note: string;
+  /** A PASS of this very head, or the human's waiver for it. */
+  by?: "own" | "waiver";
   /** Something went through on the human's word: said with the result. */
   waived?: boolean;
   /** The job whose PASS is of an earlier head with the same change. */
@@ -251,7 +253,7 @@ export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d
   let refusal: CrewCliError;
   try {
     const { id, size } = passingJob(gate, root, i, need, brief);
-    return { waived: overLimit(size) !== "", note: `The ${what} ${id} says PASS for ${i.head}.${overLimit(size)}` };
+    return { by: "own", waived: overLimit(size) !== "", note: `The ${what} ${id} says PASS for ${i.head}.${overLimit(size)}` };
   } catch (err) {
     if (!(err instanceof CrewCliError)) throw err;
     refusal = err;
@@ -265,7 +267,7 @@ export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d
   }
   if (!pr.labels.includes(label)) throw refusal;
   const waiver = (await readWaivers(i, gate, d)).find((w) => w.head === i.head);
-  if (waiver) return { waived: true, note: `The ${what} is WAIVED for ${i.head} on the human's instruction of ${waiver.date} (recorded by ${waiver.by}): "${waiver.quote}"` };
+  if (waiver) return { by: "waiver", waived: true, note: `The ${what} is WAIVED for ${i.head} on the human's instruction of ${waiver.date} (recorded by ${waiver.by}): "${waiver.quote}"` };
   throw refuse(refusal.code, `${refusal.message.replace(/ Nothing was merged\.$/, "")} The label "${label}" is on the pull request, but no waiver comment is for this head: a waiver counts for one head only.`, refusal.fix);
 }
 

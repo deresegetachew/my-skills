@@ -29,6 +29,7 @@ and Ponytail prompt ideas.
 | `results` | What each pull request took, and the averages per setup (see "Results per pull request"). |
 | `results add <pr> --mistake "<what>" --found-by "<who>"` / `results add <pr> --round <build\|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]` | Adds a mistake found after merging, or a subagent's round. |
 | `pipeline [--json] [--out <file>]` | Where every piece of work is, and where its time went (see "Pipeline"). |
+| `queue [next \| add <pr> \| move <pr> <place> \| remove <pr>]` | The one list of what goes into test (see "Queue"). |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
 Job ids contain only letters, digits, `_` and `-`; anything else is refused (`INVALID_JOB_ID`).
@@ -254,8 +255,9 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 - `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
   machine that ran the job.
 - `.crew/results.jsonl`: one line per merge, mistake and subagent's round, in the folder that merges.
-- `.crew/start.lock/`: held by `start` and `clean`; `start` also holds `crew-start.lock/` in the git folder all worktrees share. It holds the owner pid; a lock is only taken over when
-  that pid is dead, never because it is old.
+- `.crew/start.lock/`: held by `start` and `clean`; `start` also holds `crew-start.lock/` in the git folder all worktrees share. It holds the owner's pid and start time; a lock is only taken over
+  when that process is gone, never because it is old.
+- `.crew/queue.json` and `.crew/queue.lock/`: the list of `queue`.
 
 `.crew` and `.crew/worktrees` must be real directories inside the repo; symlinks are refused
 (`WORKTREE_OUTSIDE_CREW`) and `clean` then keeps everything.
@@ -467,6 +469,50 @@ writes. The comment at its top says what to store. One document holds 256 KiB, a
   is said on one line on stderr, with names, and counted in `left` (`why`, `n`).
 - **It writes too**: a running job is asked for its state with `status`, which updates its record, as `list` does.
 
+## Queue
+
+One list, `.crew/queue.json`, says which pull requests go into test and in which order. `queue` shows for each its place, what
+it waits for and since when, and how many are in test. `add`, `move` and `remove` change only the list.
+
+```json
+"queue": { "required": ["CI / build"], "inTest": 2 }
+```
+
+`required` names the checks you give to `merge-when-green` as `--require`; without it `queue` and `queue next` refuse
+(`QUEUE_SETTINGS`). `inTest` is how many may be in test at once (default 2).
+
+**`queue next`** goes through the list until `inTest` are in test. For each draft it takes:
+
+1. It asks the merge gates for the head as it is, with their rule for a PASS of an earlier head. When something is missing it
+   says what, and does not touch the branch: somebody may still be working on it.
+2. When the branch is behind its base, GitHub merges the base in (`gh pr update-branch`: a merge commit, no force). It waits
+   up to 2 minutes for the new head and asks the gates for that one. When the base touched the same place, it says that a
+   short recheck is due, with both heads for the brief: the reviewer then reads a head that is already up to date.
+3. It counts again, reads the pull request once more, and marks it ready only when it is still a draft at the head the gates
+   said yes to. What `gh` says is not believed: it looks whether the pull request is ready.
+
+One that has to stay keeps its place, with the reason, and the next one is taken. It never merges, never waits for tests,
+and never closes a pull request or turns it back into a draft.
+
+- **Slightly behind**: two heads go in without an update, and `next` says how many commits they are behind. One is a head
+  that was waived, because its waiver counts for that head only. The other is a head that `next` has updated and that then
+  got a PASS of its own: on a busy base it would otherwise be updated and rechecked for ever.
+- **In test** is every open pull request of the list that is not a draft and has a check pending, or whose required check is
+  not there yet and nothing failed, also when it was made ready by hand. One that cannot be read counts as it was last
+  seen. Those outside the list are not counted.
+- **Skipped checks** say nothing, and one that came later does not hide a real result. A draft whose required check really
+  ran, or runs, on its head is left alone.
+- **The quick run of a draft**: one that failed keeps the draft out, and `next` names the check. Its own update starts a new
+  one, and `next` does not wait for that. Where the project's workflow has the same concurrency group for drafts and ready
+  pull requests, the real run then stops the quick one (or waits for it, without `cancel-in-progress`). A check that was
+  stopped and is not run again counts as failed for `merge-when-green`: give drafts a group of their own.
+- **A push at the very moment** GitHub makes it ready cannot be prevented: `next` then names the unreviewed head and the
+  command that stops its test. `merge-when-green` refuses that head in any case.
+- **Leaving the list**: what is merged or closed, found by asking for each number. One that cannot be read stays.
+- **One `next` at a time** in a folder; a second one is refused (`QUEUE_BUSY`). When it was killed, the next command goes on
+  from what GitHub says.
+- **A crew job** may only look (`QUEUE_NOT_ALLOWED`).
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -501,13 +547,14 @@ never removed under it.
   `CREW_GH_RETRY_MS` (time between tries of a failed `gh` call, default 10000), `CREW_GH_TIMEOUT_MS` (one `gh`
   call, default 60000; 0 or anything that is not a positive number also gives the default, never "no timeout"),
   `CREW_MISSING_GRACE_MS` (how long a required check may be absent after the start,
-  default 120000).
+  default 120000); for `queue next`: `CREW_POLL_MS` (default 5000 there) and `CREW_HEAD_WAIT_MS` (how long it waits for
+  the new head, default 120000).
 
 ## Tests
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `pipeline_page.test.ts` (its page), `results.test.ts` (results per pull request),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `pipeline_page.test.ts` (its page), `queue.test.ts` (`queue`, against a small GitHub that keeps its state), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and
