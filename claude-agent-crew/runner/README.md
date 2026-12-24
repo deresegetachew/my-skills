@@ -172,10 +172,37 @@ cannot be read is still listed, with the reason. `--json` prints `{target, sha, 
 
 ### `measure`
 
-`bun <skill>/runner/measure.ts --board <file or URL> --build <URL or file> --map <json> [--size 1280x800 ...]
-[--out <dir>] [--project <dir>] [--state <file>] [--tolerance 1]` is a separate script for the design check. It opens
-both pages in the Chromium of the project's own Playwright (found from `--project`, default the current folder;
-`--state` is a Playwright storage state, for a signed-in page) and prints, for each element and size, a table: width,
+`bun <skill>/runner/measure.ts --build <URL or file> [--board <file or URL>] [--map <json>] [--scene <file.ts>]
+[--show <state> ...] [--size 1280x800 ...] [--board-size 1400x900] [--out <dir>] [--project <dir>] [--state <file>]
+[--tolerance 1]` is a separate script for the design check. It opens the pages in the Chromium of the project's own
+Playwright (found from `--project`, default the current folder; `--state` is a Playwright storage state, for a signed-in
+page).
+
+**Without `--map` it is for looking:** one picture of the whole page for each size and state (and of the board), and a
+list of controls that are cut off, covered or out of reach, and of what stands in front of a big picture, canvas or
+frame. What a scroll brings into view is not listed. Controls inside a frame or a shadow root are not looked at; it says
+so. It gives no verdict: exit 0. A page that answers with an error (404) is said, not refused.
+
+**Where the pictures go:** a new folder for each run, named beside each picture; `--out` chooses one. **A failed step** is
+reported with the first line of its error, without values in quotes and without the login and query of an address, so
+that a password or a token does not end up in a report.
+
+**A scene** mocks an API, signs in, and reaches the states of a page. Both parts may be left out:
+
+```ts
+import type { Page } from "@playwright/test";
+export async function prepare(page: Page) { // before the page opens
+  await page.route("http://localhost:4100/me", (route) => route.fulfill({ json: { name: "Dana" } }));
+}
+export const states = {
+  "second question": async (page: Page) => { await page.getByRole("button", { name: "Next" }).click(); },
+};
+```
+
+Keep a scene outside the repo, and read a password from the environment in it. Each state starts from a fresh page. Without `--show` all are looked at, and `as opened` too; with `--map` only `as opened`
+is measured unless `--show` names others. `--board-size` gives the board a window of its own, for one that shrinks to fit.
+
+**With `--map` it compares** board and build, and prints, for each element and size, a table: width,
 height, the gap to its visual container on all four sides, whether it is cut off, then the computed style; and it
 saves a zoomed crop pair. The map is a list of selectors:
 
