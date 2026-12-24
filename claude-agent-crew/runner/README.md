@@ -382,9 +382,10 @@ over `maxChangedLines` (default 400): `PR_TOO_BIG`, with the size, the limit and
 `days`, and `--out <file>` writes it. `"pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 }` in
 `crew.json` are the defaults; `null` is for a workflow the project does not have.
 
-- **Shape**: `at` and `prs[]` with `n` number, `t` title, `st` state, `c` created, `g` merged, `now` (`k`, `s`, `w`) and
-  the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v` verdict,
-  `c` cost. A test run also has `ms` (jobs per machine), `busy` and `active` (minutes) and `jobs`.
+- **Shape**: `at` and `prs[]` with `n` number, `t` title, `u` link, `st` state, `c` created, `g` merged, `now` (`k`, `s`,
+  `w`) and the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v`
+  verdict, `c` cost. A test run also has `active` and `ln` (minutes and name of its longest job; the rest of the run is
+  waiting), `busy` (machine minutes), `jobs`, `ms` (jobs per machine) and `at` (attempts, counted together).
 - **A job's kind** comes from the agent its role runs. It belongs to the pull request of its branch, else of its commit.
 - **A test machine** is the one in `machines` whose name is in the runner's name; else `GitHub` or `other`.
 - **Finished things** are asked for once and kept in `.crew/pipeline-cache.json`: a first run takes minutes.

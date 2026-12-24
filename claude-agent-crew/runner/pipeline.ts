@@ -22,17 +22,21 @@ interface Step {
   v: string;
   /** Crew jobs: US dollars, null when not known. */
   c?: number | null;
-  /** Test runs: jobs per machine, minutes summed over the jobs, minutes with at least one job running, and how many jobs. */
+  /** Test runs, over all `at` attempts: jobs per machine, minutes of all jobs together, of the longest one, and its name. */
   ms?: Record<string, number>;
   busy?: number;
   active?: number;
+  ln?: string;
   jobs?: number;
+  at?: number;
 }
 
 interface Piece {
   /** The pull request; null for a branch when GitHub was never read. */
   n: number | null;
   t: string;
+  /** Its page on GitHub. */
+  u: string | null;
   st: string;
   c: string;
   g: string | null;
@@ -40,7 +44,7 @@ interface Piece {
   now: { k: "build" | "review" | "tests"; s: string; w: string } | null;
 }
 
-interface Pull { n: number; t: string; st: string; c: string; g: string | null; closed: string | null; branch: string; base: string; sha: string; commits: string[] }
+interface Pull { n: number; t: string; u: string; st: string; c: string; g: string | null; closed: string | null; branch: string; base: string; sha: string; commits: string[] }
 interface Github { at: string; pulls: Pull[]; runs: Array<{ branch: string; step: Step }>; deploys: Array<{ base: string; sha: string; s: string; e: string }> }
 
 const iso = (ms: number): string => `${new Date(ms).toISOString().slice(0, 19)}Z`;
@@ -113,7 +117,7 @@ interface CrewStep { job: JobRecord; step: Step }
 type Ask = (job: JobRecord, command: "status" | "result") => Promise<string | null>;
 
 async function crewSteps(root: string, config: CrewConfig, since: string, cache: Cache, note: (line: string) => void): Promise<CrewStep[]> {
-  const silent = new Set<string>(); // machines that did not answer: not asked again in this run
+  const silent = new Set<string>(); // not asked again in this run
   const ask: Ask = async (job, command) => {
     if (silent.has(job.machine) || job.machineTarget !== config.machines?.[job.machine]) return null; // its address has changed since
     const { code, out } = await crew([command, job.id]);
@@ -188,29 +192,24 @@ const tenth = (ms: number): number => Math.round(ms / 6000) / 10;
 
 function testStep(run: Record<string, unknown>, all: Array<Record<string, unknown>>, machines: string[], now: number): Step {
   const done = run.status === "completed";
-  const jobs = all.filter((j) => j.conclusion !== "skipped" && (j.status !== "completed" || asString(j.runner_name) !== ""));
+  // An attempt lists again, with its first times, each job that it did not run again.
+  const once = new Map(all.map((j) => [[j.name, j.runner_name, j.started_at].join(), j]));
+  const jobs = [...once.values()].filter((j) => j.conclusion !== "skipped" && (j.status !== "completed" || asString(j.runner_name) !== ""));
   const ran = jobs.filter((j) => asString(j.runner_name) !== "" && asString(j.started_at) !== "");
-  const spans = ran.map((j) => [Date.parse(asString(j.started_at)), Date.parse(asString(j.completed_at)) || now] as const).sort((a, b) => a[0] - b[0]);
-  let active = 0;
-  let until = 0;
-  for (const [from, to] of spans) {
-    active += Math.max(0, to - Math.max(from, until));
-    until = Math.max(until, to);
-  }
-  const ms: Record<string, number> = {};
-  for (const job of ran) {
-    const m = machineOf(asString(job.runner_name), machines);
-    ms[m] = (ms[m] ?? 0) + 1;
-  }
+  const ends = (j: Record<string, unknown>): number => Date.parse(asString(j.completed_at)) || now;
+  const times = ran.map((j) => ({ name: asString(j.name), took: ends(j) - Date.parse(asString(j.started_at)) }));
+  const longest = times.reduce((a, b) => (b.took > a.took ? b : a), { name: "", took: 0 });
+  const on = Map.groupBy(ran, (j) => machineOf(asString(j.runner_name), machines));
+  const ms = Object.fromEntries([...on].map(([m, its]) => [m, its.length]));
   const most = Object.entries(ms).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "GitHub";
-  const end = until || Date.parse(asString(run.updated_at));
-  return { k: "ci", s: asString(run.created_at), e: done ? iso(end) : null, m: most, ms, v: CI_VERDICT[asString(run.conclusion)] ?? "", busy: tenth(spans.reduce((sum, [a, b]) => sum + b - a, 0)), active: tenth(active), jobs: jobs.length };
+  const end = Math.max(0, ...ran.map(ends)) || Date.parse(asString(run.updated_at));
+  return { k: "ci", s: asString(run.created_at), e: done ? iso(end) : null, m: most, ms, v: CI_VERDICT[asString(run.conclusion)] ?? "", busy: tenth(times.reduce((sum, t) => sum + t.took, 0)), active: tenth(longest.took), ln: longest.name, jobs: jobs.length, at: Number(run.run_attempt) };
 }
 
 async function readGithub(config: CrewConfig, since: string, now: number, steps: CrewStep[], cache: Cache, note: (line: string) => void): Promise<Github> {
-  const fields = "number,title,state,createdAt,mergedAt,closedAt,headRefName,baseRefName,mergeCommit";
+  const fields = "number,title,url,state,createdAt,mergedAt,closedAt,headRefName,baseRefName,mergeCommit";
   const pulls: Pull[] = list(await gh(["pr", "list", "--state", "all", "--limit", "500", "--json", fields]))
-    .map((p) => ({ n: Number(p.number), t: asString(p.title), st: asString(p.state).toLowerCase(), c: asString(p.createdAt), g: asString(p.mergedAt) || null, closed: asString(p.closedAt) || null, branch: asString(p.headRefName), base: asString(p.baseRefName), sha: asString(asRecord(p.mergeCommit)?.oid), commits: [] }))
+    .map((p) => ({ n: Number(p.number), t: asString(p.title), u: asString(p.url), st: asString(p.state).toLowerCase(), c: asString(p.createdAt), g: asString(p.mergedAt) || null, closed: asString(p.closedAt) || null, branch: asString(p.headRefName), base: asString(p.baseRefName), sha: asString(asRecord(p.mergeCommit)?.oid), commits: [] }))
     .filter((p) => p.closed === null || p.closed >= since)
     .sort((a, b) => b.n - a.n);
   // A review runs on a commit. Those that name their branch need no list of commits.
@@ -224,8 +223,8 @@ async function readGithub(config: CrewConfig, since: string, now: number, steps:
   const wanted = (await workflowRuns(tests, "event=pull_request", since, note)).filter((r) => branches.has(asString(r.head_branch)));
   const runs = await each(wanted, async (run) => {
     const step = await cache.get(`run ${String(run.id)}.${String(run.run_attempt)}`, async () => {
-      const jobs = asRecord(await gh(["api", `repos/{owner}/{repo}/actions/runs/${String(run.id)}/jobs?per_page=100`]));
-      return { value: testStep(run, list(jobs?.jobs), Object.keys(config.machines ?? {}), now), done: run.status === "completed" };
+      const pages = list(await gh(["api", `repos/{owner}/{repo}/actions/runs/${String(run.id)}/jobs?filter=all&per_page=100`, "--paginate", "--slurp"]));
+      return { value: testStep(run, pages.flatMap((page) => list(page.jobs)), Object.keys(config.machines ?? {}), now), done: run.status === "completed" };
     });
     return { branch: asString(run.head_branch), step };
   });
@@ -257,18 +256,17 @@ function running(steps: Step[]): Piece["now"] {
   return on.k === "build" ? { k: "build", s: on.s, w: `being built on ${on.m}` } : { k: "review", s: on.s, w: `being checked on ${on.m}` };
 }
 
-function nowOf(p: Pull, steps: Step[]): Piece["now"] {
-  const ended = (x: Step): string => x.e ?? "";
+/** What an open pull request waits for. */
+function waiting(p: Pull, steps: Step[]): Piece["now"] {
+  const ended = (x: Step | undefined): string => x?.e ?? "";
   const done = steps.filter((x) => x.e && x.k !== "ci").sort((a, b) => ended(a).localeCompare(ended(b)));
   const last = done.at(-1);
   const test = steps.findLast((x) => x.k === "ci" && x.v !== "thrown away");
-  const on = running(steps);
-  if (on) return on;
   if (last && done.some((x) => x.v === "fail" && (x === last || x.s >= last.s))) return { k: "build", s: ended(last), w: "sent back to be fixed" };
   if (last?.k === "build") return { k: "review", s: ended(last), w: "waiting for its review" };
   if (test && !test.e) return { k: "tests", s: test.s, w: test.busy ? "tests running" : "waiting for a test machine" };
   if (test?.v === "fail") return { k: "tests", s: ended(test), w: "a test failed" };
-  const latest = [test, last].map((x) => x?.e ?? "").sort().at(-1);
+  const latest = [test, last].map(ended).sort().at(-1);
   if (latest) return { k: "tests", s: latest, w: test ? "about to merge" : "waiting for its tests" };
   return { k: "review", s: p.c, w: "waiting for its review" };
 }
@@ -281,10 +279,10 @@ function pieces(github: Github, crewed: CrewStep[]): Piece[] {
     ]);
     if (steps.length === 0 && p.st !== "open") return [];
     const { g } = p;
-    const now = p.st === "open" ? nowOf(p, steps) : null;
+    const now = p.st === "open" ? (running(steps) ?? waiting(p, steps)) : null;
     const out = g ? github.deploys.find((d) => d.base === p.base && (d.s >= g || d.sha === p.sha)) : undefined;
     if (g && out) steps.push({ k: "deploy", s: g, e: out.e, m: "GitHub", v: "pass" });
-    return [{ n: p.n, t: p.t, st: p.st, c: p.c, g, s: steps, now }];
+    return [{ n: p.n, t: p.t, u: p.u, st: p.st, c: p.c, g, s: steps, now }];
   });
 }
 
@@ -293,8 +291,20 @@ function branchPieces(crewed: CrewStep[]): Piece[] {
   const byBranch = Map.groupBy(crewed.filter((x) => x.job.reviewOf ?? x.job.branch), (x) => branchName(x.job.reviewOf ?? x.job.branch ?? ""));
   return [...byBranch].map(([t, found]) => {
     const steps = inOrder(found.map((x) => x.step));
-    return { n: null, t, st: "open", c: steps[0]?.s ?? "", g: null, s: steps, now: running(steps) };
+    return { n: null, t, u: null, st: "open", c: steps[0]?.s ?? "", g: null, s: steps, now: running(steps) };
   });
+}
+
+const usual = (values: number[]): number => Math.round(values.sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0);
+
+/** The line for people. */
+function summary(prs: Piece[], since: string): string {
+  const of = (st: string): number => prs.filter((p) => p.st === st).length;
+  const at = (k: string): number => prs.filter((p) => p.now?.k === k).length;
+  const tests = prs.flatMap((p) => p.s).filter((x) => x.k === "ci" && x.e && x.v !== "thrown away");
+  const took = usual(tests.map((x) => tenth(Date.parse(x.e ?? "") - Date.parse(x.s))));
+  const line = tests.length > 0 ? ` Tests: ${took} min usually, longest job ${usual(tests.map((x) => x.active ?? 0))}, the rest waiting.` : "";
+  return `Since ${since.slice(0, 10)}: ${of("open")} open (${at("build")} in build, ${at("review")} in review, ${at("tests")} in tests), ${of("merged")} merged.${line}`;
 }
 
 export async function cmdPipeline(root: string, args: string[]): Promise<number> {
@@ -324,10 +334,6 @@ export async function cmdPipeline(root: string, args: string[]): Promise<number>
   const prs = cache.github ? pieces(cache.github, steps) : branchPieces(steps);
   const text = JSON.stringify({ at: iso(now), prs, ...(old ? { old } : {}) });
   if (out !== undefined) writeWhole(resolve(out), `${text}\n`);
-  if (flags.get("json") === true) console.log(text);
-  else {
-    const at = (k: string): number => prs.filter((p) => p.now?.k === k).length;
-    console.log(`Since ${since.slice(0, 10)}: ${prs.filter((p) => p.st === "open").length} open (${at("build")} in build, ${at("review")} in review, ${at("tests")} in tests), ${prs.filter((p) => p.st === "merged").length} merged.`);
-  }
+  console.log(flags.get("json") === true ? text : summary(prs, since));
   return 0;
 }

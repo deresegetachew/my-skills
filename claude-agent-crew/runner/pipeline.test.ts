@@ -18,8 +18,8 @@ const T0 = Math.floor(Date.now() / 1000) * 1000 - 10 * 3_600_000;
 const at = (min: number): string => new Date(T0 + min * 60_000).toISOString().replace(".000Z", "Z");
 const sha = (c: string): string => c.repeat(40);
 
-interface Step { k: string; s: string; e: string | null; m: string; v: string; c?: number | null; ms?: Record<string, number>; busy?: number; active?: number; jobs?: number }
-interface Piece { n: number | null; t: string; st: string; c: string; g: string | null; s: Step[]; now: { k: string; s: string; w: string } | null }
+interface Step { k: string; s: string; e: string | null; m: string; v: string; c?: number | null; ms?: Record<string, number>; busy?: number; active?: number; ln?: string; jobs?: number; at?: number }
+interface Piece { n: number | null; t: string; u: string | null; st: string; c: string; g: string | null; s: Step[]; now: { k: string; s: string; w: string } | null }
 interface Data { at: string; prs: Piece[]; old?: { at: string | null; why: string } }
 
 class Project {
@@ -58,7 +58,7 @@ class Project {
   }
 
   pulls(...list: Array<Record<string, unknown>>): void {
-    this.gh.reply("pr list", list.map((p) => ({ state: "OPEN", title: `Piece ${String(p.number)}`, createdAt: at(0), mergedAt: null, closedAt: null, baseRefName: "main", mergeCommit: null, ...p })));
+    this.gh.reply("pr list", list.map((p) => ({ state: "OPEN", title: `Piece ${String(p.number)}`, url: `https://example.com/pull/${String(p.number)}`, createdAt: at(0), mergedAt: null, closedAt: null, baseRefName: "main", mergeCommit: null, ...p })));
   }
 
   commits(pr: number, ...shas: string[]): void {
@@ -70,10 +70,10 @@ class Project {
     this.gh.reply(`api repos/{owner}/{repo}/actions/workflows/${workflow}/runs?${filter}&per_page=100`, [{ workflow_runs: list }]);
   }
 
-  /** The jobs of a test run: runner, from, to (null: it still runs). */
-  runJobs(id: number, ...jobs: Array<[string, number, number | null]>): void {
-    const list = jobs.map(([runner_name, from, to]) => ({ runner_name, started_at: at(from), completed_at: to === null ? null : at(to), status: to === null ? "in_progress" : "completed", conclusion: to === null ? null : "success" }));
-    this.gh.reply(`api repos/{owner}/{repo}/actions/runs/${id}/jobs?per_page=100`, { jobs: [...list, { status: "completed", conclusion: "skipped", runner_name: "", started_at: at(999) }] });
+  /** The jobs of a test run, of all its attempts: runner, from, to (null: it still runs), name. */
+  runJobs(id: number, ...jobs: Array<[string, number, number | null, string?]>): void {
+    const list = jobs.map(([runner_name, from, to, name = "test"]) => ({ name, runner_name, started_at: at(from), completed_at: to === null ? null : at(to), status: to === null ? "in_progress" : "completed", conclusion: to === null ? null : "success" }));
+    this.gh.reply(`api repos/{owner}/{repo}/actions/runs/${id}/jobs?filter=all&per_page=100`, [{ jobs: list }, { jobs: [{ name: "skipped", status: "completed", conclusion: "skipped", runner_name: "", started_at: at(999) }] }]);
   }
 
   crew(...args: string[]): { code: number; out: string; err: string } {
@@ -104,7 +104,7 @@ describe("crew pipeline: the timeline of every piece of work", () => {
     p.job("journey-tester", "feat/cart", 31, 40, { role: "design-check", resultText: `Status: DONE\nVerdict: PASS ${sha("b")}` });
     p.job("researcher", "feat/cart", 41, 50);
     p.runs("ci.yml", [run(1, "feat/cart", 50)]);
-    p.runJobs(1, ["ci-pc-2.light-1", 60, 70], ["ci-PC-2.light-2", 65, 80], ["ci-pc.big", 90, 100], ["my-macbook", 90, 95], ["some-other", 90, 91], ["GitHub Actions 4", 90, 91]);
+    p.runJobs(1, ["ci-pc-2.light-1", 60, 70], ["ci-PC-2.light-2", 65, 80, "API tests (1/2)"], ["ci-pc.big", 90, 100], ["my-macbook", 90, 95], ["some-other", 90, 91], ["GitHub Actions 4", 90, 91]);
     p.runs("deploy.yml", [deployed(sha("e"), 130, 141), deployed(sha("d"), 119, 125), deployed(sha("9"), 100, 101), deployed(sha("9"), 201, 202, "release"), deployed(sha("8"), 203, 210)]);
 
     const { prs, old, err } = p.data();
@@ -114,15 +114,38 @@ describe("crew pipeline: the timeline of every piece of work", () => {
     expect(prs.map((x) => x.n)).toEqual([8, 7, 6]);
     expect(prs[2]?.s.at(-1)).toEqual({ k: "deploy", s: at(200), e: at(210), m: "GitHub", v: "pass" });
     expect(prs[1]).toEqual({
-      n: 7, t: "Cart", st: "merged", c: at(0), g: at(120), now: null,
+      n: 7, t: "Cart", u: "https://example.com/pull/7", st: "merged", c: at(0), g: at(120), now: null,
       s: [
         { k: "build", s: at(0), e: at(20), m: "pc", v: "", c: 1.5 },
         { k: "review", s: at(25), e: at(30), m: "mac", v: "fail", c: null },
         { k: "design", s: at(31), e: at(40), m: "mac", v: "pass", c: null },
-        { k: "ci", s: at(50), e: at(100), m: "pc-2", ms: { "pc-2": 2, pc: 1, mac: 1, other: 1, GitHub: 1 }, v: "pass", busy: 42, active: 30, jobs: 6 },
+        { k: "ci", s: at(50), e: at(100), m: "pc-2", ms: { "pc-2": 2, pc: 1, mac: 1, other: 1, GitHub: 1 }, v: "pass", busy: 42, active: 15, ln: "API tests (1/2)", jobs: 6, at: 1 },
         { k: "deploy", s: at(120), e: at(125), m: "GitHub", v: "pass" },
       ],
     });
+  });
+
+  test("a run that ran again after a failure: the longest job of all attempts, and a job that was only carried over counts once", () => {
+    const p = new Project({ pipeline: { deploy: null } });
+    p.pulls({ number: 7, headRefName: "feat/cart" }, { number: 6, headRefName: "feat/new" });
+    p.runs("ci.yml", [run(1, "feat/cart", 0, { run_attempt: 2 }), run(2, "feat/new", 0, { status: "in_progress", conclusion: null })]);
+    const lint = ["pc", 10, 13, "lint"] as [string, number, number, string];
+    p.runJobs(1, lint, ["pc", 20, 38, "worker"], lint, ["pc-2", 80, 94, "worker"]);
+    p.runJobs(2, ["pc", 1, 3, "scope"], ["pc", 5, null, "worker"]);
+    const [again, going] = p.data().prs.map((x) => x.s[0]);
+    expect(again).toEqual({ k: "ci", s: at(0), e: at(94), m: "pc", ms: { pc: 2, "pc-2": 1 }, v: "pass", busy: 35, active: 18, ln: "worker", jobs: 3, at: 2 });
+    expect([going?.e, going?.ln, going?.jobs, (going?.active ?? 0) > 500]).toEqual([null, "worker", 2, true]);
+  });
+
+  test("the line for people says how much of a test run is waiting", () => {
+    const p = new Project({ pipeline: { deploy: null } });
+    p.pulls({ number: 7, headRefName: "feat/cart" });
+    p.runs("ci.yml", [run(1, "feat/cart", 0), run(2, "feat/cart", 0), run(3, "feat/cart", 0), run(4, "feat/cart", 0, { conclusion: "cancelled" })]);
+    p.runJobs(1, ["pc", 25, 33]);
+    p.runJobs(2, ["pc", 1, 3], ["pc", 28, 34]);
+    p.runJobs(3, ["pc", 60, 80]);
+    p.runJobs(4, ["pc", 1, 300]);
+    expect(p.crew().out).toContain(", 0 merged. Tests: 34 min usually, longest job 8, the rest waiting.\n");
   });
 
   test("where an open piece is now", () => {
@@ -153,7 +176,7 @@ describe("crew pipeline: the timeline of every piece of work", () => {
     const { prs } = p.data();
     expect(prs.map((x, i) => [cases[i]?.[0], x.now])).toEqual(cases.map(([name, , now]) => [name, now]));
     expect(prs.at(-1)?.s.map((x) => x.v)).toEqual(["pass", "pass", "thrown away"]);
-    expect(p.crew().out).toMatch(/^Since \d{4}-\d\d-\d\d: 10 open \(2 in build, 3 in review, 5 in tests\), 0 merged\.\n$/);
+    expect(p.crew().out).toMatch(/^Since \d{4}-\d\d-\d\d: 10 open \(2 in build, 3 in review, 5 in tests\), 0 merged\. Tests: /);
   });
 
   test("a branch name used again after a merge: each piece keeps its own jobs and runs", () => {
@@ -220,7 +243,7 @@ describe("a second run is quick, and a source that does not answer takes nothing
   test("a rate limit in the middle keeps the last data from GitHub, with the crew's new jobs, and says so", () => {
     const p = story();
     const first = p.data();
-    p.gh.reply("api repos/{owner}/{repo}/actions/runs/2/jobs?per_page=100", "", { exit: 1, stderr: "gh: API rate limit exceeded for user (HTTP 403)" });
+    p.gh.reply("api repos/{owner}/{repo}/actions/runs/2/jobs?filter=all&per_page=100", "", { exit: 1, stderr: "gh: API rate limit exceeded for user (HTTP 403)" });
     p.job("builder", "feat/open", 50, 60);
     const { prs, old, err } = p.data();
     expect(old).toEqual({ at: first.at, why: "gh: API rate limit exceeded for user (HTTP 403)" });
@@ -228,7 +251,7 @@ describe("a second run is quick, and a source that does not answer takes nothing
     expect(err).toContain(`Its part is from ${first.at}`);
     expect(prs[1]).toEqual(first.prs[1] as Piece);
     expect(prs[0]?.s.map((s) => s.k)).toEqual(["ci", "build"]);
-    p.gh.reply("api repos/{owner}/{repo}/actions/runs/2/jobs?per_page=100", { jobs: [] }, { exit: 0 });
+    p.gh.reply("api repos/{owner}/{repo}/actions/runs/2/jobs?filter=all&per_page=100", [{ jobs: [] }], { exit: 0 });
     expect(p.data().old).toBeUndefined();
   });
 
@@ -309,7 +332,7 @@ describe("a project without all of it", () => {
     expect(old).toEqual({ at: null, why: "no git remotes found" });
     expect(err).toContain("Only the crew's own jobs are shown");
     const cart = prs.find((x) => x.t === "feat/cart");
-    expect([cart?.n, cart?.st, cart?.c, cart?.s.map((s) => s.k), cart?.now?.w]).toEqual([null, "open", at(1), ["build", "review"], "being checked on mac"]);
+    expect([cart?.u, cart?.n, cart?.st, cart?.c, cart?.s.map((s) => s.k), cart?.now?.w]).toEqual([null, null, "open", at(1), ["build", "review"], "being checked on mac"]);
     expect(prs.find((x) => x.t === "feat/other")?.now).toBeNull();
   });
 
