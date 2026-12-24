@@ -1295,17 +1295,39 @@ test("an image script that fails costs only its own tool, not Node, pnpm and Pla
   const [rc, out] = ci(d, { ...env, FAKE_SCRIPT_FAILS: "1" }, "install");
   expect(rc, out).toBe(0);
   contains(out, "without tools/ensure-cli.sh", "factory ci install");
-  lacks(out, "the runner image didn't build");
+  // The first build may have failed for another reason, so it does not blame the script.
+  lacks(out, "the runner image didn't build", "which failed");
   expect(plistEnv(env, "dev.software-factory.widget-ci").RUNNER_IMAGE).toBe("widget-ci-runner:latest");
   // Still owed: `factory update` installs again when this says so.
   expect(ci(d, env, "stale")[0]).toBe(3);
 });
 
-test("the dockerfile runs the script as root and links what it adds onto the path", () => {
-  const text = readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8");
-  // Optional: without the setting there is no such file, and the glob matches nothing.
-  contains(text, "COPY install-tools.sh project-tools.sh* /tmp/", "[ ! -f /tmp/project-tools.sh ]", "GITHUB_PATH=/tmp/project-tools.path");
-  expect(text.indexOf("project-tools.path")).toBeLessThan(text.lastIndexOf("USER runner"));
+/** Runs the Dockerfile's own step for the script, with its folders below `d`. Returns the exit code. */
+function imageScriptStep(d: string, script: string | null): number {
+  const step = /^RUN (\[ ! -f \/tmp\/project-tools[\s\S]*?)\nUSER runner/m.exec(readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8"));
+  for (const f of ["tmp", "opt", "bin"]) mkdirSync(join(d, f), { recursive: true });
+  if (script !== null) write(join(d, "tmp", "project-tools.sh"), script);
+  const text = (step?.[1] as string).replaceAll("/usr/local/bin", join(d, "bin")).replaceAll("/opt/", `${join(d, "opt")}/`)
+    .replace(/(?<![\w.])\/tmp\//g, `${join(d, "tmp")}/`);
+  return Bun.spawnSync(["/bin/sh", "-c", text]).exitCode;
+}
+
+test("the image gets every folder the script names, also one without a line break at the end", () => {
+  const d = tmp();
+  const tool = (name: string, end: string) => `mkdir -p "$RUNNER_TEMP/${name}"; echo x >"$RUNNER_TEMP/${name}/${name}"; printf '%s${end}' "$RUNNER_TEMP/${name}" >>"$GITHUB_PATH"\n`;
+  expect(imageScriptStep(d, tool("one", "\\n") + tool("two", ""))).toBe(0);
+  expect(readdirSync(join(d, "bin")).sort()).toEqual(["one", "two"]);
+  expect(readdirSync(join(d, "tmp"))).toEqual([]);
+  expect(imageScriptStep(tmp(), "exit 4\n")).not.toBe(0);
+  expect(imageScriptStep(tmp(), null)).toBe(0); // no ci.imageScript
+});
+
+test("a changed or removed script leaves the layer with Node, pnpm and Playwright as it is", () => {
+  const lines = readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8").split("\n");
+  const tools = lines.findIndex((l) => l.includes("bash /tmp/install-tools.sh"));
+  expect(tools).toBeGreaterThan(0);
+  expect(lines.slice(0, tools + 1).filter((l) => l.startsWith("COPY")).join()).not.toContain("project-tools");
+  expect(lines.slice(tools).filter((l) => l.startsWith("COPY")).join()).toContain("project-tools.sh*");
 });
 
 // --- the project image: main's packages in a layer of the runner image (ci.projectImage) -----------------------------

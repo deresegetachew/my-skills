@@ -81,7 +81,8 @@ third, the project's packages, when you turn it on.
    every heavy job's PATH. So one script serves both: keep the step in the workflow, let the script stop when the tool
    is already there, and a runner without it still gets it. Let it pin a version and check its checksum. After the
    script changes, `factory ci stale` says so; `factory ci install` builds the image again. When the script fails, the
-   image is built without it, with a warning.
+   image is built without it, with a warning. The script runs as root in the image that every heavy job uses, so add its
+   path to `protected` in `.claude/factory.json`: then no agent merges a change to it.
 2. **A pull-through mirror of Docker Hub** (`ci.caches`, default on; heavy runners only). It is `<name>-mirror`, a
    pinned `registry:2.8.3`, one per project and machine, and dind uses it as its registry mirror. Each instance
    reaches it over a network of its own (`<project>-cache`), so two jobs never share a network, and their

@@ -31,7 +31,7 @@ RUN case "$(dpkg --print-architecture)" in arm64) bun_arch=aarch64 ;; *) bun_arc
  && curl -fsSL -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-$bun_arch.zip" \
  && unzip -q -j /tmp/bun.zip "bun-linux-$bun_arch/bun" -d /usr/local/bin \
  && chmod 755 /usr/local/bin/bun && rm -f /tmp/bun.zip && bun --version
-COPY install-tools.sh project-tools.sh* /tmp/
+COPY install-tools.sh /tmp/install-tools.sh
 RUN NODE_VERSION="$NODE_VERSION" PNPM_VERSION="$PNPM_VERSION" PLAYWRIGHT_VERSION="$PLAYWRIGHT_VERSION" \
     bash /tmp/install-tools.sh && rm -f /tmp/install-tools.sh
 # Owned by the runner user, who runs the jobs: Playwright's install takes a lock and writes links in
@@ -40,8 +40,10 @@ RUN mkdir -p /opt/hostedtoolcache /opt/corepack /ms-playwright \
  && chown -R runner:runner /opt/hostedtoolcache /opt/corepack /ms-playwright
 # ci.imageScript: the project's own script (project-tools.sh), for a tool its jobs would download each time. It runs as a job
 # step would: it installs below $RUNNER_TEMP and writes folders to $GITHUB_PATH. Their commands land on every job's PATH.
+# Copied only here, so a changed or removed script keeps the layers above. install-tools.sh is there because a COPY needs a file.
+COPY install-tools.sh project-tools.sh* /tmp/
 RUN [ ! -f /tmp/project-tools.sh ] || { mkdir -p /opt/project-tools \
  && RUNNER_TEMP=/opt/project-tools GITHUB_PATH=/tmp/project-tools.path bash /tmp/project-tools.sh \
- && while read -r dir; do ln -s "$dir"/* /usr/local/bin/ || exit 1; done < /tmp/project-tools.path \
- && chmod -R a+rX,go-w /opt/project-tools && rm -f /tmp/project-tools.*; }
+ && while read -r dir || [ -n "$dir" ]; do ln -s "$dir"/* /usr/local/bin/ || exit 1; done < /tmp/project-tools.path \
+ && chmod -R a+rX,go-w /opt/project-tools && rm -f /tmp/project-tools.*; } && rm -f /tmp/install-tools.sh
 USER runner
