@@ -382,6 +382,8 @@ over `maxChangedLines` (default 400): `PR_TOO_BIG`, with the size, the limit and
 `days`, and `--out <file>` writes it. `"pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 }` in
 `crew.json` are the defaults; `null` is for a workflow the project does not have.
 
+`../page/pipeline.html` shows it: publish it as an artifact with a database; the comment at its top says what to store.
+
 - **Shape**: `at` and `prs[]` with `n` number, `t` title, `u` link, `st` state, `c` created, `g` merged, `now` (`k`, `s`,
   `w`) and the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v`
   verdict, `c` cost. A test run also has `active` and `ln` (minutes and name of its longest job; the rest of the run is
@@ -433,7 +435,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `results.test.ts` (results per pull request),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `pipeline_page.test.ts` (its page), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

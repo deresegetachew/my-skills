@@ -12,7 +12,7 @@ import { type CrewConfig, CrewCliError, type JobRecord } from "./types.ts";
 export const PIPELINE_USAGE = "pipeline [--json] [--out <file>]";
 const AT_ONCE = 6;
 
-interface Step {
+export interface Step {
   k: "build" | "review" | "design" | "ci" | "deploy";
   s: string;
   /** Null while it runs. */
@@ -31,7 +31,7 @@ interface Step {
   at?: number;
 }
 
-interface Piece {
+export interface Piece {
   /** The pull request; null for a branch when GitHub was never read. */
   n: number | null;
   t: string;
