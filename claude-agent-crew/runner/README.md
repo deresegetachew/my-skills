@@ -395,7 +395,7 @@ the size, the limit and the five largest files.
   <branch>` counts from the open branch this one stands on. A moved file counts for its edits only.
 - **What does not**: files that `sizeIgnore` names, read as `.gitignore` is: the last pattern that matches decides, and with
   `!` in front the file counts. A glob without `/` matches the file name; `docs/` is that folder at
-  any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.py`, `*_test.go`, `__tests__/`, `tests/`,
+  any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.py`, `__tests__/`, `tests/`,
   `*.snap`, `e2e/`, `test-support/`, `*.md` but not `SKILL.md`, `docs/`, `design/`, lockfiles, images, `*.expected.json`, `fixtures/`.
 - **`--owner-ok "<the owner's words>"`** lets one review start. The words are kept in the job's record; `results` and
   `merge-when-green` show them.

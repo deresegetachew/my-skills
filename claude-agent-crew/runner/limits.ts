@@ -6,7 +6,7 @@ import { type CrewConfig, CrewCliError, type CrewLimits, type JobRecord, type Jo
 const DEFAULT_LINES = 400;
 const DEFAULT_JOBS = 2;
 /** Tests, docs, lockfiles, images and recorded data. A pattern that ends in "/" is a folder; "!" in front: it counts. */
-const DEFAULT_IGNORE = ["*.test.*", "*.spec.*", "test_*.py", "*_test.py", "*_test.go", "__tests__/", "tests/", "*.snap", "e2e/", "test-support/", "*.md", "!SKILL.md", "docs/", "design/", "pnpm-lock.yaml", "package-lock.json", "*.lock", "*.{png,jpg,jpeg,gif,webp,avif,ico,svg}", "*.expected.json", "fixtures/"];
+const DEFAULT_IGNORE = ["*.test.*", "*.spec.*", "test_*.py", "*_test.py", "__tests__/", "tests/", "*.snap", "e2e/", "test-support/", "*.md", "!SKILL.md", "docs/", "design/", "pnpm-lock.yaml", "package-lock.json", "*.lock", "*.{png,jpg,jpeg,gif,webp,avif,ico,svg}", "*.expected.json", "fixtures/"];
 
 const isWhole = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
 
