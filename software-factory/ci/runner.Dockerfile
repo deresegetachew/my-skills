@@ -6,7 +6,9 @@
 #   PNPM_VERSION        from package.json's packageManager: activated with corepack
 #   PLAYWRIGHT_VERSION  from the lockfile: its Chromium and the system libraries it needs, in /ms-playwright
 # Each is skipped when empty. Nothing here is a secret, and nothing from a job is ever written back into it.
-ARG RUNNER_VERSION=2.338.0
+# GitHub's runner, named only here: loop.sh and ci.sh read this line for the light lane too. Keep it at what GitHub sends:
+# with an older one every job downloads the update (140 to 230 MB) and throws it away. `factory ci status` says so.
+ARG RUNNER_VERSION=2.338.2
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}
 ARG NODE_VERSION=
 ARG PNPM_VERSION=
