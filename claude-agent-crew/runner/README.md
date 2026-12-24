@@ -172,10 +172,32 @@ cannot be read is still listed, with the reason. `--json` prints `{target, sha, 
 
 ### `measure`
 
-`bun <skill>/runner/measure.ts --board <file or URL> --build <URL or file> --map <json> [--size 1280x800 ...]
-[--out <dir>] [--project <dir>] [--state <file>] [--tolerance 1]` is a separate script for the design check. It opens
-both pages in the Chromium of the project's own Playwright (found from `--project`, default the current folder;
-`--state` is a Playwright storage state, for a signed-in page) and prints, for each element and size, a table: width,
+`bun <skill>/runner/measure.ts --build <URL or file> [--board <file or URL>] [--map <json>] [--scene <file.ts>]
+[--show <state> ...] [--size 1280x800 ...] [--board-size 1400x900] [--out <dir>] [--project <dir>] [--state <file>]
+[--tolerance 1]` is a separate script for the design check. It opens the pages in the Chromium of the project's own
+Playwright (found from `--project`, default the current folder; `--state` is a Playwright storage state, for a signed-in
+page).
+
+**Without `--map` it is for looking:** one picture of the whole screen for each size and state (and of the board), and a
+list of controls that are cut off, covered or out of reach, and of what stands in front of a big picture, canvas or
+frame. What a scroll brings into view is not listed. It gives no verdict: exit 0.
+
+**A scene** mocks an API, signs in, and reaches the states of a page. Both parts may be left out:
+
+```ts
+import type { Page } from "@playwright/test";
+export async function prepare(page: Page) { // before the page opens
+  await page.route("http://localhost:4100/me", (route) => route.fulfill({ json: { name: "Dana" } }));
+}
+export const states = {
+  "second question": async (page: Page) => { await page.getByRole("button", { name: "Next" }).click(); },
+};
+```
+
+Each state starts from a fresh page. Without `--show` all are looked at, and `as opened` too; with `--map` only `as opened`
+is measured unless `--show` names others. `--board-size` gives the board a window of its own, for one that shrinks to fit.
+
+**With `--map` it compares** board and build, and prints, for each element and size, a table: width,
 height, the gap to its visual container on all four sides, whether it is cut off, then the computed style; and it
 saves a zoomed crop pair. The map is a list of selectors:
 
@@ -261,6 +283,9 @@ nothing here happens.
   worker to run `skills find` when the task needs one that was not routed.
 - **`--without-skill <name>`** (repeatable) runs the same job without one of its skills, to see whether the skill earns
   its place. A name the job would not get is refused (`SKILL_NOT_ROUTED`).
+- **A design check** in a project with the `design` setting always gets the crew's own `design-check/SKILL.md`, with or
+  without routes, and never a project's skill of the same name, which is written for whoever builds. Take it away with
+  `--without-skill design-check`.
 - **Recorded** in the job record and in `usage.jsonl`, beside cost, turns and result: `skills.given` (name and
   version), `skills.without` and `skills.opened`. The version is the git tree id of the skill's folder: the same id is
   the same content. `opened` is read from the claude session's transcript after the job: a `SKILL.md` it read without
@@ -286,8 +311,10 @@ The `design` setting of `.claude/crew.json` says which files are screens and whe
 design gate of `merge-when-green` reads; without it nothing here happens.
 
 ```json
-"design": { "screens": ["apps/web/**/*.tsx", "*.css"], "designs": "design/" }
+"design": { "screens": ["apps/web/**/*.tsx", "*.css"], "designs": "design/", "run": ["pnpm install --frozen-lockfile", "pnpm --filter web... build", "pnpm --filter web preview --port $PORT"] }
 ```
+
+`run` is for design checks only: the commands that build and start a screen from a fresh copy, put above their brief.
 
 - **Who**: a job whose role, or the `agent` it runs, is `builder` or `builder-<something>`. Designers, researchers,
   reviewers and design checks start without a design.

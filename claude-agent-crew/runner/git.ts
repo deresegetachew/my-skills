@@ -69,9 +69,13 @@ export function rolesOf(job: Pick<JobRecord, "role" | "agent">): string[] {
   return [job.role, job.agent ?? job.role];
 }
 
+export function isDesignCheck(roles: string[]): boolean {
+  return roles.some((r) => /^design-check(-|$)/.test(r));
+}
+
 /** A review of code or of a screen. */
 export function isReview(roles: string[]): boolean {
-  return roles.some((r) => /(^|-)reviewer(-|$)|^design-check(-|$)/.test(r));
+  return isDesignCheck(roles) || roles.some((r) => /(^|-)reviewer(-|$)/.test(r));
 }
 
 /** A role that judges or reads: it may not edit, and works on a detached copy of the commit it is given. */

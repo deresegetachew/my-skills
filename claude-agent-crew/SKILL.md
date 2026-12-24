@@ -111,10 +111,10 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 7. **Audit** changes to safety rules, gates, money and data that must never change: the `auditor` tries to break
    them; check each break is real; each real break becomes a failing test plus a fix task; audit again until
    nothing breaks.
-8. **Every screen change gets a design check** (`roles/design-check.md`) by a fresh session, on real data and assets,
-   not a mock. It compares what is drawn, by measured rectangles and zoomed crops: matching CSS values, green tests
-   and a builder's "visuals match" are not proof (in the pilot a button with the board's exact CSS sat outside its
-   field). `merge-when-green` refuses a screen without a PASS for the exact head; the project names its screens
+8. **Every screen change gets a design check** (brief: `roles/design-check.md`) by a fresh session, on real data and
+   assets. What it does and reports is written once, in `design-check/SKILL.md`, and the runner gives it to the job: it
+   uses the screen like a person, answers each rule written on the board, then measures. Matching CSS values, green tests
+   and a builder's "visuals match" are not proof. `merge-when-green` refuses a screen without a PASS for the exact head; the project names its screens
    under `design` in `crew.json` (`project-setup.md`). Only the human accepts a difference or skips the check:
    on their explicit instruction, `crew waive design <pr> --quote "<their words>"` (`waive review` for a review). Look at the crops before merging, and open
    the screen on staging after it deploys. Keep changes to one screen at a time, built from shared components that
@@ -196,6 +196,7 @@ reviewer on another machine never sees them.
 
 - `hats/`: the dev manager and the product owner.
 - `roles/`: brief templates per crew role, and `brief-check.md` for checking a brief before it is used.
+- `design-check/SKILL.md`: what a design check does and reports. The builder's own fixing and attaching are not in it.
 - `improve.md`: how much runs at once, and the self-review loop.
 - `handoff.md`, `project-setup.md`, `machines.md`.
 - `workers/<name>/WORKER.md`: how to run each worker CLI; `workers/agy/plugin/` is the agy plugin.

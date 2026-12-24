@@ -15,8 +15,8 @@ export function parseDesignSettings(raw: unknown, bad: (what: string) => CrewCli
   if (raw === undefined) return null;
   const design = asRecord(raw);
   if (!design) throw bad('"design" must be an object');
-  const unknown = Object.keys(design).find((k) => !["screens", "ignore", "designs"].includes(k));
-  if (unknown) throw bad(`"design.${unknown}" is not a setting (use screens, ignore, designs)`);
+  const unknown = Object.keys(design).find((k) => !["screens", "ignore", "designs", "run"].includes(k));
+  if (unknown) throw bad(`"design.${unknown}" is not a setting (use screens, ignore, designs, run)`);
   const globs = (key: string, value: unknown): string[] => {
     const ok = Array.isArray(value) && value.every((g) => typeof g === "string" && g.trim() !== "" && !g.startsWith("!"));
     if (!ok) throw bad(`"design.${key}" must be a list of globs, none starting with "!"`);
@@ -25,7 +25,16 @@ export function parseDesignSettings(raw: unknown, bad: (what: string) => CrewCli
   const screens = globs("screens", design.screens);
   if (screens.length === 0) throw bad('"design.screens" is empty');
   if (asString(design.designs).trim() === "") throw bad('"design.designs" must say where the designs are');
-  return { screens, ignore: design.ignore === undefined ? DEFAULT_IGNORE : globs("ignore", design.ignore), designs: asString(design.designs) };
+  const { run } = design;
+  if (run !== undefined && !(Array.isArray(run) && run.length > 0 && run.every((c) => typeof c === "string" && c.trim() !== ""))) {
+    throw bad('"design.run" must be a list of commands');
+  }
+  return {
+    screens,
+    ignore: design.ignore === undefined ? DEFAULT_IGNORE : globs("ignore", design.ignore),
+    designs: asString(design.designs),
+    ...(run === undefined ? {} : { run: run as string[] }),
+  };
 }
 
 export function isScreen(settings: DesignSettings, path: string): boolean {
