@@ -207,7 +207,7 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 - `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
   machine that ran the job.
 - `.crew/results.jsonl`: one line per merge, mistake and subagent's round, in the folder that merges.
-- `.crew/start.lock/`: held by `start` and `clean`. It holds the owner pid; a lock is only taken over when
+- `.crew/start.lock/`: held by `start` and `clean`; `start` also holds `crew-start.lock/` in the git folder all worktrees share. It holds the owner pid; a lock is only taken over when
   that pid is dead, never because it is old.
 
 `.crew` and `.crew/worktrees` must be real directories inside the repo; symlinks are refused
@@ -333,26 +333,28 @@ is stored with the job, and `status` and `result` show it.
 "maxJobs": { "mac": 2, "dev-pc": 2 }
 ```
 
-**A review takes a small pull request.** `start` refuses a code review or design check of a branch whose own change is
-over `maxChangedLines` (default 400): `PR_TOO_BIG`, with the size, the limit and the five largest files.
+**A review takes a small pull request.** `start` refuses a review (code, security, architecture or design check, by
+the role's name or its agent) of a branch whose own change is over `maxChangedLines` (default 400): `PR_TOO_BIG`, with
+the size, the limit and the five largest files.
 
 - **What counts**: added and removed lines since the merge base with the default branch, on origin first. `--base
   <branch>` counts from the open branch this one stands on. A moved file counts for its edits only.
-- **What does not**: files that `sizeIgnore` names. A glob without `/` matches the file name; `docs/` is that folder at
-  any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `e2e/`, `test-support/`, `docs/`, `design/`,
-  lockfiles, images, `*.expected.json`, `fixtures/`.
+- **What does not**: files that `sizeIgnore` names, read as `.gitignore` is: the last pattern that matches decides, and with
+  `!` in front the file counts. A glob without `/` matches the file name; `docs/` is that folder at
+  any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `__tests__/`, `tests/`,
+  `*.snap`, `e2e/`, `test-support/`, `*.md` but not `SKILL.md`, `docs/`, `design/`, lockfiles, images, `*.expected.json`, `fixtures/`.
 - **`--owner-ok "<the owner's words>"`** lets one review start. The words are kept in the job's record; `results` and
   `merge-when-green` show them.
 - **A builder** is not refused for size: `result` and `run` print the same text as a warning on stderr.
 - **Where**: the folder the jobs are started from counts, after fetching the base (and, for a job on another machine, the
   branch). When origin does not answer, what was last fetched counts. A size that cannot be counted is refused
-  (`SIZE_UNKNOWN`). A job on another machine without `--branch` or `--of` is not measured.
+  (`SIZE_UNKNOWN`). A review on another machine without `--branch` or `--of` is not measured, and `start` says so.
 
 **A machine takes `maxJobs` jobs at once** (default 2). One more is refused: `MACHINE_FULL`, naming those that run.
 
 - **`--queue`** waits instead and says so once. It looks every 15 s and makes every other check again; it has no time limit.
-- **Which jobs**: those of the project's folder on the machine that runs them, whoever started them. Another project's
-  jobs there are not seen. The limit is the one set where the job is started, so the other machine's copy of this skill
+- **Which jobs**: those of every worktree of the repository on the machine that runs them, whoever started them. Jobs of
+  another project or another clone there are not seen. A worktree whose records cannot be read is named in a warning. The limit is the one set where the job is started, so the other machine's copy of this skill
   must know it (else `REMOTE_SKILL_OLD`).
 - **`--local`** runs the job here also when its role has another machine, and counts and records it here.
 
@@ -388,7 +390,7 @@ over `maxChangedLines` (default 400): `PR_TOO_BIG`, with the size, the limit and
   `w`) and the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v`
   verdict, `c` cost. A test run also has `active` and `ln` (minutes and name of its longest job; the rest of the run is
   waiting), `busy` (machine minutes), `jobs`, `ms` (jobs per machine) and `at` (attempts, counted together).
-- **A job's kind** comes from the agent its role runs. It belongs to the pull request of its branch, else of its commit.
+- **A job's kind** comes from its role and the agent that runs. It belongs to the pull request of its branch, else of its commit.
 - **A test machine** is the one in `machines` whose name is in the runner's name; else `GitHub` or `other`.
 - **Finished things** are asked for once and kept in `.crew/pipeline-cache.json`: a first run takes minutes.
 - **When GitHub does not answer**, its part stays as last read, and `old` says since `at` and `why`. If it was never read,

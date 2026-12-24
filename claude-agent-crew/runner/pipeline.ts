@@ -5,7 +5,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CREW_TS, RUNNER_CMD, parseFlags, stringFlag } from "./cli.ts";
 import { asRecord, asString, ghLater } from "./gh.ts";
-import { branchName, ensureCrewExcluded, isReadOnlyRole } from "./git.ts";
+import { branchName, ensureCrewExcluded, isReadOnly, rolesOf } from "./git.ts";
 import { crewDir, ensureCrewDirs, listJobs, readCrewConfig, readJob } from "./store.ts";
 import { type CrewConfig, CrewCliError, type JobRecord } from "./types.ts";
 
@@ -98,12 +98,13 @@ function writeWhole(file: string, text: string): void {
 
 // --- the crew's jobs ---
 
-/** The step a job is, by the agent it runs; null for one that moves no piece of work along. */
+/** The step a job is, by its role and the agent it runs; null for one that moves no piece of work along. */
 function stepOf(job: JobRecord): "build" | "review" | "design" | null {
-  const agent = job.agent ?? job.role;
-  if ([agent, job.role].some((r) => /^design-check(-|$)/.test(r))) return "design"; // it may run an agent with a browser
-  if (agent === "researcher") return null;
-  return isReadOnlyRole(agent) || agent === "journey-tester" ? "review" : "build";
+  const roles = rolesOf(job);
+  const is = (name: RegExp): boolean => roles.some((r) => name.test(r));
+  if (is(/^design-check(-|$)/)) return "design"; // it may run an agent with a browser
+  if (is(/^researcher(-|$)/)) return null;
+  return isReadOnly(roles) || is(/^journey-tester(-|$)/) ? "review" : "build";
 }
 
 async function crew(args: string[]): Promise<{ code: number; out: string }> {

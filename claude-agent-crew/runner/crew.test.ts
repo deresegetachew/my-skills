@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   cpSync,
@@ -14,6 +14,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+
+setDefaultTimeout(60_000); // each test runs real git and several runner processes
 
 const CREW_TS = resolve(import.meta.dir, "crew.ts");
 const tempRoots: string[] = [];
@@ -2645,6 +2647,44 @@ fi
     expect(second[second.indexOf("--resume") + 1]).toBe(sessionId);
     expect(second).not.toContain("--session-id");
    }, 60_000);
+
+  // The role as named in crew.json, and the agent it runs when that is not its name.
+  const reviewers: Array<[string, string?]> = [
+    ["reviewer"], ["reviewer-claude-2", "reviewer"], ["security-reviewer"], ["security-reviewer-claude", "security-reviewer"], ["security-reviewer-claude-2", "security-reviewer"],
+    ["security-reviewer-agy-claude"], ["architecture-reviewer-2"], ["design-check-2"], ["screens", "design-check"], ["second-look", "security-reviewer"], ["design-check-far", "journey-tester"],
+    ["brief-check-2"], ["auditor-claude", "auditor"], ["deep-dive", "researcher"],
+  ];
+  for (const [role, agent] of reviewers) {
+    test(`a ${role}${agent ? ` (agent ${agent})` : ""} cannot edit, and has a detached copy of the exact commit beside the branch's builder`, () => {
+      const here = { worker: "claude", machine: "local" };
+      const t = setupRepo({ roles: { [role]: { ...here, agent }, builder: here }, machines: { local: "local" }, maxJobs: { local: 3 } });
+      const log = join(t.root, "started.txt");
+      installFakeClaude(t.binDir, `cat > /dev/null
+{ echo "denied: $(printf '%s\\n' "$@" | grep -xE 'Edit|Write|NotebookEdit' | xargs)"; git rev-parse HEAD; echo "branch: $(git branch --show-current)"; } >> "${log}.$CREW_JOB"
+[[ "$CREW_JOB" == builder* ]] || sleep 30
+echo '{"type":"result","result":"Status: DONE"}'`);
+      writeFileSync(join(t.repo, "brief.md"), "Look at it.\n");
+      gitIn(t, ["checkout", "-qb", "feat/cart"]);
+      writeFileSync(join(t.repo, "cart.ts"), "1\n");
+      gitIn(t, ["add", "cart.ts"]);
+      gitIn(t, ["commit", "-qm", "cart"]);
+      const sha = gitIn(t, ["rev-parse", "HEAD"]).stdout;
+      gitIn(t, ["checkout", "-q", "main"]);
+      const args = (as: string, branch: string): string[] => ["start", "--role", as, "--brief", join(t.repo, "brief.md"), "--branch", branch];
+
+      const ids = [sha, "feat/cart"].map((given) => extractJobId(runCrew(t, args(role, given)).stdout));
+      for (const id of ids) {
+        for (let n = 0; n < 200 && !(existsSync(`${log}.${id}`) && readFileSync(`${log}.${id}`, "utf8").includes("branch:")); n++) Bun.sleepSync(50);
+        expect(readFileSync(`${log}.${id}`, "utf8")).toBe(`denied: Edit Write NotebookEdit\n${sha}\nbranch: \n`);
+      }
+      expect(gitIn(t, ["branch", "--format=%(refname:short)"]).stdout.split("\n")).toEqual(["feat/cart", "main"]);
+      const builder = runCrew(t, args("builder", "feat/cart"));
+      expect({ code: builder.exitCode, err: builder.stderr }).toEqual({ code: 0, err: "" });
+      expect(runCrew(t, ["wait", extractJobId(builder.stdout)]).exitCode).toBe(0);
+      expect(readFileSync(`${log}.${extractJobId(builder.stdout)}`, "utf8")).toBe(`denied: \n${sha}\nbranch: feat/cart\n`);
+      for (const id of ids) expect(runCrew(t, ["cancel", id]).exitCode).toBe(0);
+    });
+  }
 
   test("claude worker: a bad --timeout is refused before anything starts", () => {
     const t = setupRepo();

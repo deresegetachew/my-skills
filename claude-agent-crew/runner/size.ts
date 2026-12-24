@@ -2,9 +2,8 @@
 // refused, and a builder's result over it warns. Counted on the machine the jobs are started from.
 
 import { isBuilder } from "./design_first.ts";
-import { branchName, commitOf, isBranchHere, refreshRef, runGit } from "./git.ts";
+import { branchName, commitOf, isBranchHere, isReview, refreshRef, runGit } from "./git.ts";
 import { describeSize } from "./limits.ts";
-import { gateOf } from "./rounds.ts";
 import { globMatches } from "./skills.ts";
 import { CrewCliError, type CrewLimits, type JobRecord, type JobSize } from "./types.ts";
 
@@ -28,9 +27,15 @@ interface Change {
 }
 
 /** A folder pattern ("docs/") without another "/" is that folder at any depth. */
-function isLeftOut(pattern: string, path: string): boolean {
+function matches(pattern: string, path: string): boolean {
   if (!pattern.endsWith("/")) return globMatches(pattern, path);
   return globMatches(`${pattern.slice(0, -1).includes("/") ? "" : "**/"}${pattern}**`, path);
+}
+
+/** As in .gitignore: the last pattern that matches decides, and a "!" in front of it means that the file counts. */
+function isLeftOut(patterns: string[], path: string): boolean {
+  const last = patterns.findLast((p) => matches(p.replace(/^!/, ""), path));
+  return last !== undefined && !last.startsWith("!");
 }
 
 const refsOf = (branch: string): string[] => [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`];
@@ -72,7 +77,7 @@ function ownChange(o: Asked): Change | string {
     if (!m) continue;
     const path = m[3] || (parts[(i += 2)] ?? ""); // a moved file: its old and its new name follow
     const lines = (Number(m[1]) || 0) + (Number(m[2]) || 0); // "-" is a binary file
-    if (!o.limits.sizeIgnore.some((g) => isLeftOut(g, path))) files.push({ path, lines });
+    if (!isLeftOut(o.limits.sizeIgnore, path)) files.push({ path, lines });
   }
   files.sort((a, b) => b.lines - a.lines);
   return { lines: files.reduce((sum, f) => sum + f.lines, 0), base: ref.replace(/^refs\/(heads|remotes)\//, ""), files };
@@ -89,17 +94,19 @@ function tooBig(o: Asked, change: Change): CrewCliError {
 
 type ReviewAsked = Omit<Asked, "given"> & { roles: string[]; given?: string; ownerOk?: string };
 
-/** The size of what a new code review or design check is of, refused when it is over the limit without the owner's words. */
+/** The size of what a new review or design check is of, refused when it is over the limit without the owner's words. */
 export function reviewSize(o: ReviewAsked): { size?: JobSize; line?: string } {
-  if (!gateOf(o.roles[0] ?? "")) {
-    if (o.ownerOk !== undefined) throw new CrewCliError("OWNER_OK_NOT_USED", "--owner-ok is only for a reviewer or design-check job.", "Leave the flag out.");
-    if (o.base !== undefined && !isBuilder(o.roles)) throw new CrewCliError("BASE_NOT_USED", "--base is only for a builder, reviewer or design-check job.", "Leave the flag out.");
+  // The check of a brief judges no branch, also when a reviewer agent does it.
+  if (!isReview(o.roles) || /^brief-check(-|$)/.test(o.roles[0] ?? "")) {
+    if (o.ownerOk !== undefined) throw new CrewCliError("OWNER_OK_NOT_USED", "--owner-ok is only for a review or design-check job.", "Leave the flag out.");
+    if (o.base !== undefined && !isBuilder(o.roles)) throw new CrewCliError("BASE_NOT_USED", "--base is only for a builder, review or design-check job.", "Leave the flag out.");
     return {};
   }
   const ownerOk = o.ownerOk?.trim().replace(/\s+/g, " ");
   if (ownerOk === "") throw new CrewCliError("OWNER_OK_WORDS", "--owner-ok needs the owner's words.", 'Quote what the owner said: --owner-ok "<their words>".');
-  const given = o.given ?? (o.remote ? undefined : "HEAD"); // a job there without a branch starts from that machine's checkout
-  if (given === undefined) return {};
+  // Without a branch the job starts from the checkout of the machine it runs on, and the other machine's is not known here.
+  if (o.given === undefined && o.remote) return { line: "Size: not measured, this review names no branch. To have it measured, start it with --branch <branch or commit>." };
+  const given = o.given ?? "HEAD";
   const asked = { ...o, given };
   const change = ownChange(asked);
   const limit = o.limits.maxChangedLines;
