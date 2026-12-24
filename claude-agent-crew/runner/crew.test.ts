@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -2720,6 +2721,27 @@ echo '{"type":"result","result":"Status: DONE"}'`);
       expect(runCrew(t, ["wait", id]).exitCode).toBe(0);
       expect(readFileSync(join(t.root, `args.${id}`), "utf8").split("\n")).toContain("Edit");
     }
+  });
+
+  test("a job is done only when its usage is written down: who waited for it finds the line", async () => {
+    const t = setupRepo();
+    installFakeAgy(t.binDir, `echo '{"result":"Status: DONE","usage":{"input_tokens":1}}'\ntouch "${t.root}/answered"`);
+    writeFileSync(join(t.repo, "brief.md"), "Task.\n");
+    mkdirSync(join(t.repo, ".crew"));
+    const usage = join(t.repo, ".crew", "usage.jsonl");
+    expect(Bun.spawnSync(["mkfifo", usage]).exitCode).toBe(0); // writing to it takes until somebody reads
+    const id = extractJobId(runCrew(t, ["start", "--role", "builder", "--brief", join(t.repo, "brief.md")]).stdout);
+    for (let n = 0; n < 200 && !existsSync(join(t.root, "answered")); n++) await Bun.sleep(25);
+    await Bun.sleep(700);
+    expect(readJobRecord(t, id).status).toBe("running");
+    const line = await new Response(Bun.spawn(["cat", usage], { stdout: "pipe" }).stdout).text();
+    expect(line).toContain(id);
+    expect(runCrew(t, ["wait", id, "--timeout", "10s"]).exitCode).toBe(0);
+    // A line that cannot be written does not cost the result.
+    unlinkSync(usage);
+    mkdirSync(usage);
+    const next = extractJobId(runCrew(t, ["start", "--role", "builder", "--brief", join(t.repo, "brief.md")]).stdout);
+    expect(runCrew(t, ["wait", next, "--timeout", "10s"]).exitCode).toBe(0);
   });
 
   test("claude worker: a bad --timeout is refused before anything starts", () => {

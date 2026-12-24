@@ -1182,9 +1182,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       costUsd: parsed.usage?.total_cost_usd,
       ...(job.skills ? { skills: { ...job.skills, opened } } : {}),
     };
-    writeJob(repoRoot, finished);
-
-    if (parsed.usage || finished.skills) {
+    if (parsed.usage || finished.skills) try {
       appendUsage(repoRoot, {
         jobId: finished.id,
         role: finished.role,
@@ -1201,8 +1199,10 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
             }
           : {}),
       });
+    } catch {
+      // the result counts more than the line about its cost
     }
-
+    writeJob(repoRoot, finished); // last: whoever waits for the job finds everything it left
     return exitCodeForStatus(status);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
