@@ -3384,17 +3384,19 @@ function unwrapPrefixChain(
 }
 
 const KILL_REASON = "the machine may run other jobs and tests: end only what you started, by its PID (start it with `cmd & echo $! > /tmp/mine.pid`, end it with `kill \"$(cat /tmp/mine.pid)\"`)";
+const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun"]);
+const PORT_KILLER = /^(kill-port|fkill(-cli)?)(@|$)/;
 /** Programs that find processes by name or port: what they find may belong to somebody else. */
 const FINDS_PROCESSES = /(^|[\s;|&(`/])(pgrep|pidof|ps|lsof|fuser|ss|netstat)(\s|$)/;
 
 /** Ending processes by a name, a pattern or a port, or all of them; a PID, a job or the children of a PID are fine. */
 function checkKill(bin: string, args: string[]): GuardDecision | null {
   if (bin === "fuser") {
-    return args.some((a) => a === "--kill" || /^-[a-zA-Z]*k/.test(a)) ? deny(`fuser -k is not allowed: ${KILL_REASON}`) : null;
+    return args.some((a) => a === "--kill" || /^-[a-zA-Z0-9]*k/.test(a)) ? deny(`fuser -k is not allowed: ${KILL_REASON}`) : null;
   }
   if (bin === "pkill" || bin === "killall") {
-    const at = args.findIndex((a) => a === "-P" || a === "--parent");
-    const parent = at < 0 ? undefined : args[at + 1];
+    const at = args.findIndex((a) => /^(-P|--parent)/.test(a));
+    const parent = at < 0 ? undefined : args[at].replace(/^(-P|--parent=?)/, "") || args[at + 1];
     if (bin === "pkill" && parent !== undefined && parent !== "0" && parent !== "1") return null;
     return deny(`${bin} is not allowed: ${KILL_REASON}`);
   }
@@ -3770,6 +3772,9 @@ function checkSimpleCommand(
 
   if (KILLERS.has(bin)) {
     return checkKill(bin, rest);
+  }
+  if (PORT_KILLER.test(bin) || (PACKAGE_RUNNERS.has(bin) && !rest.includes("run") && rest.some((a) => PORT_KILLER.test(a)))) {
+    return deny(`ending what holds a port is not allowed: ${KILL_REASON}`);
   }
 
   if (bin === "alias") {
