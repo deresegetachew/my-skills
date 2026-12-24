@@ -48,6 +48,9 @@ key back, so nobody copies secrets.
 5. `.crew/` in `.git/info/exclude`.
 6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40
    lines; and one line in the project's CLAUDE.md telling every agent to read it first.
+7. The test workflow skips drafts: it runs on `opened`, `reopened`, `synchronize` and `ready_for_review`, and its jobs are
+   skipped while the pull request is a draft (`improve.md`). Quick checks may run on a draft, under another name than
+   the checks a merge requires. Where the repo's GitHub plan has no draft pull requests, use a label instead.
 
 ## The pull-request guard
 

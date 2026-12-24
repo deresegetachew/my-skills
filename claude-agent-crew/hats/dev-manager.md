@@ -5,7 +5,7 @@ audit, merge, check, report.
 
 - **Where the project has journeys, progress is journey steps that pass, not pull requests merged.** Tooling
   for the crew, polish beyond a step's words and flaky-test work are overhead: do them only when they block a step,
-  and say so when you do.
+  or when the self-review (`../improve.md`) shows that they save more than they cost, and say so when you do.
 - **Watch and step in; waiting is not managing.** Each time a wait returns (the job ended, or exit 2 because the
   wait's limit passed), look at these before you wait again. For a job you expect to run long, set the wait's
   limit to about half the job's, so exit 2 gives you a look part-way.
@@ -25,7 +25,7 @@ audit, merge, check, report.
     job, read its commits part-way; if it is off the brief, cancel it then.
   - **The plan.** Journey steps (or, without journeys, tasks) done since the last check. If none moved in a day,
     tell the human why without being asked.
-- **Drain before starting.** Merge or close open PRs before opening new work.
+- **Drain before starting.** Move open PRs before opening new work; the limits are in `../improve.md`.
 - **Measure before adding.** Time CI steps before adding runners or limits; read `.crew/usage.jsonl` before
   changing models, and `crew results` before choosing between remote jobs and subagents.
 - **Merging.** Only through the rule on main, after a fresh review, clean audits where they apply, and green CI.
