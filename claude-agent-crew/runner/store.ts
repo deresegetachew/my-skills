@@ -237,10 +237,11 @@ export function readCrewConfig(repoRoot: string): CrewConfig {
 
 function parsePipeline(raw: unknown, cfgPath: string): PipelineSettings {
   const given = isPlainObject(raw) ? raw : raw === undefined ? {} : { days: 0 };
-  const { tests = "ci.yml", deploy = "deploy.yml", days = 7 } = given;
+  const { tests = "ci.yml", deploy = "deploy.yml", testJobs = ["test"], days = 7 } = given;
   const isFile = (v: unknown): v is string | null => v === null || (typeof v === "string" && v.trim() !== "");
-  if (isFile(tests) && isFile(deploy) && typeof days === "number" && Number.isInteger(days) && days > 0) return { tests, deploy, days };
-  throw new CrewCliError("CONFIG_INVALID", `${cfgPath}: "pipeline" is not usable.`, 'Write "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 }, with null for a workflow the project does not have, or remove it.');
+  const words = Array.isArray(testJobs) && testJobs.length > 0 && testJobs.every((w) => typeof w === "string" && w.trim() !== "");
+  if (isFile(tests) && isFile(deploy) && words && typeof days === "number" && Number.isInteger(days) && days > 0) return { tests, deploy, testJobs, days };
+  throw new CrewCliError("CONFIG_INVALID", `${cfgPath}: "pipeline" is not usable.`, 'Write "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "testJobs": ["test"], "days": 7 }, with null for a workflow the project does not have, or remove it.');
 }
 
 /** An optional positive number (a whole number when `integer`) from a role's config; anything else is refused. */

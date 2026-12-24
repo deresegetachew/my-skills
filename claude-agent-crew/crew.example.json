@@ -14,7 +14,7 @@
   "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" },
   "maxJobs": { "mac": 2, "dev-pc": 2 },
   "maxChangedLines": 400,
-  "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 },
+  "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "testJobs": ["test"], "days": 7 },
   "skillRoutes": [
     { "roles": ["design-check"], "skills": ["<the skill for checking screens>"] },
     { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }
