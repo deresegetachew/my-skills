@@ -417,6 +417,10 @@ the size, the limit and the five largest files.
 `days`, and `--out <file>` writes it. `"pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "testJobs": ["test"],
 "days": 7 }` in `crew.json` are the defaults; `null` is for a workflow the project does not have.
 
+`../page/pipeline.html` shows it. Publish it as an artifact with the capability
+`{"db": {"rules": [{"path": "", "read": "view", "write": "owner"}]}}`: everybody who may open it reads, only its owner
+writes. The comment at its top says what to store. One document holds 256 KiB, and stderr says so when the data comes near.
+
 - **Shape**: `at` and `prs[]` with `n` number, `t` title, `u` link, `st` state, `c` created, `g` merged, `now` (`k`,
   `s`, `w`: the step it is in, since when, in words) and the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`,
   `check`, `deploy`), `s` start, `e` end, `m` machine, `v` verdict, `c` cost. A
@@ -484,7 +488,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `results.test.ts` (results per pull request),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `pipeline_page.test.ts` (its page), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

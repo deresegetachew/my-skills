@@ -13,7 +13,7 @@ export const PIPELINE_USAGE = "pipeline [--json] [--out <file>]";
 const AT_ONCE = 6;
 const DAY = 86_400_000;
 
-interface Step {
+export interface Step {
   /** ci: a run with the project's tests; check: one without them, such as the quick run of a draft. */
   k: "build" | "review" | "design" | "ci" | "check" | "deploy";
   s: string;
@@ -30,7 +30,7 @@ interface Step {
 
 interface Now { k: "build" | "review" | "tests"; s: string; w: string }
 /** A pull request: number, title, address, state, created, merged, its steps and where it is now. A branch without one has no number. */
-interface Piece { n: number | null; t: string; u: string | null; st: string; c: string; g: string | null; s: Step[]; now: Now | null }
+export interface Piece { n: number | null; t: string; u: string | null; st: string; c: string; g: string | null; s: Step[]; now: Now | null }
 
 interface Pull { n: number; t: string; u: string; st: string; c: string; g: string | null; closed: string | null; branch: string; base: string; sha: string; repo: string; fork: boolean; draft: boolean; head: string; commits: string[] }
 interface Deploy { base: string; sha: string; s: string; e: string }
@@ -436,6 +436,8 @@ export async function cmdPipeline(root: string, args: string[]): Promise<number>
   const prs = cache.github ? pieces(cache.github, steps, iso(now - DAY), left) : branchPieces(steps, null, left);
   for (const [why, { n, names }] of left.found) note(`Left out: ${n} ${why} (${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}).`);
   const text = JSON.stringify({ at: iso(now), prs, ...(left.found.size > 0 ? { left: [...left.found].map(([why, { n }]) => ({ why, n })) } : {}), ...(old ? { old } : {}) });
+  const size = Math.round(Buffer.byteLength(text) / 1024);
+  if (size > 230) note(`The data is ${size} KiB, and a document of an artifact's database holds 256. Set fewer "days" under "pipeline" in .claude/crew.json for the live page.`);
   if (out) writeWhole(out, `${text}\n`);
   console.log(flags.get("json") === true ? text : summary(prs, since));
   return 0;

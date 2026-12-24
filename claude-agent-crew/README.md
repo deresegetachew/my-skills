@@ -13,6 +13,7 @@ claude-agent-crew/
 ├── project-setup.md      # GitHub apps, the rule on main, AGENTS.md, crew.json
 ├── machines.md           # what each machine needs
 ├── crew.example.json     # the crew config a project starts from
+├── page/                 # the crew's live page (pipeline.html), fed by `crew pipeline --json`
 ├── ci/                   # the pull-request guard (guard.ts) and the CI job to paste (guard-job.yml)
 └── workers/
     ├── agy/

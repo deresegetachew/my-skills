@@ -1,0 +1,392 @@
+<!--
+The crew's live page: where every piece of work is, how long each step takes, and what is slow. One file, no build and no
+names of a project in it. Publish it as an artifact with this capability, so that only its owner writes and the others read:
+  {"db": {"rules": [{"path": "", "read": "view", "write": "owner"}]}}
+Write its data to the database:
+
+  pipeline/latest   the object that `crew pipeline --json` prints, as it is
+  notes/<step>      {text}: one short comment on a step (build, review, tests, staging)
+  meta/now          {machines: [{name, doing}]}
+  jobs/<id>         {title, link, note, stage, stageAt, state}: a better title and a note for the pull request behind
+                    `link`, or a piece of work that is no pull request (left out when `state` is "done")
+
+Only the first is needed; one document holds 256 KiB. A step the project does not have (no test or deploy workflow) is not
+shown. What cannot be read is left out, and the page says so.
+-->
+<title>Crew right now</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600&display=swap">
+<style>
+/* Four steps on top with what is in each now; one step opened below them with its charts; then every piece of work. */
+:root{--bg:#f3f5f7;--fg:#16202b;--muted:#566371;--card:#fff;--line:#d8dee5;--grid:#e6eaef;--sel:#eaf1fb;--link:#1f5fbf;
+--build:#257de0;--review:#f47230;--tests:#00b894;--staging:#6a4ce2;--wait:#aab4bf;--idle:#e3e8ee;
+--good:#1d6b45;--bad:#a62b1f;--old:#8a5a00;
+--body:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;--head:"Space Grotesk","Inter",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#11161c;--fg:#e6ebf0;--muted:#9aa7b5;--card:#1a2129;--line:#2d3742;--grid:#28313b;--sel:#1d2c42;--link:#83b1f5;--build:#338ced;--review:#e76624;--tests:#00a888;--staging:#9887ef;--wait:#5e6b79;--idle:#28313b;--good:#83d3ab;--bad:#f79a8e;--old:#f0c069;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#11161c;--fg:#e6ebf0;--muted:#9aa7b5;--card:#1a2129;--line:#2d3742;--grid:#28313b;--sel:#1d2c42;--link:#83b1f5;--build:#338ced;--review:#e76624;--tests:#00a888;--staging:#9887ef;--wait:#5e6b79;--idle:#28313b;--good:#83d3ab;--bad:#f79a8e;--old:#f0c069;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--body)}
+main{overflow-wrap:anywhere;max-width:1120px;margin:0 auto;padding-block:26px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font:600 28px/1.2 var(--head);margin:0 0 4px}h2{font:600 19px/1.3 var(--head);margin:36px 0 4px}h3{font:600 15px/1.35 var(--body);margin:0}
+h2.first{margin:0}p{margin:0}.muted{color:var(--muted)}.small{font-size:13px}.old{color:var(--old);font-weight:600}button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:18px;align-items:start}
+.step{background:var(--card);border:1px solid var(--line);border-radius:10px;min-width:0}
+.step>button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:10px;padding:12px 14px;cursor:pointer}.step>button:hover{background:var(--sel)}
+.step.on{border-color:var(--link);box-shadow:inset 0 0 0 1px var(--link)}.sname{display:flex;align-items:center;gap:8px;font:600 16px/1.3 var(--head)}
+.sw{width:11px;height:11px;border-radius:3px;flex:none}.big{font:600 26px/1.15 var(--head);margin-top:6px}.pcs{list-style:none;margin:0;padding:0 8px 8px}
+.pcs button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--grid);padding:9px 6px;cursor:pointer;min-height:44px}
+.pcs button:hover{background:var(--sel)}.pcs b{display:block;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:12px}
+.note{border-left:3px solid var(--link);padding:2px 0 2px 12px;max-width:72ch;margin:10px 0 0}.tiles{display:flex;flex-wrap:wrap;gap:10px 34px;margin:16px 0 4px}
+.tile b{display:block;font:600 24px/1.2 var(--head)}.charts{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:26px 34px;margin-top:20px}.wide{grid-column:1/-1}
+svg{display:block;width:100%;height:auto;overflow:visible}svg text{fill:var(--muted);font:12px var(--body)}svg text.v{fill:var(--fg);font-weight:600}
+.dot{cursor:pointer}.dot:hover .d,.dot:focus-visible .d{stroke:var(--fg)}.dot:focus-visible{outline:none}
+.leg{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0 0;font-size:13px;color:var(--muted)}.leg span{display:inline-flex;align-items:center;gap:6px}
+.bars{display:grid;grid-template-columns:84px minmax(0,1fr);gap:9px 10px;align-items:center;margin-top:9px}.bars>span{overflow-wrap:anywhere}
+.bar{display:flex;align-items:center;gap:8px}.bar i{display:block;height:16px;border-radius:0 4px 4px 0;flex:none}.filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.filters button{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:9px 16px;min-height:44px;cursor:pointer}
+.filters button[aria-pressed="true"]{border-color:var(--link);background:var(--sel);font-weight:600}.rows{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.row{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr) 84px;gap:4px 16px;align-items:center;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--grid);padding:10px 14px;min-height:44px;cursor:pointer}
+.row:first-child{border-top:0}.row:hover{background:var(--sel)}.row .ttl{overflow-wrap:anywhere;line-height:1.35}
+.empty{padding:14px}.row .tot{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.track{display:flex;height:16px;gap:2px}.track i{display:block;height:100%;min-width:2px}.track i:last-child{border-radius:0 4px 4px 0}
+.det{padding:4px 14px 16px;border-top:1px solid var(--grid)}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;font-weight:600;color:var(--muted);font-size:13px}th,td{padding:6px 14px 6px 0;border-bottom:1px solid var(--grid);white-space:nowrap}td.n{font-variant-numeric:tabular-nums}
+td.took{white-space:normal;min-width:240px}.ok{color:var(--good)}.no{color:var(--bad)}details{margin-top:12px}summary{cursor:pointer;color:var(--link);min-height:30px}
+.other{margin:12px 0 0;padding:0;list-style:none}.other li{padding:8px 0;border-top:1px solid var(--grid)}.other li:first-child{border:0}
+.mach{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px}.mach div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:0}
+a{color:var(--link)}
+#tip{position:fixed;z-index:20;pointer-events:none;background:var(--fg);color:var(--bg);border-radius:7px;padding:7px 10px;font-size:13px;line-height:1.4;max-width:270px}#tip div:first-child{font-weight:600}
+@media (max-width:820px){.charts{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr) auto}.row .track{grid-column:1/-1;grid-row:2}}
+</style>
+<main>
+<h1>Crew right now</h1>
+<p id="fresh" class="muted" role="status">Loading the numbers…</p>
+<p id="stale" class="old" role="status" hidden></p>
+<p id="left" class="muted small" hidden></p>
+<div class="steps" id="steps"></div>
+<section class="panel" id="panel" aria-live="polite" hidden></section>
+<div id="otherbox" hidden><h2>Other work, not a pull request</h2><ul class="other" id="other"></ul></div>
+<h2>Each piece of work, and where its time went</h2>
+<p class="muted">From the first session to the merge (or until now). Click a row for every session and test run in it. A session is an AI agent at work on one task.</p>
+<div class="tiles" id="merge"></div><div class="filters" id="filters"></div><div class="leg" id="legend"></div>
+<div class="rows" id="rows" style="margin-top:12px"></div>
+<div id="machbox" hidden><h2>Machines</h2><div class="mach" id="mach"></div></div>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+/** An element with a class and its children; text goes in as text, never as markup. */
+const el = (tag, cls = "", ...children) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...children.filter((c) => c !== null && c !== undefined && c !== "").map((c) => (typeof c === "number" ? String(c) : c)));
+  return e;
+};
+const button = (cls, onclick, ...children) => Object.assign(el("button", cls, ...children), { type: "button", onclick });
+const svg = (tag, attributes, text) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+  return Object.assign(e, text === undefined ? {} : { textContent: text });
+};
+const link = (text, url) => (/^https:\/\//.test(url) ? Object.assign(el("a", "", text), { href: url }) : text);
+
+const ms = (time) => new Date(time).getTime();
+const since = (time) => (Date.now() - ms(time)) / 6e4;
+const minutes = (step) => ((step.e ? ms(step.e) : Date.now()) - ms(step.s)) / 6e4;
+const dur = (m) => (m < 1 ? "under 1 min" : m < 90 ? `${Math.round(m)} min` : m < 2880 ? `${m / 60 < 10 ? (m / 60).toFixed(1) : Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`);
+const sorted = (list) => [...list].sort((a, b) => a - b);
+const part = (list, p) => sorted(list)[Math.min(list.length - 1, Math.floor(p * list.length))] ?? 0;
+const median = (list) => { const s = sorted(list), h = s.length >> 1; return s.length === 0 ? 0 : s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; };
+const average = (list) => list.reduce((a, b) => a + b, 0) / (list.length || 1);
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+const day = (t) => new Date(t).toLocaleDateString([], { day: "numeric", month: "short" });
+const group = (list, by) => [...Map.groupBy(list, by)];
+
+const STEPS = [
+  ["build", "Build", "A session writes the code and its tests."],
+  ["review", "Review", "Other sessions check the code, the design and safety. A fail sends it back to Build."],
+  ["tests", "Tests", "GitHub runs the tests: each job first waits for a free machine, then it runs."],
+  ["staging", "Staging", "After the merge, the new version is deployed."],
+];
+const STEP_OF = { build: "build", review: "review", design: "review", ci: "tests", deploy: "staging" };
+const NAME = { build: "Build", review: "Code review", design: "Design check", ci: "Tests", check: "Quick check", deploy: "Deploy" };
+const isRun = (x) => x.k === "ci" || x.k === "check"; // a check has none of the project's tests: it is in no test number
+const RESULT = { pass: "✓ passed", fail: "✗ failed" };
+const PARTS = [
+  ["Build", "var(--build)"], ["Review", "var(--review)"], ["Tests: the longest job", "var(--tests)"],
+  ["Waiting for free test machines", "var(--wait)"], ["No session running", "var(--idle)"],
+];
+
+let data = null, jobs = [], machines = [], notes = {}; // what the database holds
+let chosen = null, open = null, filter = "open"; // the step and the piece that are opened
+
+// Everything from the database is checked here, once. What cannot be used is left out and counted.
+const unread = {}; // how many, by where they were read
+let from = "";
+const bad = (instead) => { unread[from] += 1; return instead; };
+const missing = (v) => v === null || v === undefined;
+const text = (v) => (typeof v === "string" ? v : missing(v) ? "" : bad(""));
+const number = (v) => (Number.isFinite(v) ? v : missing(v) ? 0 : bad(0));
+const date = (v) => (missing(v) ? null : typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : bad(null));
+const object = (v) => (typeof v === "object" && !missing(v) && !Array.isArray(v) ? v : bad({}));
+const list = (v, make) => (Array.isArray(v) ? v.map((x) => make(object(x))).filter((x) => x !== null) : bad([]));
+const read = (where, make) => { from = where; unread[where] = 0; return make(); };
+
+function readStep(x) {
+  const s = date(x.s), e = date(x.e);
+  if (!Object.hasOwn(NAME, x.k) || !s || (!e && !missing(x.e)) || (e && ms(e) < ms(s))) return bad(null);
+  const jobsOn = Object.entries(object(x.ms ?? {})).map(([m, n]) => [m, number(n)]);
+  return { k: x.k, s, e, m: text(x.m), v: text(x.v), ln: text(x.ln), busy: number(x.busy), active: number(x.active), jobs: number(x.jobs), at: number(x.at), ms: Object.fromEntries(jobsOn) };
+}
+function readPiece(p) {
+  const n = Number.isInteger(p.n) ? p.n : null, t = text(p.t) || (n === null ? "" : `Pull request ${n}`), now = object(p.now ?? {}), since = date(now.s);
+  if (!t || !["open", "merged", "closed"].includes(p.st)) return bad(null);
+  const s = list(p.s, readStep).sort((a, b) => ms(a.s) - ms(b.s));
+  return { n, t, u: text(p.u), st: p.st, g: date(p.g), s, now: since && Object.values(STEP_OF).includes(now.k) ? { k: now.k, s: since, w: text(now.w) } : null };
+}
+function readData(raw) {
+  const d = object(raw), old = missing(d.old) ? null : object(d.old);
+  return { at: date(d.at), prs: list(d.prs, readPiece), left: list(d.left ?? [], (x) => ({ why: text(x.why), n: number(x.n) })), old: old && { at: date(old.at), why: text(old.why) || "no reason given" } };
+}
+const readJob = (raw) => { const j = object(raw), title = text(j.title); return title ? { title, link: text(j.link), note: text(j.note), stage: text(j.stage), stageAt: date(j.stageAt), state: text(j.state) } : bad(null); };
+const readMachines = (raw) => list(object(raw).machines ?? [], (m) => (text(m.name) ? { name: m.name, doing: text(m.doing) } : bad(null)));
+
+/** A piece has no number when GitHub was never read: then its branch names it. */
+const key = (p) => String(p.n ?? p.t);
+/** What the orchestrator wrote about a pull request, found by its link. */
+const about = (p) => jobs.find((j) => p.u && j.link.startsWith(p.u) && /^([/?#]|$)/.test(j.link.slice(p.u.length)));
+const titleOf = (p) => about(p)?.title || p.t.replace(/\s*\((?:Part of |Closes )?#\d+\)\s*$/, "");
+const firstDay = () => day(Math.min(...data.prs.flatMap((p) => p.s.map((x) => ms(x.s)))));
+/** Every finished run of a step; one that was thrown away or cut off says nothing about how long it takes. */
+const finished = (step) => data.prs.flatMap((p) => p.s
+  .filter((x) => STEP_OF[x.k] === step && x.e && x.v !== "thrown away" && x.v !== "cut off")
+  .map((x) => ({ ...x, piece: p, took: minutes(x) })));
+const here = (step) => data.prs.filter((p) => p.st === "open" && p.now?.k === step);
+/** Build and review are always there; the others only when the project has them. */
+const steps = () => STEPS.filter(([k]) => k === "build" || k === "review" || here(k).length > 0 || data.prs.some((p) => p.s.some((x) => STEP_OF[x.k] === k)));
+
+function show(piece, which) {
+  filter = which;
+  open = key(piece);
+  draw();
+  $(`r-${open}`)?.scrollIntoView({ block: "center" });
+}
+
+const tip = $("tip");
+function hover(e, lines) {
+  const place = () => {
+    tip.replaceChildren(...lines.map((l) => el("div", "", l)));
+    tip.hidden = false;
+    const r = e.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+    tip.style.top = `${r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8}px`;
+  };
+  for (const on of ["pointerenter", "focus"]) e.addEventListener(on, place);
+  for (const off of ["pointerleave", "blur"]) e.addEventListener(off, () => { tip.hidden = true; });
+}
+
+const tile = (value, label) => el("div", "tile", el("b", "", value), el("span", "muted small", label));
+const swatch = (color) => { const i = el("i", "sw"); i.style.background = color; return i; };
+const chart = (title, sub, ...rest) => el("div", "", el("h3", "", title), sub && el("p", "muted small", sub), ...rest);
+const table = (head, rows) => el("div", "tw", el("table", "", el("tr", "", ...head.map((h) => el("th", "", h))), ...rows));
+
+function drawSteps() {
+  $("steps").replaceChildren(...steps().map(([k, name]) => {
+    const now = here(k), done = finished(k);
+    const b = button("", () => { chosen = chosen === k ? "none" : k; draw(); },
+      el("span", "sname", swatch(`var(--${k})`), name), el("div", "big", now.length),
+      el("div", "muted small", `here now${done.length > 0 ? ` · usually ${dur(median(done.map((x) => x.took)))}` : ""}`));
+    Object.assign(b, { id: `s-${k}` }).setAttribute("aria-expanded", String(chosen === k));
+    b.setAttribute("aria-controls", "panel");
+    const list = now.map((p) => el("li", "", button("", () => show(p, "open"), el("b", "", titleOf(p)), el("span", "muted small", `${p.now.w} · ${dur(since(p.now.s))}`))));
+    return el("div", `step${chosen === k ? " on" : ""}`, b, list.length > 0 ? el("ul", "pcs", ...list) : null);
+  }));
+}
+
+/** One dot for each finished run, placed by how long it took; the far ones are named. */
+function dots(runs, color) {
+  const took = runs.map((x) => x.took), width = Math.max(320, Math.min(1060, $("panel").clientWidth - 38)), left = 6, top = 30;
+  const longest = Math.max(...took, 10);
+  const step = [5, 10, 15, 30, 60, 120, 240, 480, 1440].find((v) => longest / v <= (width < 600 ? 4 : 6)) ?? longest / 4;
+  const end = Math.ceil(longest / step) * step, x = (m) => left + (m / end) * (width - left - 30);
+  const far = part(took, 0.75) + 1.5 * (part(took, 0.75) - part(took, 0.25));
+  const heights = {};
+  const points = [...runs].sort((a, b) => a.took - b.took).map((run) => {
+    const column = Math.round(x(run.took) / 11);
+    heights[column] = (heights[column] ?? 0) + 1;
+    return { run, cx: column * 11, n: heights[column] };
+  });
+  const high = Math.max(6, ...points.map((p) => p.n)), gap = Math.min(11, 130 / high), base = top + high * gap + 6;
+  const s = svg("svg", { viewBox: `0 0 ${width} ${base + 24}`, role: "img", "aria-label": "Each dot is one finished run, placed by how long it took" });
+  for (let v = 0; v <= end; v += step) {
+    s.append(svg("line", { x1: x(v), x2: x(v), y1: top, y2: base, stroke: "var(--grid)" }),
+      svg("text", { x: x(v), y: base + 17, "text-anchor": v ? "middle" : "start" }, v === 0 ? "0" : step >= 30 && end > 90 ? `${+(v / 60).toFixed(1)} h` : `${v} min`));
+  }
+  const mid = x(median(took)), late = mid > width - 150;
+  s.append(svg("line", { x1: mid, x2: mid, y1: top - 8, y2: base, stroke: "var(--fg)", "stroke-width": 1.5 }),
+    svg("text", { x: mid + (late ? -6 : 6), y: top - 12, class: "v", "text-anchor": late ? "end" : "start" }, `half are ${dur(Math.max(1, median(took)))} or less`));
+  for (const { run, cx, n } of points) {
+    const cy = base - n * gap + gap / 2 - 2, title = titleOf(run.piece);
+    const g = svg("g", { class: "dot", tabindex: 0, role: "button", "aria-label": `${title}, ${dur(run.took)}` });
+    g.append(svg("rect", { x: cx - 12, y: cy - 8, width: 24, height: 16, fill: "transparent" }), svg("circle", { class: "d", cx, cy, r: 4.5, fill: color, stroke: "var(--card)", "stroke-width": 1.5 }));
+    hover(g, [dur(run.took), title, [NAME[run.k], run.m, `${day(run.s)} ${clock(run.s)}`, run.v].filter(Boolean).join(" · ")]);
+    g.addEventListener("click", () => show(run.piece, "all"));
+    g.addEventListener("keydown", (e) => { if (e.key === "Enter") show(run.piece, "all"); });
+    s.append(g);
+  }
+  const named = group(points.filter((p) => p.run.took > far).slice(-3).reverse(), (p) => titleOf(p.run.piece)).map(([t, l]) => `${t} (${l.map((p) => dur(p.run.took)).join(", ")})`);
+  return [s, named.length > 0 ? el("p", "small", el("b", "", "Unusually long: "), `${named.join("; ")}.`) : null];
+}
+
+/** Rows of [label, value, note], each with a bar. */
+function bars(rows, color, unit = dur) {
+  const most = Math.max(...rows.map(([, v]) => v), 1);
+  return el("div", "bars", ...rows.flatMap(([label, value, note]) => {
+    const i = el("i");
+    i.style.background = color;
+    i.style.width = `${Math.max(1, (value / most) * 62)}%`;
+    return [el("span", "small", label), el("div", "bar", i, el("span", "small", el("b", "", unit(value)), note && ` · ${note}`))];
+  }));
+}
+
+function drawPanel() {
+  const step = steps().find(([k]) => k === chosen);
+  if (($("panel").hidden = !step)) return;
+  const [k, name, what] = step, runs = finished(k), took = runs.map((x) => x.took), color = `var(--${k})`;
+  const usual = (list, of = (x) => x.took) => median(list.map(of));
+  const failed = (list) => list.filter((x) => x.v === "fail").length;
+  const top = [el("h2", "first", name), el("p", "muted", what), notes[k] ? el("p", "note", notes[k]) : ""];
+  if (runs.length === 0) return $("panel").replaceChildren(...top.filter(Boolean), el("p", "muted", "Nothing finished here yet."));
+
+  const tiles = [tile(dur(median(took)), "usually (half are faster)")];
+  if (k === "tests") tiles.push(tile(dur(usual(runs, (x) => x.active)), "of it, the longest job; the rest is waiting"));
+  tiles.push(tile(dur(average(took)), "on average"), tile(dur(Math.max(...took)), "slowest"), tile(runs.length, `finished since ${firstDay()}`));
+  const judged = runs.filter((x) => x.v).length;
+  if (k === "review" && judged > 0) tiles.push(tile(`${Math.round((failed(runs) / judged) * 100)}%`, "sent back to Build"));
+  if (k === "tests") {
+    const all = data.prs.flatMap((p) => p.s).filter((x) => x.k === "ci" && x.e);
+    tiles.push(tile(all.filter((x) => x.v === "thrown away").length, `of ${all.length} runs thrown away: the code changed again`));
+  }
+
+  const rows = [...runs].sort((a, b) => b.took - a.took).map((x) => el("tr", "", ...[titleOf(x.piece), NAME[x.k], x.m, `${day(x.s)} ${clock(x.s)}`, dur(x.took), x.v].map((c) => el("td", "", c))));
+  const wide = chart(k === "tests" ? "How long each test run took, waiting included" : "How long each one took", "One dot is one run. Point at a dot to see which; click it to open that piece of work.",
+    ...dots(runs, color), el("details", "", el("summary", "", "Show as a table"), table(["Piece of work", "Kind", "Machine", "Started", "Took", "Result"], rows)));
+  wide.className = "wide";
+  const days = group([...runs].sort((a, b) => ms(a.s) - ms(b.s)), (x) => day(x.s));
+  const charts = [wide, chart("Day by day", "The usual time for that day", bars(days.map(([d, l]) => [d, usual(l), `${l.length} runs`]), color))];
+  const machines = group(runs, (x) => x.m).sort((a, b) => b[1].length - a[1].length);
+  if (k === "tests") {
+    charts.push(chart("Of that, waiting for a free machine", "The usual wait for that day", bars(days.map(([d, l]) => [d, usual(l, (x) => Math.max(0, x.took - x.active))]), "var(--wait)")));
+    const count = {};
+    for (const x of runs) for (const [m, n] of Object.entries(x.ms)) count[m] = (count[m] ?? 0) + n;
+    charts.push(chart("Test jobs done by each machine", "One run is several jobs", bars(Object.entries(count).sort((a, b) => b[1] - a[1]), color, (n) => `${n} jobs`)));
+  } else if (machines.length > 1) charts.push(chart("By machine", "The usual time, and how many it did", bars(machines.map(([m, l]) => [m, usual(l), `${l.length} done`]), color)));
+  if (k === "review") charts.push(chart("Code review and design check", "The usual time, and how many failed", bars(group(runs, (x) => NAME[x.k]).map(([n, l]) => [n, usual(l), `${l.length} done, ${failed(l)} failed`]), color)));
+  $("panel").replaceChildren(...top.filter(Boolean), el("div", "tiles", ...tiles), el("div", "charts", ...charts));
+}
+
+/** Where the time of a piece went, in the order of PARTS. Each minute counts once: build, else review, else tests, else waiting. */
+function share(p) {
+  if (p.s.length === 0) return { parts: PARTS.map(() => 0), total: 0 }; // open, and nobody began
+  const from = ms(p.s[0].s), to = p.g ? ms(p.g) : Date.now(), spans = [];
+  for (const x of p.s.filter((s) => s.k !== "deploy")) {
+    const s = ms(x.s), e = Math.min(to, x.e ? ms(x.e) : Date.now()), ran = Math.max(s, e - x.active * 6e4);
+    if (isRun(x)) spans.push([ran, e, 2], [s, ran, 3]);
+    else spans.push([s, e, x.k === "build" ? 0 : 1]);
+  }
+  const cuts = sorted(new Set([from, to, ...spans.flatMap(([s, e]) => [s, e])])).filter((t) => t >= from && t <= to), parts = PARTS.map(() => 0);
+  for (let i = 1; i < cuts.length; i++) {
+    const middle = (cuts[i] + cuts[i - 1]) / 2;
+    parts[Math.min(4, ...spans.filter(([s, e]) => s <= middle && e > middle).map(([, , k]) => k))] += (cuts[i] - cuts[i - 1]) / 6e4;
+  }
+  return { parts, total: (to - from) / 6e4 };
+}
+
+/** How long a step took, in words that say what of a test run was waiting. */
+function tookText(x) {
+  if (!x.e) return `${dur(minutes(x))}, running`;
+  if (!isRun(x) || !x.active) return dur(minutes(x));
+  const again = x.at > 1 ? `, ran ${x.at} times` : "";
+  return `${dur(minutes(x))}: longest job ${dur(x.active)} (${x.ln}), the rest waiting. ${x.jobs} job${x.jobs === 1 ? "" : "s"}, ${dur(x.busy)} of machine time${again}`;
+}
+
+function details(p, { parts }) {
+  const cell = (cls, text) => el("td", cls, text);
+  const rows = p.s.map((x) => el("tr", "", cell("", NAME[x.k]), cell("", x.m), cell("n", `${day(x.s)} ${clock(x.s)}`),
+    cell({ pass: "ok", fail: "no" }[x.v], x.e ? RESULT[x.v] ?? (x.v || "done") : "running"), cell("n took", tookText(x))));
+  return el("div", "det", about(p)?.note ? el("p", "", about(p).note) : null, p.u ? el("p", "small", link(`Pull request ${p.n} on GitHub`, p.u)) : null,
+    el("p", "small muted", parts.map((v, i) => (v >= 1 ? `${PARTS[i][0]} ${dur(v)}` : "")).filter(Boolean).join(" · ")),
+    rows.length > 0 ? table(["Step", "Machine", "Started", "Result", "Took"], rows) : el("p", "muted", "No session or test run yet."));
+}
+
+function drawRows() {
+  const merged = data.prs.filter((p) => p.g && p.s.length > 0).map((p) => share(p).total);
+  $("merge").replaceChildren(...(merged.length === 0 ? [] : [tile(dur(median(merged)), "from start to merge, usually"), tile(dur(average(merged)), "on average"), tile(dur(Math.max(...merged)), "slowest"), tile(merged.length, `merged since ${firstDay()}`)]));
+  $("filters").replaceChildren(...[["open", "Open now"], ["merged", "Merged"], ["all", "All"]].map(([k, name]) => {
+    const b = Object.assign(button("", () => { filter = k; open = null; draw(); }, name), { id: `f-${k}` });
+    b.setAttribute("aria-pressed", String(filter === k));
+    return b;
+  }));
+  $("legend").replaceChildren(...PARTS.map(([name, color]) => el("span", "", swatch(color), name)));
+  const shown = data.prs.filter((p) => (filter === "all" ? p.st !== "closed" || key(p) === open : p.st === filter));
+  const list = shown.map((p) => ({ p, time: share(p) })).sort((a, b) => b.time.total - a.time.total);
+  const most = Math.max(...list.map((x) => x.time.total), 60);
+  $("rows").replaceChildren(...list.flatMap(({ p, time }) => {
+    const track = el("span", "track", ...time.parts.map((v, i) => {
+      if (v < 0.5) return null;
+      const s = el("i");
+      s.style.width = `${(v / most) * 100}%`;
+      s.style.background = PARTS[i][1];
+      hover(s, [dur(v), PARTS[i][0], titleOf(p)]);
+      return s;
+    }));
+    const on = open === key(p), b = button("row", () => { open = on ? null : key(p); draw(); }, el("span", "ttl", titleOf(p)), track, el("span", "tot", p.s.length > 0 ? dur(time.total) : "no session yet"));
+    Object.assign(b, { id: `r-${key(p)}` }).setAttribute("aria-expanded", String(on));
+    return on ? [b, details(p, time)] : [b];
+  }), ...(list.length === 0 ? [el("p", "empty muted", "Nothing here.")] : []));
+}
+
+function drawRest() {
+  const { at, old, left } = data, age = at ? since(at) : Infinity;
+  $("fresh").textContent = `${at ? `Updated at ${clock(at)}, ${dur(age)} ago.` : "It is not known when these numbers are from."} The numbers come from the sessions' own records and from GitHub.`;
+  $("fresh").className = age > 45 ? "old" : "muted";
+  $("stale").hidden = !old;
+  if (old) $("stale").textContent = old.at ? `GitHub could not be read (${old.why}). Pull requests and tests are as they were at ${day(old.at)} ${clock(old.at)}.` : `GitHub was never read (${old.why}). Only the crew's own sessions are shown, by branch.`;
+  const lost = Object.values(unread).reduce((a, b) => a + b, 0);
+  const said = [left.length > 0 && `Not shown: ${left.map(({ why, n }) => `${n} ${why}`).join(", ")}.`, lost > 0 && `${lost} ${lost === 1 ? "thing" : "things"} in the data could not be read and ${lost === 1 ? "is" : "are"} left out.`];
+  $("left").textContent = said.filter(Boolean).join(" ");
+  $("left").hidden = !said.some(Boolean);
+  $("machbox").hidden = machines.length === 0;
+  $("mach").replaceChildren(...machines.map((m) => el("div", "", el("h3", "", m.name), el("p", "muted small", m.doing))));
+  const others = jobs.filter((j) => j.state !== "done" && !data.prs.some((p) => about(p) === j));
+  $("otherbox").hidden = others.length === 0;
+  $("other").replaceChildren(...others.map((j) => el("li", "", link(j.title, j.link), el("div", "muted small", [j.stage + (j.stageAt ? `, ${dur(since(j.stageAt))}` : ""), j.note].filter(Boolean).join(" · ")))));
+}
+
+function draw() {
+  if (!data) return;
+  chosen ??= ["tests", "review", "build"].find((k) => finished(k).length > 0) ?? "none";
+  const focused = document.activeElement?.id;
+  tip.hidden = true;
+  drawSteps();
+  drawPanel();
+  drawRows();
+  drawRest();
+  if (focused) $(focused)?.focus({ preventScroll: true });
+}
+
+const failed = (text) => { if (!data) $("fresh").textContent = text; };
+const slow = setTimeout(() => failed("There are no numbers yet, or they did not load. Open the page while signed in to claude.ai, or reload it."), 10_000);
+const db = await window.claude?.use?.("db");
+if (db) {
+  const onError = () => failed("The numbers could not be read. Reload the page to try again.");
+  const watch = (source, take) => source.onSnapshot((snap) => { take(snap); draw(); }, onError);
+  watch(db.doc("pipeline/latest"), (s) => { if (s.exists) { clearTimeout(slow); data = read("pipeline", () => readData(s.data())); } });
+  watch(db.doc("meta/now"), (s) => { machines = read("meta", () => (s.exists ? readMachines(s.data()) : [])); });
+  watch(db.collection("jobs"), (s) => { jobs = read("jobs", () => s.docs.map((d) => readJob(d.data())).filter((j) => j !== null)); });
+  watch(db.collection("notes"), (s) => { notes = read("notes", () => Object.fromEntries(s.docs.map((d) => [d.id, text(object(d.data()).text)]))); });
+}
+let resized;
+addEventListener("resize", () => { clearTimeout(resized); resized = setTimeout(draw, 150); });
+setInterval(() => { if (tip.hidden && !document.querySelector("details[open]")) draw(); }, 60_000);
+</script>

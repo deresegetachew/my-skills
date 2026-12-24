@@ -600,6 +600,14 @@ describe("a project without all of it", () => {
     }
   });
 
+  test("data that is too big for one document of an artifact's database is said, before the database refuses it", () => {
+    const p = new Project({ pipeline: { tests: null, deploy: null } });
+    p.pulls(...Array.from({ length: 300 }, (_, i) => ({ number: i + 1, headRefName: `b${i}`, title: "x".repeat(700) })));
+    const { err, prs } = p.data();
+    expect(prs).toHaveLength(300);
+    expect(err).toMatch(/^The data is 2\d\d KiB, and a document of an artifact's database holds 256\. Set fewer "days"/);
+  });
+
   test("--out writes the data to a file and prints the line; a folder that is not there is refused before anything is asked", () => {
     const p = new Project({ pipeline: { tests: null, deploy: null } });
     p.pulls();
