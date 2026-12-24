@@ -159,10 +159,14 @@ build_image() {
   local node pnpm pw tag="$CI_NAME-runner:latest"
   { read -r node; read -r pnpm; read -r pw; } < <(tool_versions)
   echo "Building the runner image $tag (Node ${node:-none}, pnpm ${pnpm:-none}, Playwright ${pw:-none})..."
-  if docker build --quiet --tag "$tag" --file "$CI_INSTALLED/runner.Dockerfile" \
-      --build-arg "NODE_VERSION=$node" --build-arg "PNPM_VERSION=$pnpm" --build-arg "PLAYWRIGHT_VERSION=$pw" \
-      "$CI_INSTALLED" >/dev/null; then
+  set -- docker build --quiet --tag "$tag" --file "$CI_INSTALLED/runner.Dockerfile" \
+    --build-arg "NODE_VERSION=$node" --build-arg "PNPM_VERSION=$pnpm" --build-arg "PLAYWRIGHT_VERSION=$pw" "$CI_INSTALLED"
+  if "$@" >/dev/null; then
     RUNNER_IMAGE_BUILT="$tag"
+  elif [ -n "$CI_IMAGE_SCRIPT" ] && rm -f "$CI_INSTALLED/project-tools.sh" && "$@" >/dev/null; then
+    # The project's script must not cost the jobs Node, pnpm and Playwright. Its copy is gone, so `stale` says it is owed.
+    RUNNER_IMAGE_BUILT="$tag"
+    echo "Warning: the runner image is built without $CI_IMAGE_SCRIPT (ci.imageScript), which failed. Jobs download that tool. Run \`factory ci install\` again."
   else
     echo "Warning: the runner image didn't build; the runners use GitHub's plain image (jobs download their tools)."
   fi

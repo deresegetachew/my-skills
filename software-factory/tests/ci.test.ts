@@ -83,7 +83,8 @@ const FAKE_DOCKER = `#!/usr/bin/env bash
 echo "$*" >>"$FAKE_DB.docker.log"
 [ "\${FAKE_DOCKER_UP:-1}" = 1 ] || exit 1
 case " $* " in
-  *" build "*) [ -z "\${FAKE_DOCKER_BUILD_FAILS:-}" ] || exit 1 ;;
+  *" build "*) [ -z "\${FAKE_DOCKER_BUILD_FAILS:-}" ] || exit 1
+    if [ -n "\${FAKE_SCRIPT_FAILS:-}" ] && [ -f "\${@: -1}/project-tools.sh" ]; then exit 4; fi ;;
   *" info "*"MemTotal"*) [ -n "\${FAKE_DOCKER_MEMTOTAL:-}" ] && echo "$FAKE_DOCKER_MEMTOTAL"; exit 0 ;;
   *" image inspect"*" \${FAKE_DOCKER_NO_IMAGE:-no such image} "*) exit 1 ;;  # the one image that is not on this machine
   *" image inspect "*) [ -n "\${FAKE_DOCKER_IMAGE_LABELS:-}" ] || exit 1; echo "$FAKE_DOCKER_IMAGE_LABELS"; exit 0 ;;
@@ -1286,6 +1287,18 @@ test("an image script that is not there or points out of the repository changes 
     expect(out).toContain("ci.imageScript");
     lacks(log(db, "docker"), "build ");
   }
+});
+
+test("an image script that fails costs only its own tool, not Node, pnpm and Playwright", () => {
+  const { d, env } = tooledProject({ ci: { imageScript: "tools/ensure-cli.sh" } });
+  write(join(d, "tools", "ensure-cli.sh"), "exit 4\n");
+  const [rc, out] = ci(d, { ...env, FAKE_SCRIPT_FAILS: "1" }, "install");
+  expect(rc, out).toBe(0);
+  contains(out, "without tools/ensure-cli.sh", "factory ci install");
+  lacks(out, "the runner image didn't build");
+  expect(plistEnv(env, "dev.software-factory.widget-ci").RUNNER_IMAGE).toBe("widget-ci-runner:latest");
+  // Still owed: `factory update` installs again when this says so.
+  expect(ci(d, env, "stale")[0]).toBe(3);
 });
 
 test("the dockerfile runs the script as root and links what it adds onto the path", () => {
