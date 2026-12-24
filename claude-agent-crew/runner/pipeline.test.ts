@@ -58,7 +58,7 @@ class Project {
   }
 
   pulls(...list: Array<Record<string, unknown>>): void {
-    this.gh.reply("pr list", list.map((p) => ({ state: "OPEN", title: `Piece ${String(p.number)}`, url: `https://example.com/pull/${String(p.number)}`, createdAt: at(0), mergedAt: null, closedAt: null, baseRefName: "main", mergeCommit: null, isDraft: false, isCrossRepository: false, headRepositoryOwner: { login: "Me" }, headRepository: { name: "shop" }, ...p })));
+    this.gh.reply("pr list", list.map((p) => ({ state: "OPEN", title: `Piece ${String(p.number)}`, url: `https://example.com/pull/${String(p.number)}`, createdAt: at(0), mergedAt: null, closedAt: null, baseRefName: "main", mergeCommit: null, headRefOid: sha("0"), isDraft: false, isCrossRepository: false, headRepositoryOwner: { login: "Me" }, headRepository: { name: "shop" }, ...p })));
   }
 
   commits(pr: number, ...shas: string[]): void {
@@ -189,12 +189,55 @@ describe("crew pipeline: the timeline of every piece of work", () => {
     expect(p.crew().out).toMatch(/^Since \d{4}-\d\d-\d\d: 12 open \(2 in build, 5 in review, 5 in tests\), 0 merged\. Tests: /);
   });
 
+  test("\"about to merge\" needs the last verdict of each role to be a pass, a code review of the newest commit, and a passed test run of it", () => {
+    const p = new Project({ pipeline: { deploy: null } });
+    const [pass, fail] = ["PASS", "FAIL"].map((v) => ({ resultText: `Verdict: ${v}` }));
+    const old = sha("a");
+    const [ready, back, review] = ["about to merge", "sent back to be fixed", "waiting for its review"];
+    const cases: Array<[string, string, () => void]> = [
+      ["passed", ready, () => { p.job("reviewer", "passed", 1, 5, { ...pass, head: sha("0") }); p.job("design-check", "passed", 1, 6, pass); }],
+      ["again", ready, () => { p.job("reviewer-claude", "again", 1, 2, fail); p.job("reviewer-claude-2", "again", 3, 5, pass); }],
+      ["review-failed", back, () => { p.job("reviewer", "review-failed", 1, 3, fail); p.job("design-check", "review-failed", 4, 5, pass); }],
+      ["security-failed", back, () => { p.job("security-reviewer-claude", "security-failed", 1, 3, fail); p.job("reviewer", "security-failed", 4, 5, pass); }],
+      ["only-design", review, () => { p.job("design-check", "only-design", 1, 5, pass); }],
+      ["only-security", review, () => { p.job("security-reviewer", "only-security", 1, 5, pass); }],
+      ["security-not-again", review, () => { p.job("security-reviewer", "security-not-again", 1, 2, fail); p.job("builder", "security-not-again", 3, 4); p.job("reviewer", "security-not-again", 5, 6, pass); }],
+      ["older-commit", review, () => { p.job("reviewer", "older-commit", 1, 5, { ...pass, head: old }); }],
+      ["older-design", review, () => { p.job("reviewer", "older-design", 4, 5, pass); p.job("design-check", "older-design", 1, 2, { ...pass, head: old }); }],
+      ["fixed-by-hand", review, () => { p.job("reviewer", "fixed-by-hand", 1, 5, { ...fail, head: old }); }],
+      ["cut-off", "its build was cut off", () => { p.job("builder", "cut-off", 1, 5, { status: "error" }); }],
+      ["stale", "its last run gave no result", () => { p.job("reviewer", "stale", 1, 5, pass); }],
+      ["neutral", "its last run gave no result", () => { p.job("reviewer", "neutral", 1, 5, pass); }],
+      ["startup_failure", "its last run gave no result", () => { p.job("reviewer", "startup_failure", 1, 5, pass); }],
+      ["action_required", "its last run gave no result", () => { p.job("reviewer", "action_required", 1, 5, pass); }],
+      ["older-run", "waiting for its tests", () => { p.job("reviewer", "older-run", 1, 5, pass); }],
+      ["label", ready, () => { p.job("reviewer", "label", 1, 5, pass); }],
+    ];
+    for (const [, , make] of cases) make();
+    p.pulls(...cases.map(([name], i) => ({ number: cases.length - i, headRefName: name })));
+    const odd = ["stale", "neutral", "startup_failure", "action_required"];
+    p.runs("ci.yml", [...cases.map(([name], i) => run(i + 1, name, 10, { conclusion: odd.includes(name) ? name : "success", ...(name === "older-run" ? { head_sha: old } : {}) })), run(99, "label", 30)]);
+    cases.forEach((_, i) => p.runJobs(i + 1, ["pc", 10, 20]));
+    p.runJobs(99, ["pc", 30, 31, "labels"]);
+    expect(p.data().prs.map((x, i) => [cases[i]?.[0], x.now?.w])).toEqual(cases.map(([name, w]) => [name, w]));
+  });
+
+  test("a project without a test workflow does not wait for tests", () => {
+    for (const tests of [null, "ci.yml"]) {
+      const p = new Project({ pipeline: { tests, deploy: null } });
+      p.gh.reply("api repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100", "", { exit: 1, stderr: "gh: Not Found (HTTP 404)" });
+      p.pulls({ number: 7, headRefName: "feat/cart" }, { number: 6, headRefName: "feat/new" });
+      p.job("reviewer", "feat/cart", 1, 5, { resultText: "Verdict: PASS" });
+      expect(p.data().prs.map((x) => x.now)).toEqual([{ k: "review", s: at(5), w: "about to merge" }, { k: "review", s: at(0), w: "waiting for its review" }]);
+    }
+  });
+
   test("a draft is in build or review, never about to merge, and its quick run is no test run", () => {
     const p = new Project({ pipeline: { deploy: null } });
     p.pulls({ number: 4, headRefName: "ready" }, { number: 3, headRefName: "checked", isDraft: true }, { number: 2, headRefName: "failed", isDraft: true }, { number: 1, headRefName: "fresh", isDraft: true });
     for (const branch of ["ready", "checked"]) p.job("reviewer", branch, 1, 5, { resultText: "Verdict: PASS" });
     p.job("reviewer", "failed", 1, 5, { resultText: "Verdict: FAIL" });
-    p.runs("ci.yml", [run(1, "checked", 10), run(2, "failed", 10), run(3, "fresh", 10), run(4, "ready", 10), run(5, "ready", 5, { conclusion: "cancelled" }), run(6, "ready", 60)]);
+    p.runs("ci.yml", [run(1, "checked", 10), run(2, "failed", 10), run(3, "fresh", 10), run(4, "ready", 10, { head_sha: sha("a") }), run(5, "ready", 5, { conclusion: "cancelled" }), run(6, "ready", 60)]);
     for (const id of [1, 2, 3, 6]) p.runJobs(id, ["pc", id === 6 ? 60 : 10, id === 6 ? 61 : 11, "Draft (quick checks only)"], ["pc", 10, 11, "scope"]);
     p.runJobs(4, ["pc", 20, 40, "API Tests (shard 1/2)"]);
     p.runJobs(5);
@@ -216,6 +259,7 @@ describe("crew pipeline: the timeline of every piece of work", () => {
     p.runs("ci.yml", [run(1, "feat/cart", 10), run(2, "feat/cart", 20)]);
     p.runJobs(1, ["pc", 10, 11, "test"]);
     p.runJobs(2, ["pc", 20, 21, "all PROOFS"]);
+    expect(p.data().err).toBe("");
     const kinds = (): unknown => p.data().prs[0]?.s.map((x) => x.k);
     expect(kinds()).toEqual(["check", "ci"]);
     p.settings({ pipeline: { deploy: null, testJobs: ["nothing"] } });
@@ -225,6 +269,18 @@ describe("crew pipeline: the timeline of every piece of work", () => {
     for (const testJobs of ["test", [], [""]]) {
       p.settings({ pipeline: { testJobs } });
       expect(p.crew().err).toContain("CONFIG_INVALID");
+    }
+  });
+
+  test("without the setting it says which jobs count as tests and which do not", () => {
+    const p = new Project({ pipeline: { deploy: null } });
+    p.pulls({ number: 7, headRefName: "feat/cart" });
+    p.runs("ci.yml", [run(1, "feat/cart", 10), run(2, "feat/cart", 20)]);
+    p.runJobs(1, ["pc", 10, 11, "latest deps"], ["pc", 10, 12, "unit (shard 1/2)"], ["pc", 10, 12, "unit (shard 2/2)"]);
+    p.runJobs(2, ["pc", 20, 21, "e2e"]);
+    for (const time of ["first", "from the cache"]) {
+      const { err } = p.data();
+      expect({ time, err }).toEqual({ time, err: 'Jobs with "test" in their name count as the tests: latest deps. These do not: e2e; unit. If that is wrong, set "pipeline.testJobs" in .claude/crew.json.\n' });
     }
   });
 
@@ -351,7 +407,7 @@ describe("each run and job is with its own pull request, and what is left out is
     p.runs("ci.yml", []);
     mkdirSync(join(p.root, ".crew"), { recursive: true });
     const step = { k: "ci", s: at(10), e: at(11), m: "pc", v: "pass", ms: {}, busy: 1, active: 1, ln: "t", jobs: 1, at: 1 };
-    writeFileSync(join(p.root, ".crew", "pipeline-cache.json"), JSON.stringify({ v: 3, github: null, known: Object.fromEntries(many.map((r) => [`run ${String(r.id)}.1 test`, step])) }));
+    writeFileSync(join(p.root, ".crew", "pipeline-cache.json"), JSON.stringify({ v: 4, github: null, known: Object.fromEntries(many.map((r) => [`run ${String(r.id)}.1 test`, { step, names: ["test"] }])) }));
     const { prs, left } = p.data();
     expect(prs[0]?.s).toHaveLength(1000);
     expect(left).toEqual([{ why: "runs over the 1000 that GitHub gives for one day", n: 200 }]);
@@ -455,7 +511,7 @@ describe("a second run is quick, and a source that does not answer takes nothing
     whole.data();
     const file = (p: Project): string => join(p.root, ".crew", "pipeline-cache.json");
     const saved = JSON.parse(readFileSync(file(whole), "utf8")) as { github: Record<string, unknown> };
-    for (const part of ["pulls", "runs", "deploys", "at"]) {
+    for (const part of ["pulls", "runs", "deploys", "at", "tested"]) {
       const p = story();
       const { [part]: _, ...github } = saved.github;
       writeFileSync(file(p), JSON.stringify({ ...saved, github }));

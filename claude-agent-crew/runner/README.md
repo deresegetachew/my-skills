@@ -392,9 +392,11 @@ the size, the limit and the five largest files.
 - **A job's kind** comes from its role and the agent that runs. It belongs to the pull request of its branch, else of its
   commit. A test run belongs to the one GitHub names, else to that of its branch in its own repository, else of its commit.
 - **A run is a test run** (`ci`) when a job with one of the `testJobs` words in its name was not skipped, whatever its case.
-  Another run is a `check`, such as the quick run of a draft: it is in no test time. When no run has such a job, all count.
-- **Where it is now** goes by the last review and the last run. A draft is in build or review, whatever its runs say.
-  "About to merge" needs a passed review and a passed test run.
+  Another run is a `check`, such as the quick run of a draft: it is in no test time. When no run has such a job, all count. Without the setting the
+  word is "test", and stderr names the jobs that count and those that do not, if there are any.
+- **Where it is now** goes by the last verdict of each kind of check. "About to merge" needs a pass from each that gave
+  one, a code review (and the design check, if there was one) of the newest commit, and a passed test run of it. A
+  project without a test workflow needs no run. A draft is in build or review, whatever its runs say.
 - **A build without a pull request yet** is a piece with `n` and `u` null and its branch as title, until a day after its last
   build that ended well. When GitHub was never read, every branch is one.
 - **A test run that hit its time limit** failed; GitHub calls it cancelled, as it does one that was stopped.
