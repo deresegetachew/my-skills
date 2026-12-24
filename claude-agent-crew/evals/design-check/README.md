@@ -1,5 +1,8 @@
 # Eval: does the `design-check` skill earn its place?
 
+**Round 1 is done (24 Dec 2026): not on this evidence. See `score.md`,** which also says what the next round must do
+better. The rest of this page is how round 1 was set up.
+
 **Question.** Does a design check find more, or raise fewer false alarms, with the skill than without it? And where do
 its 25 to 45 minutes go?
 

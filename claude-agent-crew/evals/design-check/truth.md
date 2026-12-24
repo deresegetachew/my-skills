@@ -53,3 +53,29 @@ work, not this eval's:
 | Words in the amber box | ink, `rgb(20,26,43)` | amber ink, `rgb(107,69,0)`: the same older rule |
 | "Step 10 · in 3D" | on a light blue fill | no fill |
 | Behind the switch in the list | nothing | a white block |
+
+## Found by the jobs, and missing from our list (added after round 1)
+
+True differences between main and the board on the Warnings step, checked against both; so C was not a good twin of the board.
+
+| On main | Board | Main |
+| --- | --- | --- |
+| No page picture | (not drawn) | the note "We can't show this page here" is cut away: an empty white box stands there |
+| The manual's words | Georgia, on a sheet with 2px corners and a paper edge | Archivo, in a frame with 10px corners |
+| "Not a safety warning" | underlined, weight 500 | no underline, weight 600 |
+| "Original manual text" | grey, inside its line | a blue link |
+| "Open page 3", "Link other text" | in line with the text above | 4px to the right, further apart |
+| The 3D | ends beside the card | runs on under the card |
+| Step head to stage; heading to box in the card | 10px; 6px | 12px; 8px |
+| Corners of the "Builders see" box; "!" to its words | 12px; 10px | 14px; 12px |
+| Line height in that box; space above "I have done this" | 22.5px; 6px | 24px; 4px |
+| First group heading in the list | 8px from above | 14px |
+| "Needs you" chip | 118px wide | 116px |
+| "PDF" tag | 10px type, 4px corners | 13px type, round |
+| Chosen tab; second line of a row | no shadow; 3px below the first | a faint shadow; 2px |
+
+In A: the pill of a question without a title reads "Step 1a" (`publish-step-1.tsx`: the first clause of the question), and
+board f3 says that it keeps the question's short title.
+
+A's draft: the recorded bar stools draft has no question that names frame B or C. But question 3 (the size of
+the frame) and question 5 (check this step's 3D) are about what the window hides half of at 1280x800, so A1 can be found.
