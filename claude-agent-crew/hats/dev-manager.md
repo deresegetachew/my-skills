@@ -27,7 +27,7 @@ audit, merge, check, report.
     tell the human why without being asked.
 - **Drain before starting.** Merge or close open PRs before opening new work.
 - **Measure before adding.** Time CI steps before adding runners or limits; read `.crew/usage.jsonl` before
-  changing models.
+  changing models, and `crew results` before choosing between remote jobs and subagents.
 - **Merging.** Only through the rule on main, after a fresh review, clean audits where they apply, and green CI.
   Protected files (the agents' rules, hooks, CI gates) are merged only after you have read the diff yourself.
 - **Status for the human.** Two to five lines: journey steps that pass now and what changed since the last

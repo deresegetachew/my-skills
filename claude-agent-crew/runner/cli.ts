@@ -103,3 +103,9 @@ export function envMs(name: string, fallback: number): number {
   const n = raw === undefined ? NaN : Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
+
+/** Prints rows of cells as aligned columns. */
+export function printTable(table: string[][]): void {
+  const width = (table[0] ?? []).map((_, i) => Math.max(...table.map((cells) => cells[i]?.length ?? 0)));
+  for (const cells of table) console.log(cells.map((c, i) => c.padEnd(width[i] ?? 0)).join("  ").trimEnd());
+}

@@ -26,6 +26,8 @@ and Ponytail prompt ideas.
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
+| `results` | What each pull request took, and the averages per setup (see "Results per pull request"). |
+| `results add <pr> --mistake "<what>" --found-by "<who>"` / `results add <pr> --round <build\|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]` | Adds a mistake found after merging, or a subagent's round. |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
 Job ids contain only letters, digits, `_` and `-`; anything else is refused (`INVALID_JOB_ID`).
@@ -203,7 +205,7 @@ Everything lives in `.crew/` (added to `.git/info/exclude`):
 - `.crew/worktrees/`: one worktree per builder branch, one detached worktree per read-only job (reviewers etc.).
 - `.crew/usage.jsonl`: token usage reported by the worker, and the job's skills where there are routes. It is on the
   machine that ran the job.
-- `.crew/results.jsonl`: one line per merge made with `merge-when-green`.
+- `.crew/results.jsonl`: one line per merge, mistake and subagent's round, in the folder that merges.
 - `.crew/start.lock/`: held by `start` and `clean`. It holds the owner pid; a lock is only taken over when
   that pid is dead, never because it is old.
 
@@ -311,15 +313,36 @@ is stored with the job, and `status` and `result` show it.
   head are one failed round. A later PASS takes none away.
 - **Which branch**: written in the review's record when it starts (`reviewOf`), and printed as `Review of:`. It
   is the branch `--branch` names. For a commit it is the branch on origin whose tip is that
-  commit at that moment. When there is none, or more than one, `start` says the review will not count; `--of <branch>`
-  says which it is. A review started without `--branch` names no version and does not count.
+  commit at that moment. When there is none, or more than one, or origin does not answer within 10 seconds, `start` says
+  the review will not count; `--of <branch>` says which it is, and must name a branch here or on origin. A review started without `--branch` names no version and does not count.
 - **The count starts again** with a builder job that has `--new-approach`, and with a merge of that branch by
   `merge-when-green`, which records it in `.crew/results.jsonl`. A merge made another way is not seen.
 - **Who**: builders only (`builder`, `builder-<something>`, or a role that runs such an agent), with `--continue` too.
-- **Other machines**: the machine that starts the jobs counts. It keeps a review's verdict when `wait`, `status`,
+- **Other machines and folders**: the folder the jobs are started from counts, from its own `.crew/`: start a branch's
+  reviews and its builders from the same one. It keeps a review's verdict when `wait`, `status`,
   `result` or `run` first shows it finished. Only a finished review of this branch that nobody has looked at is asked
   for. When that fails, the start is refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
   The other machine's copy of this skill must be as new.
+
+## Results per pull request
+
+`results` compares setups on numbers: remote jobs, local jobs and subagents, each with its model.
+
+- **Recorded by itself**: `merge-when-green` writes one line after the merge. The pull request's jobs are those of its
+  branch (`reviewOf` for a review) since the merge before with that branch name. A merge made another way is not
+  recorded, and a record that fails is said on stderr.
+- **Not counted**: a review from before this version and a job started by a commit have no branch. A line under the table
+  says how many there are, and for which pull requests the numbers may be too low.
+- **Added by hand**, because the runner cannot see it: a subagent's build or review round, and a mistake found after
+  merging with who found it. Adding the same thing twice keeps one.
+- **Builds and reviews** count jobs that finished with an answer. Others (failed, canceled, timed out, still running)
+  add cost only, as do jobs of other roles.
+- **Failed** counts versions, like the two-failed-reviews rule: two checks that fail one head are one. An added review
+  with `--failed` is one of its own. A review whose report this machine never saw is `not known`; `status <id>` fetches it.
+- **Hours** run from the start of the first job or round to the merge.
+- **Cost** is what the worker reported (`claude` does; `agy` does not). A job on another machine passes it on through
+  `wait`, `status`, `result` or `run`. An average leaves out pull requests with an unknown part and says of how many it
+  is.
 
 ## `clean` safety rules
 
@@ -361,7 +384,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

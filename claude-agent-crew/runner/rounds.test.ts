@@ -309,6 +309,45 @@ describe("which branch a review is of is written down when it starts", () => {
     expect(p.run("builder", "feat/cart", ["--of", "feat/cart"]).err.code).toBe("OF_NOT_USED");
   });
 
+  test("--of with a branch that is neither here nor on origin is refused, with the names that look alike", () => {
+    const p = new Project();
+    p.push("feat/cart", { from: "main" });
+    p.push("fix/login", { from: "main" });
+    p.git("push", "-q", "origin", "feat/cart:feat/cart-2"); // on origin only
+    const { err } = p.run("reviewer", "feat/cart", ["--of", "feat/crat"], FAIL);
+    expect(err.code).toBe("OF_UNKNOWN");
+    expect(err.fix).toContain("feat/cart");
+    expect(err.fix).not.toContain("fix/login");
+    expect(existsSync(join(p.repo, ".crew", "jobs"))).toBe(false);
+    expect(p.run("reviewer", "feat/cart", ["--of", "feat/cart-2"], FAIL).out).toContain("Review of: feat/cart-2\n");
+  });
+
+  test("when origin does not answer, start says that within 10 seconds, and the review still runs", () => {
+    const p = new Project();
+    const head = p.push("feat/cart", { from: "main" });
+    p.script("ssh", "exec sleep 30");
+    p.git("remote", "set-url", "origin", "ssh://git@example.com/repo.git");
+    const from = performance.now();
+    const r = p.run("reviewer", head, [], FAIL);
+    expect(performance.now() - from).toBeLessThan(20_000);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("origin did not answer");
+    expect(r.out).not.toContain("no branch on origin");
+    expect(p.run("reviewer", head, ["--of", "feat/crat"], FAIL).err.message).toContain("origin did not answer");
+  });
+
+  test("--continue of a review keeps its branch, and with another read-only role it starts as before", () => {
+    const p = new Project();
+    p.push("feat/cart", { from: "main" });
+    const id = p.review("feat/cart", FAIL);
+    for (const role of ["reviewer", "researcher"]) {
+      const r = p.crew(["start", "--role", role, "--brief", join(p.root, "brief.md"), "--continue", id]);
+      expect({ role, code: r.code, error: r.err.code }).toEqual({ role, code: 0, error: "" });
+      expect(r.out.includes("Review of: feat/cart\n")).toBe(role === "reviewer");
+      p.crew(["wait", /Started job (\S+)/.exec(r.out)?.[1] ?? ""]);
+    }
+  });
+
   test("400 old reviews add less than half a second to a start", () => {
     const p = new Project();
     p.push("feat/cart", { from: "main" });

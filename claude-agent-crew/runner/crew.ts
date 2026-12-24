@@ -11,6 +11,7 @@ import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { readVerdict } from "./gate.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
+import { RESULTS_USAGE, cmdResults } from "./results.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
 import { assertRoundsLeft, reviewedBranch } from "./rounds.ts";
@@ -341,14 +342,19 @@ function runSsh(
   return { exitCode: res.exitCode, stdout: Buffer.from(res.stdout ?? ""), stderr: Buffer.from(res.stderr ?? "") };
 }
 
-/** The line `status` and `wait` print for a finished review, so the machine that started it keeps its verdict. */
-function printVerdict(job: JobRecord): void {
+/** The lines `status` and `wait` print for a finished job, so the machine that started it keeps its verdict and cost. */
+function printFacts(job: JobRecord): void {
   const verdict = job.status === "done" ? readVerdict(job.resultText ?? "") : null;
   if (verdict) console.log(`Verdict: ${verdict.pass ? "PASS" : "FAIL"} ${verdict.sha}`);
+  if (job.costUsd !== undefined) console.log(costLine(job.costUsd));
 }
 
-function remoteVerdict(job: JobRecord, out: string): string | undefined {
-  return /^Verdict: .+$/m.exec(out)?.[0] ?? job.verdict;
+const costLine = (usd: number): string => `Cost: $${usd.toFixed(4)}`;
+
+/** What another machine printed about its job, else what was known here. */
+function remoteFacts(job: JobRecord, out: string): Pick<JobRecord, "verdict" | "costUsd"> {
+  const cost = /^Cost: \$(\d+\.\d+)$/m.exec(out)?.[1];
+  return { verdict: /^Verdict: .+$/m.exec(out)?.[0] ?? job.verdict, costUsd: cost === undefined ? job.costUsd : Number(cost) };
 }
 
 const REMOTE_STATUSES: readonly JobStatus[] = ["running", "done", "error", "canceled", "attention"];
@@ -363,7 +369,7 @@ function applyRemoteStatusOutput(repoRoot: string, raw: JobRecord, out: string):
     ...raw,
     status,
     conversationId: convMatch?.[1] ?? raw.conversationId,
-    verdict: remoteVerdict(raw, out),
+    ...remoteFacts(raw, out),
     end: status === "running" ? null : (raw.end ?? new Date().toISOString()),
   };
   writeJob(repoRoot, updated);
@@ -514,7 +520,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
   delete process.env[COUNTED_ENV]; // not for the worker
   const asked = stringFlag(flags, "new-approach");
   const newApproach = counted ? asked : assertRoundsLeft({ repoRoot, roles: [role, roleConfig.agent ?? role], branch: given, newApproach: asked });
-  const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of") ?? continued?.reviewOf });
+  const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of"), continued: continued?.reviewOf });
 
   if (!forceLocal && machineTarget !== "local") {
     if (!existsSync(briefPath)) {
@@ -569,6 +575,9 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
       ],
     });
     const res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget });
+    if (/"code":"UNKNOWN_FLAG"/.test(res.stderr.toString())) {
+      throw new CrewCliError("REMOTE_SKILL_OLD", `The claude-agent-crew skill on "${machineName}" is older than this one: ${res.stderr.toString().trim()}`, `Update the skill on ${machineName} to this machine's version, then start the job again.`);
+    }
     if (res.exitCode !== 0) {
       throw new CrewCliError(
         "SSH_START_FAILED",
@@ -1073,6 +1082,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       headProblem: job.head && isReadOnlyRole(job.role) ? headProblem(job.worktree, job.head) : null,
       resultText: parsed.resultText || null,
       error: errorPayload,
+      costUsd: parsed.usage?.total_cost_usd,
       ...(job.skills ? { skills: { ...job.skills, opened } } : {}),
     };
     writeJob(repoRoot, finished);
@@ -1187,7 +1197,7 @@ async function cmdWait(repoRoot: string, args: string[]): Promise<number> {
     process.stdout.write(localizeNext(res.stdout.toString()));
     process.stderr.write(res.stderr);
     const code = res.exitCode;
-    syncRemoteJobStatus(repoRoot, { ...job, verdict: remoteVerdict(job, res.stdout.toString()) }, code);
+    syncRemoteJobStatus(repoRoot, { ...job, ...remoteFacts(job, res.stdout.toString()) }, code);
     return code;
   }
 
@@ -1223,7 +1233,7 @@ async function cmdWait(repoRoot: string, args: string[]): Promise<number> {
       console.log(`Log: ${job.logFile}`);
       break;
   }
-  printVerdict(job);
+  printFacts(job);
   return code;
 }
 
@@ -1279,7 +1289,7 @@ function cmdStatus(repoRoot: string, args: string[]): number {
   if (job.conversationId) console.log(`Conversation: ${job.conversationId}`);
   console.log(`Start: ${job.start}`);
   if (job.end) console.log(`End: ${job.end} (exit ${job.exit ?? "?"})`);
-  printVerdict(job);
+  printFacts(job);
   if (job.status === "running") {
     console.log(`Next: ${RUNNER_CMD} wait ${job.id}`);
   } else if (job.status === "done") {
@@ -1333,7 +1343,7 @@ function cmdResult(repoRoot: string, args: string[]): number {
     process.stderr.write(res.stderr);
     const code = res.exitCode;
     const verdict = code === 0 ? (res.stdout.toString().trim().split("\n", 1)[0] ?? "") : raw.verdict;
-    syncRemoteJobStatus(repoRoot, { ...raw, verdict }, code);
+    syncRemoteJobStatus(repoRoot, { ...raw, costUsd: remoteFacts(raw, res.stderr.toString()).costUsd, verdict }, code);
     return code;
   }
 
@@ -1358,6 +1368,7 @@ function cmdResult(repoRoot: string, args: string[]): number {
     return 3;
   }
 
+  if (job.costUsd !== undefined) console.error(costLine(job.costUsd)); // beside the report, not in it
   const text = (job.resultText ?? "").trim();
   const [firstLine = "", ...rest] = text.split("\n");
   const labelled = /^(Status|Verdict):\s*\S+/i.test(firstLine.replace(/[*`]/g, ""));
@@ -1661,6 +1672,7 @@ Commands:
   ${WAIVE_USAGE}
   ${CI_USAGE}
   ${SKILLS_USAGE}
+  ${RESULTS_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
 merge-when-green waits for a pull request's checks and merges only when every --require check passed
@@ -1668,7 +1680,8 @@ and that head has a reviewer's PASS and, for a changed screen where .claude/crew
 a design-check PASS.
 waive records the human's instruction to skip one gate for one head: a comment with their words, and a label.
 ci says why CI is red for a pull request, commit or branch.
-skills finds an installed skill, shows what a job would get, and reports broken or unused ones.`);
+skills finds an installed skill, shows what a job would get, and reports broken or unused ones.
+results shows what each merged pull request took, by setup; results add records a mistake found later or a subagent's round.`);
 }
 
 /** Commands that only talk to GitHub: they need no crew repository around them. */
@@ -1709,6 +1722,7 @@ async function main(): Promise<number> {
     "waive",
     "ci",
     "skills",
+    "results",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1748,6 +1762,8 @@ async function main(): Promise<number> {
       return cmdList(repoRoot, rest);
     case "clean":
       return cmdClean(repoRoot, rest);
+    case "results":
+      return cmdResults(repoRoot, rest);
     default:
       throw new CrewCliError(
         "UNKNOWN_COMMAND",

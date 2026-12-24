@@ -458,26 +458,52 @@ function fetchRemote(repoRoot: string, remote: string): void {
   );
 }
 
-/**
- * The branches a job's `--branch` stands for: itself when it names one, else those whose tip on the remote is that commit
- * now. The remote is asked, because refs fetched earlier may be old or of deleted branches. Empty when none is known.
- */
-export function branchesAt(repoRoot: string, given: string): string[] {
-  const name = given.replace(/^refs\/heads\/|^(refs\/remotes\/)?origin\//, "");
-  if (name !== "HEAD" && (hasRef(repoRoot, `refs/heads/${name}`) || hasRef(repoRoot, `refs/remotes/${CREW_REMOTE}/${name}`))) return [name];
-  const sha = commitOf(repoRoot, given) || given;
+const ASK_TIMEOUT_MS = 10_000;
+
+/** A branch as a person names it: without refs/heads/ or origin/ in front. */
+export function branchName(given: string): string {
+  return given.trim().replace(/^refs\/heads\/|^(refs\/remotes\/)?origin\//, "");
+}
+
+/** The branches on origin now, or null when it did not answer. Asked, because refs fetched earlier may be out of date. */
+function originBranches(repoRoot: string): Array<{ name: string; tip: string }> | null {
   const heads = Bun.spawnSync(["git", "ls-remote", "--heads", CREW_REMOTE], {
     cwd: repoRoot,
     stdout: "pipe",
     stderr: "ignore",
-    timeout: FETCH_TIMEOUT_MS,
+    timeout: ASK_TIMEOUT_MS,
+    killSignal: "SIGKILL",
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
-  return heads.stdout.toString().split("\n").flatMap((line) => {
-    const [tip, ref = ""] = line.split("\t");
-    const branch = ref.replace("refs/heads/", "");
-    return branch && (tip === sha || branch === name) ? [branch] : [];
+  if (heads.exitCode !== 0) return null;
+  return heads.stdout.toString().split("\n").filter(Boolean).map((line) => {
+    const [tip = "", ref = ""] = line.split("\t");
+    return { name: ref.replace("refs/heads/", ""), tip };
   });
+}
+
+function isBranchHere(repoRoot: string, name: string): boolean {
+  return name !== "HEAD" && (hasRef(repoRoot, `refs/heads/${name}`) || hasRef(repoRoot, `refs/remotes/${CREW_REMOTE}/${name}`));
+}
+
+/**
+ * The branches a job's `--branch` stands for: itself when it names one, else those whose tip on origin is that commit
+ * now. Null when origin had to be asked and did not answer.
+ */
+export function branchesAt(repoRoot: string, given: string): string[] | null {
+  const name = branchName(given);
+  if (isBranchHere(repoRoot, name)) return [name];
+  const sha = commitOf(repoRoot, given) || given;
+  return originBranches(repoRoot)?.filter((b) => b.tip === sha || b.name === name).map((b) => b.name) ?? null;
+}
+
+/** Null when the branch exists, here or on origin; else the names of those that do, and whether origin answered. */
+export function missingBranch(repoRoot: string, name: string): { others: string[]; asked: boolean } | null {
+  if (isBranchHere(repoRoot, name)) return null;
+  const origin = originBranches(repoRoot);
+  if (origin?.some((b) => b.name === name)) return null;
+  const here = runGit(repoRoot, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"]).stdout.split("\n").filter(Boolean);
+  return { others: [...new Set([...here, ...(origin ?? []).map((b) => b.name)])], asked: origin !== null };
 }
 
 /** The commit a worktree has checked out; "" when git cannot say. */

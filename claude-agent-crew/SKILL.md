@@ -135,7 +135,9 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    for a UI, look at real screens at desktop and phone widths, not page text. File what fails as issues.
 11. **Report** to the human in a few lines: what merged and, where the project has journeys, which steps now
    pass; what you found; what needs them. Where it has journeys, update the file and its results in the same round
-   as the merge. Then `crew clean`.
+   as the merge. Then `crew clean`. Record what the runner cannot see: each round a subagent built or reviewed
+   (`crew results add <pr> --round build --model <model> --start <time>`), and each mistake found after merging
+   (`crew results add <pr> --mistake "<what>" --found-by "<who>"`).
 12. **Learn.** Read the `Lesson candidate:` lines in the jobs' reports. See "Lessons" below.
 
 ## Lessons
@@ -187,7 +189,7 @@ reviewer on another machine never sees them.
 - `roles/`: brief templates per crew role, and `brief-check.md` for checking a brief before it is used.
 - `handoff.md`, `project-setup.md`, `machines.md`.
 - `workers/<name>/WORKER.md`: how to run each worker CLI; `workers/agy/plugin/` is the agy plugin.
-- `runner/`: the job runner (`crew run | start | wait | status | result | cancel | list | clean`, and for pull
+- `runner/`: the job runner (`crew run | start | wait | status | result | cancel | list | clean | results`, and for pull
   requests `crew merge-when-green | waive | ci`). `crew` in this file
   means `bun ~/.claude/skills/claude-agent-crew/runner/crew.ts`, run from the project's repo; each job's
   `Next:` line prints the exact command.
