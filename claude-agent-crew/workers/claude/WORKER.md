@@ -53,7 +53,8 @@ and `crew waive` refuse to run inside a job.
 
 What the guard does not see is left as risk:
 
-- **Any job:** a command, or a word of it, in a variable (`$CMD`); a script that is written and then run; `curl` or another
+- **Any job:** a job that leaves its folder and drops `CREW_JOB` can start `crew merge-when-green` and `crew waive` (the
+  gates still apply); a command, or a word of it, in a variable (`$CMD`); a value of a graphql query in one; a script that is written and then run; `curl` or another
   program with the job's token; `gh alias import` and `gh extension install`; and the list in
   https://github.com/deresegetachew/my-skills/issues/684.
 - **A review job:** other git commands that make commits or push them (`merge`, `cherry-pick`, `am`, `revert`, `rebase`,

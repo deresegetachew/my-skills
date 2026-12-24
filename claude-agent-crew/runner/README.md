@@ -84,10 +84,12 @@ passes `--admin`, so the rule on main still decides.
   exit 3, naming the command and what `gh` said.
 - **A required check missing from the list** ends with `REQUIRED_CHECK_MISSING` (exit 3) once nothing is pending.
   For the first 2 minutes it waits instead, because checks take a moment to appear after a push. A required check
-  that was skipped ends with `REQUIRED_CHECK_NOT_PASSED`.
+  that was skipped gets the same 2 minutes, because right after `gh pr ready` the draft's run still shows; it never
+  counts as passed, and then ends with `REQUIRED_CHECK_NOT_PASSED`.
 - **`--rerun-once`**: when the checks have finished with failures, it lists the workflow runs of the pull
   request's branch at the head commit (`gh run list --commit <sha> --branch <head branch>`, with each run's
-  `attempt` and `event`), runs `gh run rerun <id> --failed` for each failed one, and waits again. Runs started by
+  `attempt` and `event`), runs `gh run rerun <id> --failed` for each failed one, and waits again. A run that a newer run of its
+  workflow replaced is not rerun, and nothing is while another run of the head still goes. Runs started by
   hand or by a schedule (`workflow_dispatch`, `schedule`) are left out: they are not rerun and do not count. It
   does this **once per commit**, not once per invocation: when any run, failed or not, is already past attempt 1
   (this command or a person reran it before), nothing is rerun and it ends with `CHECKS_FAILED` (exit 3) listing

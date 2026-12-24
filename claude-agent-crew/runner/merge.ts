@@ -196,7 +196,7 @@ export interface MergeDeps {
   /** Lines about the merge that are not its result (stderr). */
   note: (line: string) => void;
   pollMs: number;
-  /** How long after the start a required check may still be absent from the list before that counts as missing. */
+  /** How long after the start a required check may still be absent or skipped, as right after a draft was made ready. */
   missingGraceMs: number;
 }
 
@@ -255,6 +255,9 @@ const NOT_THE_PRS_RUN = new Set(["workflow_dispatch", "schedule"]);
 interface Run {
   id: number;
   workflow: string;
+  /** One of the pull request's own checks: not started by hand or by a schedule. */
+  own: boolean;
+  done: boolean;
   failed: boolean;
   /** 1 for a run that was never rerun; GitHub counts up with each rerun. */
   attempt: number;
@@ -266,9 +269,10 @@ function parseRuns(raw: unknown): Run[] | null {
   for (const item of raw) {
     const run = asRecord(item);
     if (!run || typeof run.databaseId !== "number") return null;
-    if (NOT_THE_PRS_RUN.has(asString(run.event).toLowerCase())) continue;
-    const failed = asString(run.status).toLowerCase() === "completed" && FAILED_RUN.has(asString(run.conclusion).toLowerCase());
-    runs.push({ id: run.databaseId, workflow: asString(run.workflowName), failed, attempt: typeof run.attempt === "number" ? run.attempt : 1 });
+    const own = !NOT_THE_PRS_RUN.has(asString(run.event).toLowerCase());
+    const done = asString(run.status).toLowerCase() === "completed";
+    const failed = done && FAILED_RUN.has(asString(run.conclusion).toLowerCase());
+    runs.push({ id: run.databaseId, workflow: asString(run.workflowName), own, done, failed, attempt: typeof run.attempt === "number" ? run.attempt : 1 });
   }
   return runs;
 }
@@ -286,23 +290,33 @@ function rerunAlreadyUsed(runs: Run[]): string {
   return again.length === 0 ? "" : again.map((r) => `run ${r.id} is at attempt ${r.attempt}`).join(", ");
 }
 
+const about = (runs: Run[]): string => runs.map((r) => `run ${r.id} of ${r.workflow}`).join(", ");
+
 /**
- * The failed runs to rerun. Throws CHECKS_FAILED instead when the commit already had its rerun, or when a failed
+ * The failed runs to rerun, or the runs that still go: a rerun beside one could cancel it. A run that a newer one of its
+ * workflow replaced is not rerun: it would start again from the old event, and its result would hide the newer one.
+ * Throws CHECKS_FAILED instead when the commit already had its rerun, or when a failed
  * check belongs to none of those runs (a status from another service, a run started by hand): a rerun cannot
  * change that check, so waiting for it would only run into the time limit.
  */
-async function rerunPlan(o: MergeOptions, d: MergeDeps, pr: PrView, failed: Check[]): Promise<Run[]> {
-  const runs = await listRuns(o, d, pr);
+async function rerunPlan(o: MergeOptions, d: MergeDeps, pr: PrView, failed: Check[]): Promise<{ rerun: Run[]; going: Run[] }> {
+  const all = await listRuns(o, d, pr);
+  const going = all.filter((r) => !r.done); // also one started by hand: a rerun could cancel it
+  if (going.length > 0) return { rerun: [], going };
+  const runs = all.filter((r) => r.own);
   const usedBy = rerunAlreadyUsed(runs);
   // One rerun per commit, not per invocation: a run already at attempt 2 had it.
   if (usedBy) throw failedError(o, failed, true, usedBy);
-  const toRerun = runs.filter((r) => r.failed);
+  const newest = (r: Run): Run => runs.reduce((a, b) => (b.workflow === r.workflow && b.id > a.id ? b : a), r);
+  const toRerun = runs.filter((r) => r.failed && newest(r) === r);
   const workflows = new Set(toRerun.map((r) => r.workflow));
   const outside = failed.filter((c) => !c.workflow || !workflows.has(c.workflow));
   if (outside.length > 0) {
-    throw blocked("CHECKS_FAILED", `${outside.length} check(s) failed that a rerun cannot change (no failed workflow run of this head runs them): ${names(outside)}. Nothing was merged.`, seeCi(o));
+    const replaced = runs.filter((r) => r.failed && newest(r) !== r && outside.some((c) => c.workflow === r.workflow));
+    const why = ["no failed workflow run of this head runs them", ...replaced.map((r) => `run ${r.id} was replaced by run ${newest(r).id}`)].join("; ");
+    throw blocked("CHECKS_FAILED", `${outside.length} check(s) failed that a rerun cannot change (${why}): ${names(outside)}. Nothing was merged.`, seeCi(o));
   }
-  return toRerun;
+  return { rerun: toRerun, going };
 }
 
 function rerunFailedJobs(o: MergeOptions, d: MergeDeps, runIds: number[]): void {
@@ -416,8 +430,9 @@ async function dryRun(o: MergeOptions, d: MergeDeps, pr: PrView, v: Verdict): Pr
   }
   if (v.failed.length > 0 && o.rerunOnce) {
     try {
-      const runs = await rerunPlan(o, d, pr, v.failed);
-      say(`would rerun the failed jobs of run ${runs.map((r) => r.id).join(", ")} once, then wait again; failed: ${names(v.failed)}.`);
+      const { rerun, going } = await rerunPlan(o, d, pr, v.failed);
+      if (going.length > 0) say(`would wait for ${about(going)} before a rerun; failed: ${names(v.failed)}.`);
+      else say(`would rerun the failed jobs of run ${rerun.map((r) => r.id).join(", ")} once, then wait again; failed: ${names(v.failed)}.`);
       return 2;
     } catch (err) {
       if (!(err instanceof CrewCliError) || err.code !== "CHECKS_FAILED") throw err;
@@ -434,10 +449,10 @@ async function dryRun(o: MergeOptions, d: MergeDeps, pr: PrView, v: Verdict): Pr
   return 0;
 }
 
-function timedOut(o: MergeOptions, d: MergeDeps, v: Verdict, owed: string[]): CrewCliError {
+function timedOut(o: MergeOptions, d: MergeDeps, v: Verdict, owed: string[], going: Run[]): CrewCliError {
   const waiting = [...v.pending.map(checkLabel), ...v.missing.map((n) => `${n} (not in the list yet)`)];
   if (owed.length > 0) waiting.push(`the rerun to show a new result for ${owed.join(", ")}`);
-  if (waiting.length === 0) waiting.push("the rerun to start");
+  if (waiting.length === 0) waiting.push(going.length > 0 ? about(going) : "the rerun to start");
   d.print(`Timed out after ${o.timeoutLabel}. Still pending: ${waiting.join(", ")}`);
   return blocked(
     "CHECKS_TIMEOUT",
@@ -454,6 +469,7 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
   const said = new Set<string>();
   let rerunUsed = false;
   let beforeRerun = new Map<string, string>();
+  let going: Run[] = [];
 
   while (true) {
     const pr = await fetchPr(o, d);
@@ -472,13 +488,16 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
     // failure and not a pass. A failure that is new (another check, or a new result of the same one) is.
     const owed = rerunUsed ? awaitingRerun(pr.checks, beforeRerun) : [];
     const stale = owed.length > 0 && v.failed.every((c) => beforeRerun.get(checkLabel(c)) === c.stamp);
-    const awaited = v.failed.length === 0 && v.missing.length > 0 && d.now() - startedAt < d.missingGraceMs;
+    const awaited = v.failed.length === 0 && v.missing.length + v.notPassed.length > 0 && d.now() - startedAt < d.missingGraceMs;
     if (v.pending.length === 0 && !stale && !awaited) {
       if (v.failed.length > 0 && o.rerunOnce && !rerunUsed) {
-        const runs = await rerunPlan(o, d, pr, v.failed);
-        rerunFailedJobs(o, d, runs.map((r) => r.id));
-        rerunUsed = true;
-        beforeRerun = stamps(v.failed);
+        const plan = await rerunPlan(o, d, pr, v.failed);
+        going = plan.going;
+        if (going.length === 0) {
+          rerunFailedJobs(o, d, plan.rerun.map((r) => r.id));
+          rerunUsed = true;
+          beforeRerun = stamps(v.failed);
+        }
       } else {
         const why = refusal(o, v, rerunUsed);
         if (why) throw why;
@@ -487,7 +506,7 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
       }
     }
 
-    if (d.now() >= deadline) throw timedOut(o, d, v, owed);
+    if (d.now() >= deadline) throw timedOut(o, d, v, owed, going);
     await d.sleep(Math.max(1, Math.min(d.pollMs, deadline - d.now())));
   }
 }

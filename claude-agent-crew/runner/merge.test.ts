@@ -669,6 +669,85 @@ describe("crew merge-when-green", () => {
     expect(reruns(gh)).toEqual(["run rerun 501 --failed"]);
   });
 
+  test("--rerun-once: a failed run that a newer run of its workflow replaced is not rerun", () => {
+    const gh = fake();
+    const green = [passed("guard", { workflow: "guard", startedAt: "2026-12-20T10:05:00Z" }), passed("build", { startedAt: "2026-12-20T10:10:00Z" })];
+    const old = failed("guard", { workflow: "guard", startedAt: "2026-12-20T10:00:00Z" });
+    gh.reply("pr view", view([old, green[0] ?? old, failed("build")]), { nth: 1 });
+    gh.reply("pr view", view([old, ...green]));
+    gh.reply("run list", [run(503, "guard", "success", 1), run(502, "check", "failure", 1), run(501, "guard", "failure", 1)]);
+    gh.reply("run rerun", "");
+    gh.reply("pr merge", "");
+    expect(gh.run([...RERUN, "--timeout", "20s"]).exitCode).toBe(0);
+    expect(reruns(gh)).toEqual(["run rerun 502 --failed"]);
+
+    // Of two failed runs of one workflow, whatever started them, only the newer one.
+    const two = fake();
+    two.reply("pr view", view([failed("build")]), { nth: 1 });
+    two.reply("pr view", view([passed("build", { startedAt: "2026-12-20T10:10:00Z" })]));
+    two.reply("run list", [run(501, "check", "failure", 1, "push"), run(505, "check", "cancelled", 1)]);
+    two.reply("run rerun", "");
+    two.reply("pr merge", "");
+    expect(two.run([...RERUN, "--timeout", "20s"]).exitCode).toBe(0);
+    expect(reruns(two)).toEqual(["run rerun 505 --failed"]);
+  });
+
+  test("--rerun-once: a check that failed only in a replaced run stops, and says why it is not rerun", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("e2e"), passed("build", { startedAt: "2026-12-20T10:05:00Z" })]));
+    gh.reply("run list", [run(501, "check", "failure", 1), run(502, "check", "success", 1)]);
+    const res = gh.run(RERUN);
+    const err = errorOf(res.stderr);
+    expect([res.exitCode, err.code]).toEqual([3, "CHECKS_FAILED"]);
+    expect(err.message).toContain("e2e");
+    expect(err.message).toContain("run 501 was replaced by run 502");
+    expect(reruns(gh)).toEqual([]);
+  });
+
+  test("--rerun-once: while another run of the head still goes, nothing is rerun, because it could cancel that one", () => {
+    const gh = fake();
+    gh.reply("pr view", view([failed("build")]), { nth: 1 });
+    gh.reply("pr view", view([failed("build")]), { nth: 2 });
+    gh.reply("pr view", view([passed("build", { startedAt: "2026-12-20T10:10:00Z" })]));
+    gh.reply("run list", [run(501, "check", "failure", 1), { ...run(502, "check", "", 1), status: "queued" }]);
+    gh.reply("pr merge", "");
+    expect(gh.run([...RERUN, "--timeout", "20s"]).exitCode).toBe(0);
+    expect(reruns(gh)).toEqual([]);
+    const hand = fake(); // one started by hand is not rerun, but a rerun could cancel it all the same
+    hand.reply("pr view", view([failed("build")]), { nth: 1 });
+    hand.reply("pr view", view([failed("build")]), { nth: 2 });
+    hand.reply("pr view", view([passed("build", { startedAt: "2026-12-20T10:10:00Z" })]));
+    hand.reply("run list", [run(501, "check", "failure", 1), { ...run(502, "check", "", 1, "workflow_dispatch"), status: "in_progress" }]);
+    hand.reply("pr merge", "");
+    expect(hand.run([...RERUN, "--timeout", "20s"]).exitCode).toBe(0);
+    expect(reruns(hand)).toEqual([]);
+    const dry = fake();
+    dry.reply("pr view", view([failed("build")]));
+    dry.reply("run list", [run(501, "check", "failure", 1), { ...run(502, "check", "", 1), status: "in_progress" }]);
+    const d = dry.run([...RERUN, "--dry-run"]);
+    expect([d.exitCode, d.stdout.includes("run 502")]).toEqual([2, true]);
+  });
+
+  test("a required check that is skipped, as right after a draft was made ready, gets a short time to be replaced", () => {
+    const skipped = check("build", "COMPLETED", "SKIPPED", {});
+    const gh = fake();
+    gh.reply("pr view", view([skipped]), { nth: 1 });
+    gh.reply("pr view", view([skipped]), { nth: 2 });
+    gh.reply("pr view", view([skipped, pending("build")]), { nth: 3 });
+    gh.reply("pr view", view([skipped, passed("build", { startedAt: "2026-12-20T10:10:00Z" })]));
+    gh.reply("pr merge", "");
+    expect(gh.run(["merge-when-green", "12", "--require", "build"], { CREW_MISSING_GRACE_MS: "20000" }).exitCode).toBe(0);
+    expect(merges(gh).length).toBe(1);
+
+    const never = fake();
+    never.reply("pr view", view([skipped]));
+    never.reply("pr merge", "");
+    const res = never.run(["merge-when-green", "12", "--require", "build"], { CREW_MISSING_GRACE_MS: "300" });
+    expect([res.exitCode, errorOf(res.stderr).code]).toEqual([3, "REQUIRED_CHECK_NOT_PASSED"]);
+    expect(never.calls().filter((c) => c.startsWith("pr view")).length).toBeGreaterThan(2);
+    expect(merges(never)).toEqual([]);
+  });
+
   // ---- --require names ----
 
   test("a bare --require name that matches checks in more than one workflow is refused, naming the candidates", () => {

@@ -55,6 +55,8 @@ describe("claude worker guard hook", () => {
       "bun test src/a.test.ts --timeout 60000", "bun x tsc --noEmit", "pnpm install --frozen-lockfile", "pnpm --filter api test", "npx playwright test", "docker compose up -d", "curl -s http://localhost:3000/health",
       "gh pr checks 5", "gh pr list --state merged", "gh pr view 5 --json title,labels", "gh pr view 5 --comments", "gh issue view 5", "gh run list --branch feat/x", "gh run view 9 --log-failed", "gh workflow view ci.yml", "gh workflow list", "gh pr checkout 5 --detach",
       "gh api repos/o/r/pulls/$N/comments", "gh api \"$URL\"", "gh api graphql -f query='query($n:Int!){ x(n:$n) }' -F n=5", "rg -n 'gh pr ready' docs", "sed -n 1,20p a.ts", "for f in a b; do wc -l $f; done",
+      "git worktree add --detach /tmp/w abc", "git worktree remove --force /tmp/w", "git checkout -q --detach abc", "git archive HEAD | tar x -C /tmp/x", "kill $(cat /tmp/x.pid)",
+      "(cd apps && STUDIO_PORT=1 nohup pnpm exec vite preview > /tmp/l 2>&1 & echo $! > /tmp/p)", "python3 - <<'EOF'\nprint('git commit')\nEOF", "gh pr comment 5 --body-file /tmp/r.md", "gh pr review 5 -r -b '-a'", "gh api repos/o/r/pulls/5/merge",
     ];
     for (const cmd of refused) {
       expect({ cmd, out: decision(runHook(bash(cmd), readOnly).stdout || "{}") }).toEqual({ cmd, out: "deny" });
