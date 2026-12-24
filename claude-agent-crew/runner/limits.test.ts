@@ -32,6 +32,7 @@ class Project {
   readonly root = realpathSync(this.gh.dir);
   readonly repo = join(this.root, "repo");
   readonly brief = join(this.root, "brief.md");
+  private cwd = this.repo;
   private readonly env: Record<string, string>;
 
   constructor(settings: Record<string, unknown> = {}) {
@@ -56,13 +57,16 @@ CREW_REPORT="$report" "${process.execPath}" -e 'console.log(JSON.stringify({ typ
   settings(extra: Record<string, unknown>): void {
     const here = { worker: "claude", machine: "mac" };
     const far = { worker: "claude", machine: "pc" };
-    const roles = { builder: here, reviewer: here, "design-check": here, researcher: here, "builder-far": far, "reviewer-far": far };
+    const roles = { builder: here, reviewer: here, "design-check": here, researcher: here, "builder-far": far, "reviewer-far": far, "security-reviewer": here, "architecture-reviewer-2": here, deep: { ...here, agent: "security-reviewer" }, "deep-far": { ...far, agent: "security-reviewer" }, "brief-check": { ...here, agent: "reviewer" } };
     mkdirSync(join(this.repo, ".claude"), { recursive: true });
     writeFileSync(join(this.repo, ".claude", "crew.json"), JSON.stringify({ roles, machines: { mac: "local", pc: "ssh u@pc" }, paths: { pc: "/srv/repo" }, ...extra }));
   }
 
   remove(): void {
-    for (const id of this.running()) this.crew(["cancel", id]);
+    for (const folder of [this.repo, join(this.root, "second")]) {
+      this.from(folder);
+      for (const id of this.running(folder)) this.crew(["cancel", id]);
+    }
     this.gh.remove();
   }
 
@@ -100,7 +104,7 @@ CREW_REPORT="$report" "${process.execPath}" -e 'console.log(JSON.stringify({ typ
   }
 
   private options(report: string): { cwd: string; env: Record<string, string>; stdout: "pipe"; stderr: "pipe" } {
-    return { cwd: this.repo, env: { ...this.env, CREW_REPORT: report }, stdout: "pipe", stderr: "pipe" };
+    return { cwd: this.cwd, env: { ...this.env, CREW_REPORT: report }, stdout: "pipe", stderr: "pipe" };
   }
 
   crew(args: string[], report = "Status: DONE\nFixed."): Out {
@@ -123,6 +127,11 @@ CREW_REPORT="$report" "${process.execPath}" -e 'console.log(JSON.stringify({ typ
     return ["start", "--role", role, "--brief", this.brief, "--branch", branch, ...extra];
   }
 
+  /** Runs the commands that follow in another worktree of the repository. */
+  from(folder: string): void {
+    this.cwd = folder;
+  }
+
   start(role: string, branch: string, ...extra: string[]): Out {
     return this.crew(this.startArgs(role, branch, ...extra));
   }
@@ -141,14 +150,14 @@ CREW_REPORT="$report" "${process.execPath}" -e 'console.log(JSON.stringify({ typ
     writeFileSync(join(this.root, `go-${id}`), "");
   }
 
-  records(): JobRecord[] {
-    const dir = join(this.repo, ".crew", "jobs");
+  records(folder = this.repo): JobRecord[] {
+    const dir = join(folder, ".crew", "jobs");
     if (!existsSync(dir)) return [];
     return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as JobRecord);
   }
 
-  running(): string[] {
-    return this.records().filter((j) => j.status === "running" && j.remotePath === null).map((j) => j.id);
+  running(folder = this.repo): string[] {
+    return this.records(folder).filter((j) => j.status === "running" && j.remotePath === null).map((j) => j.id);
   }
 
   /** An ssh that logs its commands and answers a start with `body`; anything else is a finished job. */
@@ -219,7 +228,7 @@ describe("a review of a big pull request is refused", () => {
     p.git("mv", "moved.ts", "src/moved.ts");
     p.git("commit", "-qm", "move");
     p.git("checkout", "-q", "main");
-    const free = ["src/a.test.ts", "src/a.spec.tsx", "e2e/cart.ts", "apps/web/e2e/cart.ts", "packages/x/test-support/db.ts", "docs/plan.md", "design/cart.html", "pnpm-lock.yaml", "bun.lock", "package-lock.json", "logo.svg", "out/guide.expected.json", "api/fixtures/manual.json"];
+    const free = ["src/a.test.ts", "src/a.spec.tsx", "e2e/cart.ts", "apps/web/e2e/cart.ts", "packages/x/test-support/db.ts", "docs/plan.md", "design/cart.html", "pnpm-lock.yaml", "bun.lock", "package-lock.json", "logo.svg", "out/guide.expected.json", "api/fixtures/manual.json", "README.md", "src/notes.md", "src/__tests__/a.ts", "api/tests/helper.ts", "src/a.snap"];
     p.push("feat/cart", { "a.ts": 250, ...Object.fromEntries(free.map((f) => [f, 300])) });
     const r = p.run("reviewer", "feat/cart");
     expect(r.code).toBe(0);
@@ -317,6 +326,55 @@ describe("a review of a big pull request is refused", () => {
     expect(shown).toContain(`#7: 401 changed lines since origin/main (limit 400), ${words}\n`);
   });
 
+  test("a security or architecture review is measured too, by the agent its role runs, and takes --owner-ok; the check of a brief is not", () => {
+    const p = new Project();
+    p.push("feat/cart", { "a.ts": 401 });
+    p.ssh();
+    for (const role of ["security-reviewer", "architecture-reviewer-2", "deep", "deep-far"]) {
+      const { code, err } = p.start(role, "feat/cart");
+      expect({ role, code, error: err.code }).toEqual({ role, code: 1, error: "PR_TOO_BIG" });
+      const ok = p.run(role, "feat/cart", ["--owner-ok", "one table"]);
+      expect({ role, code: ok.code, said: ok.out.includes('the owner\'s words: "one table"') }).toEqual({ role, code: 0, said: true });
+    }
+    p.git("checkout", "-q", "--detach", "feat/cart");
+    const brief = p.crew(["start", "--role", "brief-check", "--brief", p.brief]);
+    expect(brief.code).toBe(0);
+    expect(brief.out).not.toContain("Size:");
+  });
+
+  test("a branch behind main counts its own lines, not the 900 that main got since", () => {
+    const p = new Project();
+    p.push("feat/cart", { "a.ts": 30 });
+    p.push("main", { "big.ts": 900 });
+    expect(p.run("reviewer", "feat/cart").out).toContain("Size: 30 changed lines since origin/main (limit 400)\n");
+  });
+
+  test("--continue of a review measures the branch it is of, from its --base, not what is checked out here", () => {
+    const p = new Project();
+    p.push("feat/one", { "one.ts": 390 });
+    p.push("feat/two", { "two.ts": 20 }, "feat/one");
+    const bare = ["start", "--role", "reviewer", "--brief", p.brief];
+    const id = startedId(p.crew([...bare, "--of", "feat/two", "--base", "feat/one"]));
+    p.crew(["wait", id]);
+    const again = p.crew([...bare, "--continue", id]);
+    expect(again.out).toContain("Size: 20 changed lines since origin/feat/one");
+    p.push("feat/two", { "more.ts": 400 });
+    p.crew(["wait", startedId(again)]);
+    const { err } = p.crew([...bare, "--continue", id]);
+    expect({ code: err.code, named: err.message.includes("feat/two changes 420 lines") }).toEqual({ code: "PR_TOO_BIG", named: true });
+  });
+
+  test("a review on another machine that names no branch: start says it is not measured, and how to have it measured", () => {
+    const p = new Project();
+    p.ssh();
+    for (const role of ["reviewer-far", "deep-far"]) {
+      const r = p.crew(["start", "--role", role, "--brief", p.brief]);
+      expect(r.code).toBe(0);
+      expect(r.out).toMatch(/^Size: not measured, .*--branch/m);
+    }
+    expect(p.crew(["run", "--role", "reviewer-far", "--brief", p.brief]).out).toContain("Size: not measured");
+  });
+
   test("--owner-ok on a branch within the limit is not kept: nobody needed it", () => {
     const p = new Project();
     p.push("feat/cart", { "a.ts": 5 });
@@ -386,6 +444,30 @@ describe("a machine takes two jobs", () => {
     p.finish(one);
     await until("the first job ended", () => !p.running().includes(one));
     expect(p.start("builder", "feat/three").code).toBe(0);
+  });
+
+  test("the jobs of every worktree of the repository count, and two starts from two of them do not both take the last place", async () => {
+    const p = new Project();
+    const second = join(p.root, "second");
+    p.git("worktree", "add", "-q", "--detach", second);
+    const one = p.hold("builder", "feat/one");
+    p.from(second);
+    const two = p.hold("builder", "feat/two");
+    for (const [folder, other, elsewhere] of [[second, one, p.repo], [p.repo, two, second]] as const) {
+      p.from(folder);
+      const { code, err } = p.start("builder", "feat/three");
+      expect({ code, error: err.code }).toEqual({ code: 1, error: "MACHINE_FULL" });
+      expect(err.message).toContain(`${other} (${other === one ? "feat/one" : "feat/two"}, in ${elsewhere})`);
+    }
+    p.finish(one);
+    await until("the first job ended", () => p.running().length === 0);
+    p.from(p.repo);
+    const here = p.later(p.startArgs("builder", "feat/four"));
+    p.from(second);
+    const there = p.later(p.startArgs("builder", "feat/five"));
+    const both = await Promise.all([here.done, there.done]);
+    expect(both.map((r) => r.err.code).sort()).toEqual(["", "MACHINE_FULL"]);
+    expect(p.running().length + p.running(second).length).toBe(2);
   });
 
   test("maxJobs sets it per machine, and a job on another machine does not count here", () => {
