@@ -5,7 +5,7 @@
 
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
@@ -1181,9 +1181,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       costUsd: parsed.usage?.total_cost_usd,
       ...(job.skills ? { skills: { ...job.skills, opened } } : {}),
     };
-    writeJob(repoRoot, finished);
-
-    if (parsed.usage || finished.skills) {
+    if (parsed.usage || finished.skills) try {
       appendUsage(repoRoot, {
         jobId: finished.id,
         role: finished.role,
@@ -1200,8 +1198,13 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
             }
           : {}),
       });
+    } catch (err) {
+      // The result counts more than the line about its cost.
+      try {
+        appendFileSync(job.logFile, `[job ${job.id}] its line in usage.jsonl could not be written: ${err instanceof Error ? err.message : String(err)}\n`);
+      } catch { /* nor the log */ }
     }
-
+    writeJob(repoRoot, finished); // last: whoever waits for the job finds everything it left
     return exitCodeForStatus(status);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
