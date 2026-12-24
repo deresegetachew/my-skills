@@ -2333,11 +2333,20 @@ function mayMerge(endpoint: string): boolean {
   });
 }
 
-/** Whether gh graphql gets a query that cannot be read: all of it, its field's name or what it selects is a shell variable. */
+/**
+ * Whether gh graphql gets a query that cannot be read. GraphQL has its own variables only between ( and ), and a value
+ * may stand in a string; a $ anywhere else is the shell's, and could be any word of the query or all of it.
+ */
 function hidesQuery(field: string): boolean {
   const [name = ""] = field.split("=");
   if (name.includes("$")) return true;
-  return /^query=/i.test(field) && (!field.replace(/\$\{[^}]*\}/g, "").includes("{") || /\{\s*\$/.test(field));
+  if (!/^query=/i.test(field)) return false;
+  let rest = field.replace(/"""[^]*?"""|"(?:[^"\\]|\\.)*"/g, '""');
+  for (let before = ""; before !== rest; ) {
+    before = rest;
+    rest = rest.replace(/\([^()]*\)/g, "");
+  }
+  return rest.includes("$");
 }
 
 const GH_TEXT_FLAGS = new Set(["-b", "--body", "-F", "--body-file", "-t", "--title"]);

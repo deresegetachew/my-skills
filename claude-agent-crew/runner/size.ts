@@ -42,7 +42,8 @@ const refsOf = (branch: string): string[] => [`refs/remotes/origin/${branch}`, `
 
 /** The commit to measure; "" when it is not known here. */
 function headOfGiven(o: Asked): string {
-  if (!o.remote) return commitOf(o.repoRoot, o.given);
+  const here = o.remote ? "" : commitOf(o.repoRoot, o.given);
+  if (here) return here;
   const name = branchName(o.given);
   if (!o.offline) refreshRef(o.repoRoot, name);
   return commitOf(o.repoRoot, `refs/remotes/origin/${name}`) || commitOf(o.repoRoot, o.given);

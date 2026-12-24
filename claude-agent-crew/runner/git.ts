@@ -268,6 +268,13 @@ function findWorktreeHolder(
   );
 }
 
+/** The commit a read-only job gets. One this machine does not know was pushed from elsewhere since, so it is fetched. */
+function commitToRead(repoRoot: string, ref: string): string {
+  if (commitOf(repoRoot, ref)) return ref;
+  refreshRef(repoRoot, branchName(ref));
+  return commitOf(repoRoot, ref) || commitOf(repoRoot, `refs/remotes/${CREW_REMOTE}/${branchName(ref)}`) || ref;
+}
+
 export function prepareWorktree(
   repoRoot: string,
   opts: {
@@ -355,7 +362,7 @@ export function prepareWorktree(
         "Ensure .crew/worktrees/ is a directory inside the repository, not a symlink pointing outside.",
       );
     }
-    const addRes = runGit(repoRoot, ["worktree", "add", "--detach", "--", wtPath, targetRef]);
+    const addRes = runGit(repoRoot, ["worktree", "add", "--detach", "--", wtPath, commitToRead(repoRoot, targetRef)]);
     if (addRes.exitCode !== 0) {
       throw new CrewCliError(
         "WORKTREE_CREATE_FAILED",

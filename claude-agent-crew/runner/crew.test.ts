@@ -2904,6 +2904,28 @@ describe("where a job branch starts (#698)", () => {
     expect(gitIn(t, ["rev-parse", "HEAD"]).stdout).toBe(staleHead);
   });
 
+  test("a review of a commit this machine does not have is fetched first, and measured; one that is nowhere is refused", () => {
+    const { t, push } = setupBehindRemote();
+    push("feat/other", "a.ts");
+    const review = (branch: string): ReturnType<typeof runCrew> => runCrew(t, ["start", "--role", "reviewer", "--brief", join(t.repo, "brief.md"), "--branch", branch]);
+    const sha = push("feat/other", "b.ts");
+    expect(gitIn(t, ["cat-file", "-e", sha]).exitCode).not.toBe(0);
+    for (const given of [sha, "feat/other"]) {
+      const r = review(given);
+      expect({ given, code: r.exitCode, size: r.stdout.includes("Size: 2 changed lines") }).toEqual({ given, code: 0, size: true });
+      const job = JSON.parse(readFileSync(join(t.repo, ".crew", "jobs", `${extractJobId(r.stdout)}.json`), "utf8")) as { head: string };
+      expect(job.head).toBe(sha);
+      runCrew(t, ["wait", extractJobId(r.stdout), "--timeout", "10s"]);
+    }
+    expect(errorCode(review("f".repeat(40)).stderr)).toBe("WORKTREE_CREATE_FAILED");
+    // As the runner on another machine: the one that asked has measured it.
+    const there = setupBehindRemote();
+    const far = there.push("feat/far", "far.ts");
+    const r = runCrew({ ...there.t, env: { ...there.t.env, CREW_ROUNDS_COUNTED: "1" } }, ["start", "--role", "reviewer", "--brief", join(there.t.repo, "brief.md"), "--local", "--branch", far]);
+    expect({ code: r.exitCode, head: r.stdout.includes(`Head: ${far}`) }).toEqual({ code: 0, head: true });
+    runCrew(there.t, ["wait", extractJobId(r.stdout), "--timeout", "10s"]);
+  });
+
   test("the remote's default branch is used when it is not main", () => {
     const { t, push } = setupBehindRemote();
     const trunk = push("trunk", "on-trunk.txt");
