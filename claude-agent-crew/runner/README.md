@@ -111,8 +111,12 @@ passes `--admin`, so the rule on main still decides.
   - only merges lie between the two heads (by first parent), and the newest check of those heads says PASS;
   - the job's record says from which commit its change was counted (`size.from`, so give a stacked review its `--base`);
   - the change since that commit and the change since the merge base with the pull request's base now are the same in every
-    file: lines, spaces, context lines, modes and binary content. In a document (`*.md`, not `SKILL.md`) other context
-    lines may differ.
+    file: lines, spaces, context lines, modes and binary content;
+  - what the merges brought in does not meet it: for the code review no file of its own and none in the same folder, for the
+    design check nothing that matches `design.screens`. An unchanged change can still break on new code beside it.
+
+  When only the last one fails, the refusal says that a recheck of where they meet is enough, with the two heads and the
+  files, ready for its brief.
 
   It is said with the result, kept in `.crew/results.jsonl` (`carried`) and shown by `results`. Line numbers are not
   compared, so a block that a merge put at another place with the same lines around it is not noticed.

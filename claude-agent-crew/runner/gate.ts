@@ -8,7 +8,7 @@ import { CREW_TS, RUNNER_CMD } from "./cli.ts";
 import { type GhFn, type Sleep, asRecord, asString, ghJson, sameCommit } from "./gh.ts";
 import { getRepoRoot } from "./git.ts";
 import { describeSize } from "./limits.ts";
-import { earlierPass } from "./same_change.ts";
+import { type Meets, besideOwn, earlierPass } from "./same_change.ts";
 import { isValidJobId, jobsDir, listJobs, readJob } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
 
@@ -237,9 +237,9 @@ function overLimit(size: JobRecord["size"]): string {
 
 /**
  * The gate's decision for this head: a recorded PASS, else one of an earlier head with the same change, else a waiver, else the refusal (exit 3). `need` says why this
- * pull request needs it; `brief` is what the brief must name.
+ * pull request needs it; `meets` which files brought in by a merge need a new look; `brief` is what the brief must name.
  */
-export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d: GateDeps, need: string, brief = ""): Promise<GateOutcome> {
+export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d: GateDeps, need: string, meets: Meets, brief = ""): Promise<GateOutcome> {
   const { what } = GATES[gate];
   let refusal: CrewCliError;
   try {
@@ -252,7 +252,7 @@ export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d
   const label = waiveLabel(root, gate);
   const pr = await readPrAt(i, d);
   if (refusal.code === `${GATES[gate].code}_MISSING`) {
-    const earlier = earlierPass(gate, root, i.head, pr.base);
+    const earlier = earlierPass(gate, root, i.head, pr.base, meets);
     if ("job" in earlier) return { waived: true, carried: earlier.job.id, note: `The ${what} ${earlier.job.id} says PASS for ${earlier.job.head}. ${earlier.note}${overLimit(earlier.job.size)}` };
     if (earlier.why) refusal = refuse(refusal.code, `${refusal.message.replace(/ Nothing was merged\.$/, "")} ${earlier.why}`, refusal.fix);
   }
@@ -270,5 +270,5 @@ export async function reviewGate(i: GateInput, d: GateDeps): Promise<GateOutcome
   } catch {
     throw refuse("REVIEW_UNREADABLE", "This folder is not in a git repository, so there are no recorded reviews to read.", "Run the command in the project's repo, in the folder its review jobs were started from.");
   }
-  return passOrWaiver("review", root, i, d, `Pull request ${i.pr} needs a passed code review`);
+  return passOrWaiver("review", root, i, d, `Pull request ${i.pr} needs a passed code review`, besideOwn);
 }

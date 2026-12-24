@@ -1,10 +1,13 @@
-// A PASS of an earlier head counts for a new one when nothing but merges came since and the pull request's own change is
-// provably the same: after a pull request below it was squashed, or main was taken in. Any doubt: a new review.
+// A PASS of an earlier head counts for a new one when only merges came since, the pull request's own change is provably the
+// same, and what the merges brought in does not meet it: after a pull request below it was squashed, or main was taken in.
+// Any doubt: a new review.
 
+import { dirname } from "node:path";
 import { type GateName, GATES, hasRole, look, readVerdict } from "./gate.ts";
 import { commitOf, refreshRef, runGit } from "./git.ts";
 import { listJobs } from "./store.ts";
 import type { JobRecord } from "./types.ts";
+import { shellQuote } from "./worker.ts";
 
 const MOST_MERGES = 50;
 
@@ -25,21 +28,22 @@ function gitBytes(root: string, args: string[]): string | null {
   return p.exitCode === 0 ? p.stdout.toString("latin1") : null; // one character for each byte, so that no two bytes look alike
 }
 
-/**
- * What a head changes since `from`, by file: its lines with their context and modes, without line numbers. In code the
- * context counts too; in a document only the lines themselves. A SKILL.md is read by agents, so it is no document here.
- */
+const PLAIN = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
+
+function changedFiles(root: string, from: string, head: string): string[] | null {
+  const names = gitBytes(root, ["diff", "--name-only", "-z", ...PLAIN, from, head]);
+  return names === null ? null : names.split("\0").filter(Boolean).map((bytes) => Buffer.from(bytes, "latin1").toString("utf8"));
+}
+
+/** What a head changes since `from`, by file: its lines with their context and its modes, without line numbers. */
 function ownChange(root: string, from: string, head: string): Map<string, string> | null {
-  const plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
-  const names = gitBytes(root, ["diff", "--name-only", "-z", ...plain, from, head]);
-  if (names === null) return null;
+  const files = changedFiles(root, from, head);
+  if (files === null) return null;
   const change = new Map<string, string>();
-  for (const bytes of names.split("\0").filter(Boolean)) {
-    const file = Buffer.from(bytes, "latin1").toString("utf8");
-    const document = /\.mdx?$/i.test(file) && !/(^|\/)SKILL\.md$/i.test(file);
-    const diff = gitBytes(root, ["diff", ...plain, "--binary", document ? "-U0" : "-U3", from, head, "--", `:(literal)${file}`]);
+  for (const file of files) {
+    const diff = gitBytes(root, ["diff", ...PLAIN, "--binary", "-U3", from, head, "--", `:(literal)${file}`]);
     if (!diff) return null; // a name git does not find again, or no answer
-    const lines = diff.split("\n").filter((l) => !l.startsWith("index ")).map((l) => l.replace(/^@@ -\S+ \+\S+ @@(.*)$/s, document ? "@@" : "@@$1"));
+    const lines = diff.split("\n").filter((l) => !l.startsWith("index ")).map((l) => l.replace(/^@@ -\S+ \+\S+ @@/, "@@"));
     change.set(file, lines.join("\n"));
   }
   return change;
@@ -50,8 +54,14 @@ function differing(a: Map<string, string>, b: Map<string, string>): string | nul
   return [...new Set([...a.keys(), ...b.keys()])].sort().find((file) => a.get(file) !== b.get(file)) ?? null;
 }
 
+/** Whether a file that the merges brought in meets the pull request's own files. */
+export type Meets = (brought: string, own: string[]) => boolean;
+
+/** For a code review: the same file, or one in the same folder. */
+export const besideOwn: Meets = (brought, own) => own.some((file) => dirname(file) === dirname(brought));
+
 /** The job whose PASS of an earlier head counts for this one, with why; or why there is none, "" when there is nothing to say. */
-export function earlierPass(gate: GateName, root: string, head: string, base: string): { job: JobRecord; note: string } | { why: string } {
+export function earlierPass(gate: GateName, root: string, head: string, base: string, meets: Meets): { job: JobRecord; note: string } | { why: string } {
   if (!commitOf(root, head)) refreshRef(root, head);
   const below = headsBelowMerges(root, head);
   const { what } = GATES[gate];
@@ -73,7 +83,13 @@ export function earlierPass(gate: GateName, root: string, head: string, base: st
     if (!before || !now || now.size === 0) return { why: `${of} says PASS, but git could not compare its change with this one.` };
     const file = differing(before, now);
     if (file !== null) return { why: `${of} says PASS, but the pull request's own change is not the same in ${file}.` };
-    return { job, note: `${head} has only merges since, and the pull request's own change is the same in each of its ${now.size} files.` };
+    const brought = changedFiles(root, old, head)?.filter((f) => meets(f, [...now.keys()])).sort();
+    if (!brought) return { why: `${of} says PASS, but git could not list what the merges brought in.` };
+    if (brought.length > 0) {
+      const paths = brought.map((f) => (/^[\w./@+-]+$/.test(f) ? f : shellQuote(f))).join(" ");
+      return { why: `${of} says PASS and the pull request's own change is still the same, but ${base} changed ${brought.length} file${brought.length === 1 ? "" : "s"} it meets since: ${brought.join(", ")}. A recheck of where they meet is enough. For its brief: reviewed ${old}, now ${head}, \`git diff ${old} ${head} -- ${paths}\`.` };
+    }
+    return { job, note: `${head} has only merges since, the pull request's own change is the same in each of its ${now.size} files, and nothing that came in meets it.` };
   }
   return { why: "" };
 }

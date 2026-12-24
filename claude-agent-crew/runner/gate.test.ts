@@ -574,24 +574,27 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     constructor(opts: { base?: string[]; answer?: string } = {}) {
       const { p } = this;
       p.git(["checkout", "-q", "main"]);
-      this.write({ "two.ts": text(CODE), "notes.md": text(CODE), "SKILL.md": text(CODE), "one.ts": "0\n", "run.sh": "#!/bin/sh\n" });
+      this.write({ "two/two.ts": text(CODE), "two/beside.ts": "0\n", "one/one.ts": "0\n", "shared/base.css": "a{}\n" });
       this.commit("files");
       p.git(["init", "-q", "--bare", "-b", "main", join(p.gh.dir, "origin.git")]);
       p.git(["remote", "add", "origin", join(p.gh.dir, "origin.git")]);
       p.git(["push", "-q", "origin", "main"]);
       p.git(["checkout", "-qb", "feat/one"]);
-      this.write({ "one.ts": "1\n" });
+      this.write({ "one/one.ts": "1\n" });
       this.commit("one");
       p.git(["push", "-q", "origin", "feat/one"]);
       p.git(["checkout", "-qb", "feat/two"]);
-      this.write({ "two.ts": at(10, "two"), "notes.md": at(10, "two"), "SKILL.md": at(10, "two"), "logo.bin": "\0\x01two", "new file.ts": "new\n" });
+      this.write({ "two/two.ts": at(10, "two"), "two/logo.bin": "\0\x01two", "two/new file.ts": "new\n" });
       this.commit("two");
       p.git(["push", "-q", "origin", "feat/two"]);
       this.reviewed = p.git(["rev-parse", "HEAD"]);
       this.review = p.check(opts.answer ?? PASS, { role: "reviewer", ref: "feat/two", args: opts.base ?? ["--base", "feat/one"] });
     }
     write(files: Record<string, string>): void {
-      for (const [file, content] of Object.entries(files)) writeFileSync(join(this.p.repo, file), content);
+      for (const [file, content] of Object.entries(files)) {
+        mkdirSync(join(this.p.repo, file, ".."), { recursive: true });
+        writeFileSync(join(this.p.repo, file), content);
+      }
     }
     commit(message: string): void {
       this.p.git(["add", "."]);
@@ -602,7 +605,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
       const { p } = this;
       p.git(["checkout", "-q", "main"]);
       p.git(["merge", "-q", "--squash", "feat/one"]);
-      this.write({ "other.ts": "main\n", ...also });
+      this.write({ "other/other.ts": "main\n", ...also });
       this.commit("one (#1)");
       p.git(["push", "-q", "origin", "main"]);
       p.git(["checkout", "-q", "feat/two"]);
@@ -613,7 +616,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
       this.write(byHand);
       this.commit("take main in");
     }
-    merge(files = [{ filename: "two.ts" }]): Out {
+    merge(files = [{ filename: "two/two.ts" }]): Out {
       const head = this.p.git(["rev-parse", "feat/two"]);
       this.p.git(["push", "-q", "origin", "feat/two"]);
       this.p.git(["update-ref", "-d", "refs/remotes/origin/main"]); // it must be asked for
@@ -625,29 +628,45 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
 
   test("after the lower pull request was squashed and main taken in, the PASS still counts: it is said, recorded and shown", () => {
     const s = new Stack();
-    s.squash({ "notes.md": at(12, "main") }); // beside its own line, in a document
+    s.squash({ "two/deeper/x.ts": "main\n", "package.json": "{}\n" }); // neither in its files nor beside them
     s.take();
     const res = s.merge();
     expect({ code: res.exitCode, err: res.exitCode === 0 ? "" : res.stderr }).toEqual({ code: 0, err: "" });
     const said = `The code review ${s.review} says PASS for ${s.reviewed}.`;
     expect(res.stdout).toContain(said);
-    expect(res.stdout).toContain("only merges since, and the pull request's own change is the same in each of its 5 files");
+    expect(res.stdout).toContain("only merges since, the pull request's own change is the same in each of its 3 files, and nothing that came in meets it.");
     expect(readFileSync(join(s.p.repo, ".crew", "results.jsonl"), "utf8")).toContain(`"carried":["${s.review}"]`);
     expect(s.p.crew(["results"]).stdout).toContain(`#12: ${s.review}`);
   });
 
-  test("a design check's PASS counts in the same way, and both are said", () => {
+  test("the refusal has what the brief of a short recheck needs", () => {
     const s = new Stack();
-    s.p.git(["checkout", "-q", "feat/two"]);
-    s.write({ "cart.css": "a{}\n" });
-    s.commit("a screen");
-    s.p.git(["push", "-q", "origin", "feat/two"]);
-    const ids = ["reviewer", "design-check"].map((role) => s.p.check(PASS, { role, ref: "feat/two", args: ["--base", "feat/one"] }));
-    s.squash();
+    s.squash({ "two/two.ts": at(28, "main"), "two/beside.ts": "main\n" });
     s.take();
-    const res = s.merge([{ filename: "cart.css" }]);
-    expect(res.exitCode).toBe(0);
-    expect(readFileSync(join(s.p.repo, ".crew", "results.jsonl"), "utf8")).toContain(`"carried":${JSON.stringify(ids)}`);
+    const err = refused(s.p, s.merge(), "REVIEW_MISSING");
+    const head = s.p.git(["rev-parse", "feat/two"]);
+    expect(err.message).toContain("own change is still the same, but main changed 2 files it meets since: two/beside.ts, two/two.ts.");
+    expect(err.message).toContain(`A recheck of where they meet is enough. For its brief: reviewed ${s.reviewed}, now ${head}, \`git diff ${s.reviewed} ${head} -- two/beside.ts two/two.ts\`.`);
+  });
+
+  test("a design check's PASS counts too, unless main changed anything that is a screen", () => {
+    for (const [also, code] of [[{}, ""], [{ "shared/base.css": "a{color:red}\n" }, "DESIGN_CHECK_MISSING"]] as const) {
+      const s = new Stack();
+      s.write({ "cart/cart.css": "a{}\n" });
+      s.commit("a screen");
+      s.p.git(["push", "-q", "origin", "feat/two"]);
+      const ids = ["reviewer", "design-check"].map((role) => s.p.check(PASS, { role, ref: "feat/two", args: ["--base", "feat/one"] }));
+      s.squash(also);
+      s.take();
+      const res = s.merge([{ filename: "cart/cart.css" }]);
+      if (code) {
+        expect(refused(s.p, res, code).message).toContain("it meets since: shared/base.css.");
+        expect(res.stdout).toContain(`The code review ${ids[0]} says PASS`); // no code of its own is near
+      } else {
+        expect(res.exitCode).toBe(0);
+        expect(readFileSync(join(s.p.repo, ".crew", "results.jsonl"), "utf8")).toContain(`"carried":${JSON.stringify(ids)}`);
+      }
+    }
   });
 
   test("two merges of main one after the other are only merges too", () => {
@@ -655,7 +674,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     s.squash();
     s.take();
     s.p.git(["checkout", "-q", "main"]);
-    s.write({ "later.ts": "1\n" });
+    s.write({ "other/later.ts": "1\n" });
     s.commit("later");
     s.p.git(["push", "-q", "origin", "main"]);
     s.p.git(["checkout", "-q", "feat/two"]);
@@ -664,16 +683,19 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
   });
 
   const doubts: Record<string, { opts?: { base?: string[]; answer?: string }; act: (s: Stack) => void; why: string; code?: string }> = {
-    "a commit of its own since": { act: (s) => { s.squash(); s.take(); s.write({ "two.ts": at(10, "too") }); s.commit("fix"); }, why: "needs a new one" },
-    "a line changed by hand in the merge": { act: (s) => { s.squash(); s.take({ "two.ts": at(10, "too") }); }, why: "two.ts" },
-    "only a space changed by hand in the merge": { act: (s) => { s.squash(); s.take({ "two.ts": at(10, "two ") }); }, why: "two.ts" },
-    "one more file in the merge": { act: (s) => { s.squash(); s.take({ "extra.ts": "1\n" }); }, why: "extra.ts" },
-    "a file of its own lost in the merge": { act: (s) => { s.squash(); s.take({ "two.ts": text(CODE) }); }, why: "two.ts" },
-    "a picture changed in the merge": { act: (s) => { s.squash(); s.take({ "logo.bin": "\0\x01too" }); }, why: "logo.bin" },
-    "a script made executable in the merge": { act: (s) => { s.squash(); s.p.git(["merge", "-q", "--no-commit", "--no-ff", "origin/main"]); chmodSync(join(s.p.repo, "new file.ts"), 0o755); s.commit("take main in"); }, why: "new file.ts" },
-    "main changed code beside its line": { act: (s) => { s.squash({ "two.ts": at(12, "main") }); s.take({ "two.ts": text(CODE.map((l, i) => (i === 10 ? "two" : i === 12 ? "main" : l))) }); }, why: "two.ts" },
-    "main changed a skill beside its line": { act: (s) => { s.squash({ "SKILL.md": at(12, "main") }); s.take({ "SKILL.md": text(CODE.map((l, i) => (i === 10 ? "two" : i === 12 ? "main" : l))) }); }, why: "SKILL.md" },
-    "the review was of more than its own change": { opts: { base: [] }, act: (s) => { s.squash(); s.take(); }, why: "one.ts" },
+    "a commit of its own since": { act: (s) => { s.squash(); s.take(); s.write({ "two/two.ts": at(10, "too") }); s.commit("fix"); }, why: "needs a new one" },
+    "a line changed by hand in the merge": { act: (s) => { s.squash(); s.take({ "two/two.ts": at(10, "too") }); }, why: "not the same in two/two.ts" },
+    "only a space changed by hand in the merge": { act: (s) => { s.squash(); s.take({ "two/two.ts": at(10, "two ") }); }, why: "not the same in two/two.ts" },
+    "one more file in the merge": { act: (s) => { s.squash(); s.take({ "extra/extra.ts": "1\n" }); }, why: "not the same in extra/extra.ts" },
+    "a file of its own lost in the merge": { act: (s) => { s.squash(); s.take({ "two/two.ts": text(CODE) }); }, why: "not the same in two/two.ts" },
+    "a picture changed in the merge": { act: (s) => { s.squash(); s.take({ "two/logo.bin": "\0\x01too" }); }, why: "not the same in two/logo.bin" },
+    "a script made executable in the merge": { act: (s) => { s.squash(); s.p.git(["merge", "-q", "--no-commit", "--no-ff", "origin/main"]); chmodSync(join(s.p.repo, "two/new file.ts"), 0o755); s.commit("take main in"); }, why: "not the same in two/new file.ts" },
+    "main changed code beside its line": { act: (s) => { s.squash({ "two/two.ts": at(12, "main") }); s.take({ "two/two.ts": text(CODE.map((l, i) => (i === 10 ? "two" : i === 12 ? "main" : l))) }); }, why: "not the same in two/two.ts" },
+    "main changed the same file far from its line": { act: (s) => { s.squash({ "two/two.ts": at(28, "main") }); s.take(); }, why: "it meets since: two/two.ts." },
+    "main changed a file in the same folder": { act: (s) => { s.squash({ "two/beside.ts": "main\n" }); s.take(); }, why: "it meets since: two/beside.ts." },
+    "main added a file in the same folder": { act: (s) => { s.squash({ "two/added.ts": "main\n" }); s.take(); }, why: "it meets since: two/added.ts." },
+    "main removed a file in the same folder": { act: (s) => { s.squash(); s.p.git(["checkout", "-q", "main"]); s.p.git(["rm", "-q", "two/beside.ts"]); s.commit("rm"); s.p.git(["push", "-q", "origin", "main"]); s.p.git(["checkout", "-q", "feat/two"]); s.take(); }, why: "it meets since: two/beside.ts." },
+    "the review was of more than its own change": { opts: { base: [] }, act: (s) => { s.squash(); s.take(); }, why: "not the same in one/one.ts" },
     "the review says FAIL": { opts: { answer: "Verdict: FAIL HEAD_SHA\nNo." }, act: (s) => { s.squash(); s.take(); }, why: "says FAIL" },
     "a later review of that head says FAIL": { act: (s) => { s.p.check("Verdict: FAIL HEAD_SHA\nNo.", { role: "reviewer-2", ref: "feat/two", args: ["--base", "feat/one"] }); s.squash(); s.take(); }, why: "says FAIL" },
     "a review of the new head says FAIL": { act: (s) => { s.squash(); s.take(); s.p.check("Verdict: FAIL HEAD_SHA\nNo.", { role: "reviewer", ref: "feat/two" }); }, why: "says FAIL", code: "REVIEW_FAILED" },
