@@ -43,6 +43,8 @@ export interface PrView {
   /** The pull request's branch name; "" when gh did not say. */
   branch: string;
   checks: Check[];
+  /** Every entry gh listed, before one per check was chosen: what a rerun's new result is told apart from. */
+  entries: Check[];
 }
 
 const PASS = new Set(["SUCCESS"]);
@@ -104,15 +106,21 @@ function latestOf(entries: Check[]): Check {
 /**
  * The entry that counts, of all the entries for one check, whatever order they are listed in. A pending entry
  * always counts. When any entry has no usable time, nothing can be shown to follow anything, so the worst result
- * counts. Otherwise the latest entry counts, except that a skipped or neutral entry never hides a failure.
+ * counts. Otherwise the latest entry counts, with two exceptions. A skipped or neutral entry never hides a failure.
+ * A skipped entry (not a neutral one, which is a result an app chose to give) does not undo a pass of the same
+ * check on this head: a label added after the push starts a second run of the workflow that skips most jobs.
+ * A check whose every run was skipped is still skipped.
  */
 function countingEntry(entries: Check[]): Check {
   const pending = entries.find((c) => c.state === "pending");
   if (pending) return pending;
   if (entries.some((c) => startedMs(c) === null)) return entries.reduce(worse);
   const latest = latestOf(entries);
+  if (latest.state !== "skipped") return latest;
   const failures = entries.filter((c) => c.state === "fail");
-  return latest.state === "skipped" && failures.length > 0 ? latestOf(failures) : latest;
+  if (failures.length > 0) return latestOf(failures);
+  const passes = entries.filter((c) => c.state === "pass");
+  return latest.detail === "SKIPPED" && passes.length > 0 ? latestOf(passes) : latest;
 }
 
 /** GitHub can list a check once per run of its workflow: one entry per check counts (see `countingEntry`). */
@@ -139,7 +147,7 @@ export function parsePrView(raw: unknown): PrView | null {
     checks.push(check);
   }
   const number = typeof pr.number === "number" ? String(pr.number) : "";
-  return { number, state, isDraft: pr.isDraft === true, head, branch: asString(pr.headRefName), checks: latestPerCheck(checks) };
+  return { number, state, isDraft: pr.isDraft === true, head, branch: asString(pr.headRefName), checks: latestPerCheck(checks), entries: checks };
 }
 
 export function checkLabel(check: Check): string {
@@ -383,20 +391,26 @@ function refusal(o: MergeOptions, v: Verdict, rerunUsed: boolean): CrewCliError 
   return null;
 }
 
-/** Each failed check and the stamp of that failure, taken when the rerun is asked for. */
-function stamps(checks: Check[]): Map<string, string> {
-  return new Map(checks.map((c) => [checkLabel(c), c.stamp]));
+/**
+ * Each failed check and the stamp of every result it had, taken when the rerun is asked for: the failure, and any
+ * older pass or skip from another run of the workflow. None of them is the rerun's answer.
+ */
+function stamps(failed: Check[], entries: Check[]): Map<string, Set<string>> {
+  const known = new Map<string, Set<string>>(failed.map((c) => [checkLabel(c), new Set([c.stamp])]));
+  for (const entry of entries) known.get(checkLabel(entry))?.add(entry.stamp);
+  return known;
 }
 
 /**
  * The checks the rerun still owes a result for. After a rerun GitHub can go on showing a failure from before it,
  * or drop the check from the list for a moment, also while other rerun jobs have already finished. Each check that
- * had failed must be back with a new result, and one that is not skipped, before anything is merged.
+ * had failed must be back with a new result, and one that is not skipped, before anything is merged. A pass the
+ * check already had before the rerun is not a new result, even when the rerun itself ends skipped.
  */
-function awaitingRerun(checks: Check[], beforeRerun: Map<string, string>): string[] {
-  const owed = [...beforeRerun].filter(([label, stamp]) => {
+function awaitingRerun(checks: Check[], beforeRerun: Map<string, Set<string>>): string[] {
+  const owed = [...beforeRerun].filter(([label, known]) => {
     const now = checks.find((c) => checkLabel(c) === label);
-    return !now || now.stamp === stamp || now.state === "skipped";
+    return !now || known.has(now.stamp) || now.state === "skipped";
   });
   return owed.map(([label]) => label);
 }
@@ -453,7 +467,7 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
   let expectedHead = o.matchHead ?? "";
   const said = new Set<string>();
   let rerunUsed = false;
-  let beforeRerun = new Map<string, string>();
+  let beforeRerun = new Map<string, Set<string>>();
 
   while (true) {
     const pr = await fetchPr(o, d);
@@ -471,14 +485,14 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
     // After a rerun GitHub can show the old failures for a moment, or not list the check: that is not a second
     // failure and not a pass. A failure that is new (another check, or a new result of the same one) is.
     const owed = rerunUsed ? awaitingRerun(pr.checks, beforeRerun) : [];
-    const stale = owed.length > 0 && v.failed.every((c) => beforeRerun.get(checkLabel(c)) === c.stamp);
+    const stale = owed.length > 0 && v.failed.every((c) => beforeRerun.get(checkLabel(c))?.has(c.stamp) === true);
     const awaited = v.failed.length === 0 && v.missing.length > 0 && d.now() - startedAt < d.missingGraceMs;
     if (v.pending.length === 0 && !stale && !awaited) {
       if (v.failed.length > 0 && o.rerunOnce && !rerunUsed) {
         const runs = await rerunPlan(o, d, pr, v.failed);
         rerunFailedJobs(o, d, runs.map((r) => r.id));
         rerunUsed = true;
-        beforeRerun = stamps(v.failed);
+        beforeRerun = stamps(v.failed, pr.entries);
       } else {
         const why = refusal(o, v, rerunUsed);
         if (why) throw why;
