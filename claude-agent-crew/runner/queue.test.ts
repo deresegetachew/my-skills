@@ -2,7 +2,6 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { startOf } from "./store.ts";
 
 // `crew queue`, end to end, against a small GitHub that keeps its state in a file: pull requests, their checks, how far
 // each is behind, and what happens to them at a given call. With `git` it makes the merges of update-branch in a real
@@ -28,14 +27,21 @@ interface Pr {
   checks: Checks;
   behind: number;
   conflict: boolean;
+  /** What GitHub says before anybody tries the merge. */
+  mergeable: string;
+  waived: boolean;
   /** The head that update-branch gives, and how often GitHub is asked before it shows it; -1: never. */
   next: string;
   slow: number;
+  /** An update that was asked for and does not show yet. */
+  coming: boolean;
+  /** How often GitHub's other interface (gh api) still gives the old head after that. */
+  restSlow: number;
   files: string[];
 }
 /** Happens at the `nth` call that starts with `call`: a change of pull requests, a crew command, or the end of the caller. */
 interface Happens { call: string; nth?: number; set?: Record<string, Partial<Pr>>; crew?: string[]; kill?: "before" | "after" }
-interface World { git: boolean; prs: Record<string, Pr>; failing: string[]; lying: string[]; events: Happens[]; seen: Record<string, number> }
+interface World { git: boolean; prs: Record<string, Pr>; failing: string[]; lying: string[]; hanging: string[]; events: Happens[]; seen: Record<string, number> }
 
 const GH = `#!${process.execPath}
 import { appendFileSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
@@ -64,9 +70,9 @@ const [a, b, n] = args, path = b.replace("repos/{owner}/{repo}/", "");
 if (a === "pr") {
   const p = w.prs[n] ?? fail("no pull request " + n);
   if (b === "view") {
-    if (p.coming && p.slow-- === 0) { p.head = p.next; p.behind = 0; p.coming = false; p.checks = [["build", "COMPLETED", "SKIPPED", 0]]; }
+    if (p.coming && p.slow-- === 0) { p.old = p.head; p.head = p.next; p.behind = 0; p.coming = false; p.checks = [["build", "COMPLETED", "SKIPPED", 0]]; }
     save();
-    say({ number: Number(n), title: p.title, state: p.state, isDraft: p.isDraft, headRefOid: p.head, headRefName: "b" + n, baseRefName: p.base,
+    say({ number: Number(n), title: p.title, state: p.state, isDraft: p.isDraft, headRefOid: p.head, headRefName: "b" + n, baseRefName: p.base, mergeable: p.mergeable,
       statusCheckRollup: p.checks.map(([name, status, conclusion, ago]) => ({ __typename: "CheckRun", name, workflowName: "CI", status, conclusion, startedAt: new Date(Date.now() - ago * 60000).toISOString() })) });
   }
   if (b === "update-branch") {
@@ -84,10 +90,11 @@ if (a === "pr") {
   const p = Object.values(w.prs).find((x) => path.startsWith("compare/" + encodeURIComponent(x.base) + "..." + x.head + "?")) ?? fail("gh: Not Found (HTTP 404)");
   say({ behind_by: w.git ? Number(git("rev-list", "--count", p.head + "..main")) : p.behind });
 } else if (/^pulls\\/\\d+\\/files/.test(path)) say([w.prs[path.split("/")[1]].files.map((filename) => ({ filename }))]);
-else if (/^pulls\\/\\d+$/.test(path)) { const p = w.prs[path.split("/")[1]]; say({ head: { sha: p.head }, base: { ref: "main", sha: git("rev-parse", "main") }, changed_files: p.files.length, labels: [] }); }
-else if (/comments/.test(path)) say([[]]);
+else if (/^pulls\\/\\d+$/.test(path)) { const p = w.prs[path.split("/")[1]], late = p.old && p.restSlow-- > 0; save(); say({ head: { sha: late ? p.old : p.head }, base: { ref: "main", sha: git("rev-parse", "main") }, changed_files: p.files.length, labels: p.waived ? [{ name: "review-waived" }] : [] }); }
+else if (/comments/.test(path)) say([[{ body: "<!-- crew-waiver gate=review head=" + w.prs[path.split("/")[1]].head + " date=2026-12-24 -->\\nwaived:\\n\\n> go", author_association: "OWNER", user: { login: "me", type: "User" } }]]);
 else fail("fake gh: " + line);
 last?.();
+if (w.hanging.some((f) => line.startsWith(f))) { rmdirSync(dir + "/lock"); Bun.sleepSync(60_000); }
 if (w.lying.some((f) => line.startsWith(f))) fail("gh: HTTP 504");
 `;
 
@@ -99,22 +106,22 @@ class Hub {
   readonly file = join(this.root, ".crew", "queue.json");
   private readonly env: Record<string, string>;
 
-  constructor(prs: Record<number, Partial<Pr> & { reviewed?: boolean }>, settings: object = { queue: { required: ["CI / build"] } }) {
+  constructor(prs: Record<number, Partial<Pr> & { reviewed?: boolean }>, settings: object = { queue: { required: ["CI / build"] } }, extra: Record<string, string> = {}) {
     roots.push(this.root);
     mkdirSync(join(this.root, "bin"));
     writeFileSync(join(this.root, "bin", "gh"), GH);
     chmodSync(join(this.root, "bin", "gh"), 0o755);
-    this.env = { ...(process.env as Record<string, string>), PATH: `${this.root}/bin:${process.env.PATH ?? ""}`, WORLD: this.root, HOME: this.root, CREW_POLL_MS: "5", CREW_GH_RETRY_MS: "1", CREW_HEAD_WAIT_MS: "3000" };
+    this.env = { ...(process.env as Record<string, string>), PATH: `${this.root}/bin:${process.env.PATH ?? ""}`, WORLD: this.root, HOME: this.root, CREW_POLL_MS: "5", CREW_GH_RETRY_MS: "1", CREW_HEAD_WAIT_MS: "3000", ...extra };
     delete this.env.CREW_JOB;
     this.git("init", "-q", "-b", "main");
     for (const [key, value] of [["useConfigOnly", "true"], ["name", "T"], ["email", "t@example.com"]] as const) this.git("config", `user.${key}`, value);
     mkdirSync(join(this.root, ".claude"));
     this.settings(settings);
     mkdirSync(join(this.root, ".crew", "jobs"), { recursive: true });
-    const world: World = { git: false, prs: {}, failing: [], lying: [], events: [], seen: {} };
+    const world: World = { git: false, prs: {}, failing: [], lying: [], hanging: [], events: [], seen: {} };
     for (const [n, { reviewed = true, ...pr }] of Object.entries(prs)) {
       const head = sha(100 + Number(n));
-      world.prs[n] = { title: `Piece ${n}`, state: "OPEN", isDraft: true, head, base: "main", checks: DRAFT, behind: 0, conflict: false, next: sha(200 + Number(n)), slow: 0, files: ["a.ts"], ...pr };
+      world.prs[n] = { title: `Piece ${n}`, state: "OPEN", isDraft: true, head, base: "main", checks: DRAFT, behind: 0, conflict: false, mergeable: "UNKNOWN", waived: false, next: sha(200 + Number(n)), slow: 0, coming: false, restSlow: 0, files: ["a.ts"], ...pr };
       if (reviewed) this.review(world.prs[n]?.head ?? head);
     }
     this.save(world);
@@ -178,15 +185,15 @@ describe("crew queue: the list", () => {
   test("says for each what it waits for or is, and drops what was merged or closed", () => {
     const h = new Hub({
       1: { isDraft: false, checks: RUN("IN_PROGRESS", "", 12) }, 2: { isDraft: false, checks: RUN("COMPLETED", "FAILURE") }, 3: { isDraft: false, checks: RUN("COMPLETED", "SUCCESS") },
-      4: {}, 5: { reviewed: false }, 6: { checks: RUN("COMPLETED", "SUCCESS") }, 7: { checks: RUN("IN_PROGRESS", "") }, 8: { state: "MERGED" }, 9: { state: "CLOSED" },
+      4: {}, 5: { reviewed: false }, 6: { checks: RUN("COMPLETED", "SUCCESS") }, 7: { checks: RUN("IN_PROGRESS", "") }, 8: { state: "MERGED" }, 9: { state: "CLOSED" }, 10: { checks: [["Draft", "IN_PROGRESS", "", 1]] },
     });
     const r = h.queue();
     expect(r.code).toBe(0);
     expect(r.out).toContain("#8 is merged and left the list.");
     expect(r.out).toContain("#9 is closed and left the list.");
     const rows = h.rows();
-    expect(rows).toHaveLength(7);
-    for (const [i, words] of ["1 | #1 | in test | 12 min | Piece 1", "2 | #2 | a test failed or was stopped | ", "#3 | passed its tests, can be merged", "#4 | a free place", "#5 | a passed code review (REVIEW_MISSING)", "#6 | tested on this head, still a draft", "#7 | a run of its head still goes, and it is a draft"].entries()) expect(rows[i]).toContain(words);
+    expect(rows).toHaveLength(8);
+    for (const [i, words] of ["1 | #1 | in test | 12 min | Piece 1", "2 | #2 | a test failed or was stopped | ", "#3 | passed its tests, can be merged", "#4 | a free place", "#5 | a passed code review (REVIEW_MISSING)", "#6 | tested on this head, still a draft", "#7 | its tests already run, and it is a draft", "#10 | a run of its head still goes, and it is a draft"].entries()) expect(rows[i]).toContain(words);
     expect(r.out).toContain("In test: 1 of 2 (#1).");
     expect(h.acts()).toEqual([]);
   });
@@ -236,15 +243,33 @@ describe("crew queue: what counts as in test", () => {
   test("a draft whose tests really ran on this head is not started again, also when a later skipped check has the same name", () => {
     for (const conclusion of ["SUCCESS", "FAILURE"]) {
       const h = new Hub({ 1: { behind: 1, checks: [["build", "COMPLETED", conclusion, 9], ["build", "COMPLETED", "SKIPPED", 1]] } });
-      expect(h.queue("next").out).toContain(conclusion === "SUCCESS" ? "#1 stays: tested on this head, still a draft." : "#1 stays: a test failed on this head, and it is a draft.");
+      expect(h.queue("next").out).toContain(conclusion === "SUCCESS" ? "#1 stays: tested on this head, still a draft." : "#1 stays: CI / build failed on this head, and it is a draft.");
       expect(h.acts()).toEqual([]);
     }
   });
 
-  test("what failed in the draft's own run is no failure of the test that `next` started", () => {
-    const h = new Hub({ 1: { checks: [["Draft", "COMPLETED", "FAILURE", 9]] } });
+  test("the draft's quick run may still go when it is made ready; that `ready` stops it is no failure of the real test", () => {
+    const quick = (status: string, conclusion: string): Checks => [["Draft", status, conclusion, 1], ["build", "COMPLETED", "SKIPPED", 1]];
+    const h = new Hub({ 1: {} }).happens({ call: "pr view 1", nth: 3, set: { 1: { checks: quick("IN_PROGRESS", "") } } }, { call: "pr ready 1", set: { 1: { checks: quick("COMPLETED", "CANCELLED") } } });
     expect(h.queue("next").out).toContain("In test: 1 of 2 (#1).");
     expect(h.rows()[0]).toContain('in test, "CI / build" has not started');
+  });
+
+  test("a draft whose quick check failed is named and not put in, also when it fails while the reviews are read", () => {
+    const checks: Checks = [["Draft", "COMPLETED", "FAILURE", 1], ["build", "COMPLETED", "SKIPPED", 1]];
+    for (const h of [new Hub({ 1: { checks } }), new Hub({ 1: {} }).happens({ call: "pr view 1", nth: 3, set: { 1: { checks } } })]) {
+      expect(h.queue("next").out).toContain("#1 stays: CI / Draft failed on this head, and it is a draft.");
+      expect(h.acts()).toEqual([]);
+    }
+  });
+
+  test("one that was in test when last seen still counts while GitHub does not answer for it", () => {
+    const h = new Hub({ 1: { isDraft: false, checks: RUN("IN_PROGRESS", "") }, 2: {} }, { queue: { required: ["build"], inTest: 1 } });
+    h.queue();
+    h.change((w) => { w.failing = ["pr view 1 "]; });
+    expect(h.queue("next").out).toContain("In test: 1 of 1 (#1).");
+    expect(h.acts()).toEqual([]);
+    expect(h.rows()[0]).toContain("GitHub did not answer, in test when last seen");
   });
 });
 
@@ -311,6 +336,46 @@ describe("crew queue next: into test", () => {
     expect(h.acts().slice(3)).toEqual(["pr ready 1"]);
   });
 
+  test("the branch of a draft without a PASS, or with a FAIL, is never touched, however often `next` comes by", () => {
+    const h = new Hub({ 1: { behind: 2, reviewed: false }, 2: { behind: 2, reviewed: false }, 3: { behind: 2, files: ["cart.css"] } }, { queue: { required: ["build"] }, design: { screens: ["*.css"], designs: "design/" } });
+    h.review(sha(102), "FAIL");
+    for (let round = 0; round < 3; round++) expect(h.queue("next").out).toContain("#2 stays: The code review reviewer-00000066 says FAIL");
+    expect(h.acts()).toEqual([]);
+  });
+
+  test("a waived head goes in as it is, because an update would end its waiver; one that conflicts is not touched either", () => {
+    const h = new Hub({ 1: { behind: 2, reviewed: false, waived: true }, 2: { behind: 1, reviewed: false, waived: true, mergeable: "CONFLICTING" } });
+    const r = h.queue("next");
+    expect(r.out).toMatch(/#1 is in test now\. .*WAIVED.* It went in as it is, 2 commits behind main: its waiver counts for this head only\./);
+    expect(r.out).toContain("#2 stays: it conflicts with main: take main in by hand.");
+    expect(h.acts()).toEqual(["pr ready 1"]);
+  });
+
+  test("a busy main keeps nobody out: after one update a PASS of its own is enough, also when `next` did not see the update arrive", () => {
+    for (const slow of [0, -1]) {
+      const h = new Hub({ 1: { behind: 1, slow } });
+      expect(h.queue("next").out).toContain("#1 stays: ");
+      h.set(1, { head: sha(201), behind: 1, next: sha(301), slow: 0, coming: false }).review(sha(201)); // reviewed, and main moved on again
+      expect(h.queue("next").out).toContain("#1 is in test now. It went in as it is, 1 commit behind main: it was updated once and has a PASS of its own since.");
+      expect(h.acts()).toEqual(["pr update-branch 1", "pr ready 1"]);
+    }
+    const pushed = new Hub({ 1: { behind: 1 } });
+    pushed.queue("next");
+    pushed.set(1, { head: sha(999), behind: 1, next: sha(301) }).review(sha(999)); // a fix by its builder: a head that never had the update
+    pushed.queue("next");
+    expect(pushed.acts()).toEqual(["pr update-branch 1", "pr update-branch 1"]);
+  });
+
+  test("waits until both of GitHub's interfaces know the new head, also when `gh` gave up on the update", () => {
+    const settings = { queue: { required: ["build"] }, design: { screens: ["*.css"], designs: "design/" } }; // the design gate asks the other one
+    const late = new Hub({ 1: { behind: 1, restSlow: 3 } }, settings);
+    late.review(sha(201));
+    expect(late.queue("next").out).toContain("#1 is in test now.");
+    const hung = new Hub({ 1: { behind: 1, slow: 3 } }, settings, { CREW_GH_TIMEOUT_MS: "4000", CREW_HEAD_WAIT_MS: "10000" }).change((w) => { w.hanging = ["pr update-branch"]; });
+    hung.review(sha(201));
+    expect(hung.queue("next").out).toContain("#1 is in test now.");
+  });
+
   test("one that conflicts, whose branch is gone or whose new head does not come keeps its place, and the next one is taken", () => {
     const h = new Hub({ 1: { behind: 1, conflict: true }, 2: { behind: 1, slow: -1 }, 3: { behind: 1 }, 4: {} }).change((w) => { w.failing = ["pr update-branch 3"]; });
     const r = h.queue("next");
@@ -328,6 +393,8 @@ describe("crew queue next: into test", () => {
     first.queue("next");
     const calls = first.calls();
     expect(calls.at(-2)).toStartWith("pr ready 1");
+    const update = calls.indexOf("pr update-branch 1") + 1;
+    expect(update).toBeGreaterThan(1);
     for (let nth = 1; nth < calls.length - 1; nth++) {
       const h = new Hub({ 1: { behind: 1 } });
       h.review(sha(201));
@@ -335,6 +402,7 @@ describe("crew queue next: into test", () => {
       const r = h.queue("next");
       expect({ at: calls[nth - 1], acts: h.acts().filter((c) => c !== "pr update-branch 1") }).toEqual({ at: calls[nth - 1], acts: [] });
       expect(r.out).toContain("#1 stays: ");
+      if (nth < update) expect(h.acts()).toEqual([]); // nor is its branch touched
     }
   });
 
@@ -365,6 +433,13 @@ describe("crew queue next: into test", () => {
       expect(h.acts()).toEqual(["pr ready 2"]);
       expect(h.listed()).toEqual([2]);
     }
+    // Before its turn, and while its reviews are read: its branch is not touched.
+    for (const call of ["pr ready 2", "api repos/{owner}/{repo}/compare/main..." + sha(101)]) {
+      const h = new Hub({ 2: {}, 1: { behind: 1 } }).happens({ call, crew: ["remove", "1"] });
+      writeFileSync(h.file, JSON.stringify({ list: [2, 1].map((pr) => ({ pr, why: "", since: new Date().toISOString() })) }));
+      expect(h.queue("next").out).toContain("#1 stays: it was taken off the list a moment ago.");
+      expect(h.acts()).toEqual(["pr ready 2"]);
+    }
   });
 
   test("`gh` that answers with an error although GitHub did it is not believed, neither for the update nor for ready", () => {
@@ -393,7 +468,8 @@ describe("crew queue: two at once, and stopped ones", () => {
 
   test("what a dead process holds is free, also when another process has its number now", () => {
     const dead = Bun.spawnSync(["true"]).pid;
-    const mine = startOf(process.pid);
+    const ps = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(process.pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+    const mine = Date.parse(`${ps.stdout.toString().trim()} UTC`) / 1000;
     expect(mine).toBeGreaterThan(0);
     for (const [next, busy] of [[{ pid: dead, started: mine }, false], [{ pid: process.pid, started: mine - 3600 }, false], [{ pid: process.pid, started: mine }, true]] as const) {
       const h = new Hub({ 1: {} });

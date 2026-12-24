@@ -1,6 +1,6 @@
 // `crew queue`: the one list of pull requests that go into test, and at most the agreed number of them at a time. `next`
-// takes the base branch in where a draft is behind it, asks the merge gates for the head that gives, and marks ready only
-// that head. It closes nothing, so stopping it anywhere loses nothing: what is true is what GitHub says.
+// asks the merge gates for a draft's head, takes the base branch in when it is behind, and marks ready only a head they said
+// yes to. It closes nothing, so stopping it anywhere loses nothing: what is true is what GitHub says.
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -9,12 +9,12 @@ import { designGate } from "./design.ts";
 import { type GateDeps, assertNotAWorker, readPr, reviewGate } from "./gate.ts";
 import { asRecord, asString, ghJson, ghLater, realGh } from "./gh.ts";
 import { ensureCrewExcluded } from "./git.ts";
-import { type PrView, judge, parsePrView } from "./merge.ts";
-import { crewDir, ensureCrewDirs, isSameProcess, readCrewConfig, startOf } from "./store.ts";
+import { type PrView, checkLabel, judge, parsePrView } from "./merge.ts";
+import { crewDir, ensureCrewDirs, readCrewConfig } from "./store.ts";
 import { CrewCliError, type QueueSettings } from "./types.ts";
 
 export const QUEUE_USAGE = "queue [next | add <pr> | move <pr> <place> | remove <pr>]";
-const FIELDS = "number,title,state,isDraft,headRefOid,headRefName,baseRefName,statusCheckRollup";
+const FIELDS = "number,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup";
 const deps: GateDeps = { gh: realGh, sleep: (ms) => Bun.sleep(ms) };
 
 interface Entry {
@@ -24,17 +24,20 @@ interface Entry {
   since: string;
   /** `next` marked this head ready, or was about to. */
   ready?: { head: string; at: string };
+  /** `next` took the base branch in: the head before, and after when it saw that. */
+  updated?: { from: string; to?: string };
+  /** Whether it was in test when GitHub last answered. */
+  inTest?: boolean;
 }
-interface Saved {
-  list: Entry[];
-  /** The `next` that is at work. */
-  next?: { pid: number; started: number };
-}
-type Lock = <T>(lockDir: string, fn: () => T) => T;
+interface Owner { pid: number; started: number }
+/** The list, and the `next` that is at work. */
+interface Saved { list: Entry[]; next?: Owner }
+/** What crew.ts knows of locks and processes. */
+interface Tools { withLock: <T>(lockDir: string, fn: () => T) => T; startOf: (pid: number) => number; isSameProcess: (who: Owner) => boolean }
 
 class Queue {
   private readonly file: string;
-  constructor(root: string, private readonly lock: Lock, private readonly mayWrite: boolean) {
+  constructor(root: string, private readonly tools: Tools, private readonly mayWrite: boolean) {
     this.file = join(crewDir(root), "queue.json");
   }
 
@@ -50,7 +53,7 @@ class Queue {
   /** Changes the list in one step that no other command can come between. */
   change<T>(edit: (saved: Saved) => T): T {
     if (!this.mayWrite) return edit(this.read());
-    return this.lock(this.file.replace(/json$/, "lock"), () => {
+    return this.tools.withLock(this.file.replace(/json$/, "lock"), () => {
       const saved = this.read();
       const result = edit(saved);
       writeFileSync(`${this.file}.tmp`, `${JSON.stringify(saved, null, 2)}\n`, "utf8");
@@ -59,14 +62,14 @@ class Queue {
     });
   }
 
-  entry(pr: number): Entry | undefined {
-    return this.read().list.find((e) => e.pr === pr);
-  }
+  entry = (pr: number): Entry | undefined => this.read().list.find((e) => e.pr === pr);
+  /** False when it is no longer on the list. */
+  edit = (pr: number, change: Partial<Entry>): boolean => this.change(({ list }) => list.some((e) => e.pr === pr && Object.assign(e, change)));
 }
 
 // --- what GitHub says ---
 
-interface View extends PrView { title: string; base: string }
+interface View extends PrView { title: string; base: string; conflicts: boolean }
 
 /** Skipped checks are left out: they say nothing, and one that came later must not hide a real result. */
 function parseView(raw: unknown): View | null {
@@ -74,7 +77,7 @@ function parseView(raw: unknown): View | null {
   if (!pr || !Array.isArray(pr.statusCheckRollup)) return null;
   const real = pr.statusCheckRollup.filter((c) => !["SKIPPED", "NEUTRAL"].includes(asString(asRecord(c)?.conclusion).toUpperCase()));
   const view = parsePrView({ ...pr, statusCheckRollup: real });
-  return view && { ...view, title: asString(pr.title), base: asString(pr.baseRefName) };
+  return view && { ...view, title: asString(pr.title), base: asString(pr.baseRefName), conflicts: pr.mergeable === "CONFLICTING" };
 }
 
 const viewOf = (pr: number): Promise<View> => ghJson(ghLater, ["pr", "view", String(pr), "--json", FIELDS], parseView, `reading pull request ${pr}`);
@@ -111,15 +114,15 @@ async function until<T>(ms: number, ask: () => Promise<T | null>): Promise<T | n
 
 // --- where each one stands ---
 
-interface Stage { why: string; since?: string; inTest?: boolean }
+interface Stage { why: string; since?: string; inTest?: boolean; quick?: boolean }
 
 /** Where a pull request stands by its checks; null for a draft that no test ran on. */
 function stageOf({ checks, isDraft, head }: View, { required }: QueueSettings, ready: Entry["ready"]): Stage | null {
   const { pending, failed, missing } = judge(checks, required);
   if (isDraft) {
-    if (pending.length > 0) return { why: "a run of its head still goes, and it is a draft" };
-    if (missing.length === required.length) return null;
-    return { why: failed.length > 0 ? "a test failed on this head, and it is a draft" : "tested on this head, still a draft" };
+    if (failed.length > 0) return { why: `${failed.map(checkLabel).join(", ")} failed on this head, and it is a draft` };
+    if (missing.length < required.length) return { why: pending.length > 0 ? "its tests already run, and it is a draft" : "tested on this head, still a draft" };
+    return pending.length > 0 ? { why: "a run of its head still goes, and it is a draft", quick: true } : null;
   }
   const mark = ready?.head === head ? ready.at : undefined;
   const real = failed.filter((c) => !(mark && Date.parse(c.startedAt) < Date.parse(mark))); // not what the draft's run left
@@ -130,22 +133,22 @@ function stageOf({ checks, isDraft, head }: View, { required }: QueueSettings, r
 }
 
 function inTest(queue: Queue, views: Map<number, View>, settings: QueueSettings): number[] {
-  return queue.read().list.filter(({ pr, ready }) => {
-    const view = views.get(pr);
-    return view && stageOf(view, settings, ready)?.inTest;
-  }).map(({ pr }) => pr);
+  return queue.change(({ list }) => list.filter((e) => {
+    const view = views.get(e.pr);
+    if (view) e.inTest = stageOf(view, settings, e.ready)?.inTest === true;
+    return e.inTest; // as last seen, when GitHub does not answer
+  }).map(({ pr }) => pr));
 }
 
-function places(prs: number[], settings: QueueSettings): string {
-  return `In test: ${prs.length} of ${settings.inTest}${prs.length > 0 ? ` (${prs.map((n) => `#${n}`).join(", ")})` : ""}.`;
-}
+const places = (prs: number[], settings: QueueSettings): string => `In test: ${prs.length} of ${settings.inTest}${prs.length > 0 ? ` (${prs.map((n) => `#${n}`).join(", ")})` : ""}.`;
 
 /** What the merge gates say of this head, by their own rule: what is missing, short and in full, and what is worth a note. */
-async function askGates(view: View): Promise<{ missing: string[]; full: string[]; notes: string[] }> {
-  const said = { missing: [] as string[], full: [] as string[], notes: [] as string[] };
+async function askGates(view: View): Promise<Record<"missing" | "full" | "notes" | "by", string[]>> {
+  const said: Record<"missing" | "full" | "notes" | "by", string[]> = { missing: [], full: [], notes: [], by: [] };
   for (const [gate, what] of [[reviewGate, "code review"], [designGate, "design check"]] as const) {
     try {
-      const { note, waived } = await gate({ pr: view.number, head: view.head }, deps);
+      const { note, waived, by } = await gate({ pr: view.number, head: view.head }, deps);
+      if (by) said.by.push(by);
       if (waived) said.notes.push(note);
     } catch (err) {
       if (!(err instanceof CrewCliError)) throw err;
@@ -164,9 +167,9 @@ function ago(time: string): string {
 async function show(queue: Queue, settings: QueueSettings): Promise<void> {
   const views = await look(queue);
   const rows: string[][] = [];
-  for (const { pr, ready } of queue.read().list) {
+  for (const { pr, ready, inTest: before } of queue.read().list) {
     const view = views.get(pr);
-    const now: Stage = view ? (stageOf(view, settings, ready) ?? { why: (await askGates(view)).missing.join(" and ") || "a free place" }) : { why: "GitHub did not answer" };
+    const now: Stage = view ? (stageOf(view, settings, ready) ?? { why: (await askGates(view)).missing.join(" and ") || "a free place" }) : { why: `GitHub did not answer${before ? ", in test when last seen" : ""}` };
     const since = queue.change(({ list }) => {
       const entry = list.find((e) => e.pr === pr);
       if (!entry) return "";
@@ -183,62 +186,82 @@ async function show(queue: Queue, settings: QueueSettings): Promise<void> {
 
 // --- into test ---
 
-/** The draft with its base branch taken in (a merge commit, made by GitHub), or why that did not work. */
-async function upToDate(pr: number, view: View): Promise<View | string> {
-  const path = `repos/{owner}/{repo}/compare/${encodeURIComponent(view.base)}...${view.head}?per_page=1`;
-  const count = (raw: unknown): number | null => { const n = asRecord(raw)?.behind_by; return typeof n === "number" ? n : null; };
-  if ((await ghJson(ghLater, ["api", path], count, `comparing #${pr} with ${view.base}`)) === 0) return view;
+const GONE = "it was taken off the list a moment ago";
+
+/** The pull request read again: a string when it is no longer the draft that was judged, or no longer on the list. */
+async function again(queue: Queue, pr: number, { head }: View): Promise<View | string> {
+  const now = await viewOf(pr);
+  if (now.state !== "OPEN" || !now.isDraft || now.head !== head) return `it changed a moment ago (it was a draft at ${head}); run \`next\` again`;
+  if (now.conflicts) return `it conflicts with ${now.base}: take ${now.base} in by hand`;
+  return queue.entry(pr) ? now : GONE;
+}
+
+/** Has GitHub take the base branch in, with a merge commit: the draft at its new head, or why that did not work. */
+async function update(queue: Queue, pr: number, view: View): Promise<View | string> {
+  const now = await again(queue, pr, view);
+  if (typeof now === "string") return now;
+  queue.edit(pr, { updated: { from: view.head } });
   const { exitCode, stderr } = realGh(["pr", "update-branch", String(pr)]);
   const mayCome = exitCode === 0 || exitCode === 124; // 124: `gh` did not answer in time, GitHub may still do it
   const updated = await until(mayCome ? envMs("CREW_HEAD_WAIT_MS", 120_000) : 0, async () => {
-    const now = await viewOf(pr);
+    const got = await viewOf(pr);
     // The gates ask another of GitHub's interfaces: both have to know the new head.
-    return now.head !== view.head && (await readPr({ pr: String(pr) }, deps)).head === now.head ? now : null;
+    return got.head !== view.head && (await readPr({ pr: String(pr) }, deps)).head === got.head ? got : null;
   });
-  if (updated) console.log(`#${pr}: ${view.base} was taken in, its head is now ${updated.head}.`);
-  if (updated) return updated;
   if (/conflict/i.test(stderr)) return `it conflicts with ${view.base}: take ${view.base} in by hand`;
-  return mayCome ? `GitHub has not shown the head with ${view.base} taken in yet; run \`next\` again` : `\`gh pr update-branch ${pr}\` failed: ${stderr.trim().split("\n").pop()}`;
+  if (!updated) return mayCome ? `GitHub has not shown the head with ${view.base} taken in yet; run \`next\` again` : `\`gh pr update-branch ${pr}\` failed: ${stderr.trim().split("\n").pop()}`;
+  queue.edit(pr, { updated: { from: view.head, to: updated.head } });
+  console.log(`#${pr}: ${view.base} was taken in, its head is now ${updated.head}.`);
+  return updated;
 }
 
 /** Puts one draft into test; the reason when it stays where it is, else null. */
 async function take(queue: Queue, pr: number, views: Map<number, View>, settings: QueueSettings): Promise<string | null> {
-  const seen = views.get(pr);
-  if (!seen) return "GitHub did not answer";
-  const stage = stageOf(seen, settings, queue.entry(pr)?.ready);
+  const entry = queue.entry(pr);
+  let view = views.get(pr);
+  if (!entry) return GONE;
+  if (!view) return "GitHub did not answer";
+  const stage = stageOf(view, settings, entry.ready);
   if (stage) return stage.why;
-  const view = await upToDate(pr, seen);
-  if (typeof view === "string") return view;
-  const { full, notes } = await askGates(view);
-  if (full.length > 0) return full.join(" ");
+  let said = await askGates(view); // before the branch is touched: one without a PASS may still be in somebody's hands
+  if (said.full.length > 0) return said.full.join(" ");
+  const count = (raw: unknown): number | null => { const n = asRecord(raw)?.behind_by; return typeof n === "number" ? n : null; };
+  const behind = await ghJson(ghLater, ["api", `repos/{owner}/{repo}/compare/${encodeURIComponent(view.base)}...${view.head}?per_page=1`], count, `comparing #${pr} with ${view.base}`);
+  if (behind > 0) {
+    const { from, to } = entry.updated ?? {};
+    const once = to ? to === view.head : from !== undefined && from !== view.head;
+    const asItIs = said.by.includes("waiver") ? "its waiver counts for this head only" : once && said.by.includes("own") ? "it was updated once and has a PASS of its own since" : "";
+    if (asItIs) said.notes.push(`It went in as it is, ${behind} commit${behind === 1 ? "" : "s"} behind ${view.base}: ${asItIs}.`);
+    else {
+      const updated = await update(queue, pr, view);
+      if (typeof updated === "string") return updated;
+      view = updated;
+      said = await askGates(view);
+      if (said.full.length > 0) return said.full.join(" ");
+    }
+  }
 
   // The gates can take minutes: count again, and take only what they said yes to.
   for (const [n, now] of await look(queue)) views.set(n, now);
   if (inTest(queue, views, settings).length >= settings.inTest) return "the last place was taken a moment ago";
-  const last = await viewOf(pr);
-  if (last.state !== "OPEN" || !last.isDraft || last.head !== view.head) return `it changed a moment ago (it was a draft at ${view.head}); run \`next\` again`;
-  const listed = queue.change(({ list }) => {
-    const entry = list.find((e) => e.pr === pr);
-    if (entry) entry.ready = { head: view.head, at: new Date().toISOString() };
-    return entry !== undefined;
-  });
-  if (!listed) return "it was taken off the list a moment ago";
+  const last = await again(queue, pr, view);
+  if (typeof last === "string") return last;
+  const late = stageOf(last, settings, undefined);
+  if (late && !late.quick) return late.why; // the quick run of a draft may still go
+  if (!queue.edit(pr, { ready: { head: view.head, at: new Date().toISOString() } })) return GONE;
   views.set(pr, { ...last, isDraft: false }); // it holds its place also when what follows cannot be read
   const { exitCode, stderr } = realGh(["pr", "ready", String(pr)]);
-  const after = await until(Math.min(15_000, envMs("CREW_HEAD_WAIT_MS", 15_000)), async () => {
-    const now = await viewOf(pr);
-    return now.isDraft ? null : now;
-  });
+  const after = await until(Math.min(15_000, envMs("CREW_HEAD_WAIT_MS", 15_000)), () => viewOf(pr).then((now) => (now.isDraft ? null : now)));
   if (!after) {
     views.set(pr, last);
     return `\`gh pr ready ${pr}\` did not make it ready: ${stderr.trim().split("\n").pop() || `exit ${exitCode}`}`;
   }
-  console.log([`#${pr} is in test now.`, ...notes].join(" "));
+  console.log([`#${pr} is in test now.`, ...said.notes].join(" "));
   if (after.head !== view.head) console.log(`Look at #${pr}: ${after.head} was pushed at that very moment, and nobody reviewed it. Stop its test with \`gh pr ready --undo ${pr}\`.`);
   return null;
 }
 
-async function next(queue: Queue, settings: QueueSettings): Promise<void> {
+async function next(queue: Queue, settings: QueueSettings, { startOf, isSameProcess }: Tools): Promise<void> {
   const me = { pid: process.pid, started: startOf(process.pid) };
   queue.change((saved) => {
     if (saved.next && isSameProcess(saved.next)) throw new CrewCliError("QUEUE_BUSY", `Another \`queue next\` is at work (process ${saved.next.pid}). Nothing was changed.`, "Wait for it to end; it takes the next ones itself.");
@@ -264,7 +287,7 @@ async function next(queue: Queue, settings: QueueSettings): Promise<void> {
 
 // --- the command ---
 
-export async function cmdQueue(folder: string, args: string[], lock: Lock): Promise<number> {
+export async function cmdQueue(folder: string, args: string[], tools: Tools): Promise<number> {
   const usage = `Run: ${RUNNER_CMD} ${QUEUE_USAGE}`;
   const { positionals: [what, given = "", place = ""] } = parseFlags(args, { maxPositionals: 3, usage });
   if (what !== undefined && !["next", "add", "move", "remove"].includes(what)) throw new CrewCliError("UNKNOWN_ARGUMENT", `"${what}" is nothing queue can do.`, usage);
@@ -276,12 +299,12 @@ export async function cmdQueue(folder: string, args: string[], lock: Lock): Prom
     ensureCrewExcluded(root);
     ensureCrewDirs(root);
   }
-  const queue = new Queue(root, lock, mayWrite);
+  const queue = new Queue(root, tools, mayWrite);
 
   if (what === undefined || what === "next") {
     const settings = readCrewConfig(root).queue;
     if (!settings) throw new CrewCliError("QUEUE_SETTINGS", "crew.json does not say which check a pull request must pass.", 'Add "queue": { "required": ["CI / build"], "inTest": 2 } to .claude/crew.json, with the checks you give to merge-when-green as --require.');
-    await (what ? next : show)(queue, settings);
+    await (what ? next(queue, settings, tools) : show(queue, settings));
     return 0;
   }
 

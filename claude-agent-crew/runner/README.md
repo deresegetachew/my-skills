@@ -482,25 +482,32 @@ it waits for and since when, and how many are in test. `add`, `move` and `remove
 
 **`queue next`** goes through the list until `inTest` are in test. For each draft it takes:
 
-1. When the branch is behind its base, GitHub merges the base in (`gh pr update-branch`: a merge commit, no force), and it
-   waits up to 2 minutes for the new head.
-2. It asks the merge gates for that head, with their rule for a PASS of an earlier head. When something is missing it says
-   what. When the base touched the same place, it says that a short recheck is due, with both heads for the brief: the
-   reviewer then reads a head that is already up to date.
+1. It asks the merge gates for the head as it is, with their rule for a PASS of an earlier head. When something is missing it
+   says what, and does not touch the branch: somebody may still be working on it.
+2. When the branch is behind its base, GitHub merges the base in (`gh pr update-branch`: a merge commit, no force). It waits
+   up to 2 minutes for the new head and asks the gates for that one. When the base touched the same place, it says that a
+   short recheck is due, with both heads for the brief: the reviewer then reads a head that is already up to date.
 3. It counts again, reads the pull request once more, and marks it ready only when it is still a draft at the head the gates
    said yes to. What `gh` says is not believed: it looks whether the pull request is ready.
 
 One that has to stay keeps its place, with the reason, and the next one is taken. It never merges, never waits for tests,
 and never closes a pull request or turns it back into a draft.
 
+- **Slightly behind**: two heads go in without an update, and `next` says how many commits they are behind. One is a head
+  that was waived, because its waiver counts for that head only. The other is a head that `next` has updated and that then
+  got a PASS of its own: on a busy base it would otherwise be updated and rechecked for ever.
 - **In test** is every open pull request of the list that is not a draft and has a check pending, or whose required check is
-  not there yet and nothing failed, also when it was made ready by hand. Those outside the list are not counted.
+  not there yet and nothing failed, also when it was made ready by hand. One that cannot be read counts as it was last
+  seen. Those outside the list are not counted.
 - **Skipped checks** say nothing, and one that came later does not hide a real result. A draft whose required check really
-  ran on its head is left alone.
+  ran, or runs, on its head is left alone.
+- **The quick run of a draft**: one that failed keeps the draft out, and `next` names the check. Its own update starts a new
+  one, and `next` does not wait for that. Where the project's workflow has the same concurrency group for drafts and ready
+  pull requests, the real run then stops the quick one (or waits for it, without `cancel-in-progress`). A check that was
+  stopped and is not run again counts as failed for `merge-when-green`: give drafts a group of their own.
 - **A push at the very moment** GitHub makes it ready cannot be prevented: `next` then names the unreviewed head and the
   command that stops its test. `merge-when-green` refuses that head in any case.
-- **Leaving the list**: what is merged or closed, found by asking for each number. One that cannot be read stays, and is not
-  counted.
+- **Leaving the list**: what is merged or closed, found by asking for each number. One that cannot be read stays.
 - **One `next` at a time** in a folder; a second one is refused (`QUEUE_BUSY`). When it was killed, the next command goes on
   from what GitHub says.
 - **A crew job** may only look (`QUEUE_NOT_ALLOWED`).

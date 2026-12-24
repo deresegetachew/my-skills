@@ -41,8 +41,6 @@ import {
   crewDir,
   ensureCrewDirs,
   generateJobId,
-  isPidAlive,
-  isSameProcess,
   isValidJobId,
   jobFilePath,
   jobsDir,
@@ -51,7 +49,6 @@ import {
   parseDurationMs,
   readCrewConfig,
   readJob,
-  startOf,
   writeJob,
 } from "./store.ts";
 import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefusal } from "./skills.ts";
@@ -105,6 +102,32 @@ function listProcesses(): ProcEntry[] | null {
     });
   }
   return entries;
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** When a process started, in seconds; 0 when it is gone or `ps` cannot say. */
+function startOf(pid: number): number {
+  try {
+    const ps = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+    return (Date.parse(`${ps.stdout.toString().trim()} UTC`) || 0) / 1000;
+  } catch {
+    return 0; // no `ps` here
+  }
+}
+
+/** Whether a process that was written down still runs, and is not a later one with its number. */
+function isSameProcess({ pid, started }: { pid: number; started: number }): boolean {
+  if (!isPidAlive(pid)) return false;
+  const now = started > 0 ? startOf(pid) : 0;
+  return now === 0 || Math.abs(now - started) < 10; // Linux counts it from the boot time, which can shift a little
 }
 
 function hasLiveProcessInPgid(pgid: number): boolean {
@@ -1874,7 +1897,7 @@ async function main(): Promise<number> {
     case "pipeline":
       return await cmdPipeline(repoRoot, rest);
     case "queue":
-      return await cmdQueue(repoRoot, rest, withLock);
+      return await cmdQueue(repoRoot, rest, { withLock, startOf, isSameProcess });
     default:
       throw new CrewCliError(
         "UNKNOWN_COMMAND",
