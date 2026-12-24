@@ -28,6 +28,7 @@ and Ponytail prompt ideas.
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
 | `results` | What each pull request took, and the averages per setup (see "Results per pull request"). |
 | `results add <pr> --mistake "<what>" --found-by "<who>"` / `results add <pr> --round <build\|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]` | Adds a mistake found after merging, or a subagent's round. |
+| `pipeline [--json] [--out <file>]` | Where every piece of work is, and where its time went (see "Pipeline"). |
 
 `--help` works on every command. Unknown flags, missing flag values and extra arguments are rejected.
 Job ids contain only letters, digits, `_` and `-`; anything else is refused (`INVALID_JOB_ID`).
@@ -375,6 +376,22 @@ over `maxChangedLines` (default 400): `PR_TOO_BIG`, with the size, the limit and
   `wait`, `status`, `result` or `run`. An average leaves out pull requests with an unknown part and says of how many it
   is.
 
+## Pipeline
+
+`pipeline` prints one line; `--json` prints the timeline of every pull request that is open or was closed in the last
+`days`, and `--out <file>` writes it. `"pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 }` in
+`crew.json` are the defaults; `null` is for a workflow the project does not have.
+
+- **Shape**: `at` and `prs[]` with `n` number, `t` title, `st` state, `c` created, `g` merged, `now` (`k`, `s`, `w`) and
+  the steps `s[]`: `k` kind (`build`, `review`, `design`, `ci`, `deploy`), `s` start, `e` end, `m` machine, `v` verdict,
+  `c` cost. A test run also has `ms` (jobs per machine), `busy` and `active` (minutes) and `jobs`.
+- **A job's kind** comes from the agent its role runs. It belongs to the pull request of its branch, else of its commit.
+- **A test machine** is the one in `machines` whose name is in the runner's name; else `GitHub` or `other`.
+- **Finished things** are asked for once and kept in `.crew/pipeline-cache.json`: a first run takes minutes.
+- **When GitHub does not answer**, its part stays as last read, and `old` says since `at` and `why`. If it was never read,
+  there is one piece for each branch, with `n` null. A verdict on a machine that does not answer, or whose address in
+  `crew.json` has changed, is empty.
+
 ## `clean` safety rules
 
 `clean` passes `--force` to `git worktree remove` only for a worktree with an initialised submodule, which git refuses
@@ -415,7 +432,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `results.test.ts` (results per pull request),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `pipeline.test.ts` (`pipeline`), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

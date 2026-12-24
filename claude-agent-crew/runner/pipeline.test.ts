@@ -1,0 +1,350 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { type FakeGh, makeFakeGh } from "./gh_fake.ts";
+
+// `crew pipeline`, end to end: job records as the runner writes them, a fake `gh` and a fake `ssh`.
+
+setDefaultTimeout(60_000);
+
+const CREW_TS = resolve(import.meta.dir, "crew.ts");
+const fakes: FakeGh[] = [];
+afterEach(() => {
+  for (const gh of fakes.splice(0)) gh.remove();
+});
+
+const T0 = Math.floor(Date.now() / 1000) * 1000 - 10 * 3_600_000;
+/** A time so many minutes after the start of the story, ten hours ago. */
+const at = (min: number): string => new Date(T0 + min * 60_000).toISOString().replace(".000Z", "Z");
+const sha = (c: string): string => c.repeat(40);
+
+interface Step { k: string; s: string; e: string | null; m: string; v: string; c?: number | null; ms?: Record<string, number>; busy?: number; active?: number; jobs?: number }
+interface Piece { n: number | null; t: string; st: string; c: string; g: string | null; s: Step[]; now: { k: string; s: string; w: string } | null }
+interface Data { at: string; prs: Piece[]; old?: { at: string | null; why: string } }
+
+class Project {
+  readonly gh = makeFakeGh();
+  readonly root = this.gh.dir;
+  private readonly crewDir = join(this.root, ".crew");
+  private jobs = 0;
+
+  constructor(settings: Record<string, unknown> = {}) {
+    fakes.push(this.gh);
+    mkdirSync(join(this.crewDir, "jobs"), { recursive: true });
+    this.settings(settings);
+    Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: this.root });
+  }
+
+  settings(extra: Record<string, unknown>): void {
+    mkdirSync(join(this.root, ".claude"), { recursive: true });
+    const machines = { mac: "local", pc: "ssh u@pc", "pc-2": "ssh u@pc-2" };
+    writeFileSync(join(this.root, ".claude", "crew.json"), JSON.stringify({ roles: { builder: { worker: "claude" } }, machines, paths: { pc: "/r", "pc-2": "/r" }, ...extra }));
+  }
+
+  /** A finished job from minute `from` to `to` (null: it runs). A job on another machine has no report here. */
+  job(agent: string, branch: string, from: number, to: number | null, more: Record<string, unknown> = {}): string {
+    const id = `job-${++this.jobs}`;
+    const machine = String(more.machine ?? "mac");
+    const record = { id, role: agent, agent, worker: "claude", model: null, machine, machineTarget: machine === "mac" ? "local" : `ssh u@${machine}`, remotePath: machine === "mac" ? null : "/r", branch, worktree: this.root, briefFile: "b", pid: null, start: at(from), end: to === null ? null : at(to), exit: 0, status: to === null ? "running" : "done", conversationId: null, continuedFrom: null, logFile: "", stdoutFile: "", resultText: null, error: null, ...more };
+    writeFileSync(join(this.crewDir, "jobs", `${id}.json`), JSON.stringify(record));
+    return id;
+  }
+
+  ssh(body: string): () => string[] {
+    const log = join(this.root, "ssh.log");
+    writeFileSync(join(this.root, "bin", "ssh"), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" | tail -1 >> "${log}"\n${body}\n`);
+    chmodSync(join(this.root, "bin", "ssh"), 0o755);
+    return () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  }
+
+  pulls(...list: Array<Record<string, unknown>>): void {
+    this.gh.reply("pr list", list.map((p) => ({ state: "OPEN", title: `Piece ${String(p.number)}`, createdAt: at(0), mergedAt: null, closedAt: null, baseRefName: "main", mergeCommit: null, ...p })));
+  }
+
+  commits(pr: number, ...shas: string[]): void {
+    this.gh.reply(`api repos/{owner}/{repo}/pulls/${pr}/commits?per_page=100`, shas.map((s) => ({ sha: s })));
+  }
+
+  runs(workflow: string, list: Array<Record<string, unknown>>): void {
+    const filter = workflow === "deploy.yml" ? "status=success" : "event=pull_request";
+    this.gh.reply(`api repos/{owner}/{repo}/actions/workflows/${workflow}/runs?${filter}&per_page=100`, [{ workflow_runs: list }]);
+  }
+
+  /** The jobs of a test run: runner, from, to (null: it still runs). */
+  runJobs(id: number, ...jobs: Array<[string, number, number | null]>): void {
+    const list = jobs.map(([runner_name, from, to]) => ({ runner_name, started_at: at(from), completed_at: to === null ? null : at(to), status: to === null ? "in_progress" : "completed", conclusion: to === null ? null : "success" }));
+    this.gh.reply(`api repos/{owner}/{repo}/actions/runs/${id}/jobs?per_page=100`, { jobs: [...list, { status: "completed", conclusion: "skipped", runner_name: "", started_at: at(999) }] });
+  }
+
+  crew(...args: string[]): { code: number; out: string; err: string } {
+    const r = this.gh.run(["pipeline", ...args], { CREW_PID_GRACE_MS: "999999999" }); // a job without a pid stays running
+    return { code: r.exitCode, out: r.stdout, err: r.stderr };
+  }
+
+  data(): Data & { err: string } {
+    const r = this.crew("--json");
+    if (r.code !== 0) throw new Error(r.err);
+    return { ...(JSON.parse(r.out) as Data), err: r.err };
+  }
+}
+
+const run = (id: number, branch: string, from: number, more: Record<string, unknown> = {}): Record<string, unknown> => ({ id, run_attempt: 1, head_branch: branch, status: "completed", conclusion: "success", created_at: at(from), updated_at: at(from + 90), ...more });
+const deployed = (head: string, from: number, to: number, branch = "main"): Record<string, unknown> => ({ id: from, head_branch: branch, head_sha: head, created_at: at(from), updated_at: at(to) });
+
+describe("crew pipeline: the timeline of every piece of work", () => {
+  test("a merged piece: jobs by the agent they run, a review found by its commit, tests with their machines and waiting, and the deploy", () => {
+    const p = new Project();
+    p.pulls({ number: 7, title: "Cart", state: "MERGED", headRefName: "feat/cart", mergedAt: at(120), closedAt: at(120), mergeCommit: { oid: sha("d") } }, { number: 8, headRefName: "feat/other" }, { number: 6, state: "MERGED", headRefName: "feat/later", mergedAt: at(200), closedAt: at(200) });
+    p.job("builder", "feat/later", 150, 160);
+    p.commits(6);
+    p.commits(7, sha("a"), sha("b"));
+    p.commits(8, sha("c"));
+    p.job("builder", "feat/cart", 0, 20, { role: "strong", costUsd: 1.5, machine: "pc" });
+    p.job("reviewer", sha("b"), 25, 30, { role: "second-pair-of-eyes", resultText: `**Verdict: FAIL ${sha("b")}**\nNo.` });
+    p.job("journey-tester", "feat/cart", 31, 40, { role: "design-check", resultText: `Status: DONE\nVerdict: PASS ${sha("b")}` });
+    p.job("researcher", "feat/cart", 41, 50);
+    p.runs("ci.yml", [run(1, "feat/cart", 50)]);
+    p.runJobs(1, ["ci-pc-2.light-1", 60, 70], ["ci-PC-2.light-2", 65, 80], ["ci-pc.big", 90, 100], ["my-macbook", 90, 95], ["some-other", 90, 91], ["GitHub Actions 4", 90, 91]);
+    p.runs("deploy.yml", [deployed(sha("e"), 130, 141), deployed(sha("d"), 119, 125), deployed(sha("9"), 100, 101), deployed(sha("9"), 201, 202, "release"), deployed(sha("8"), 203, 210)]);
+
+    const { prs, old, err } = p.data();
+
+    expect(err).toBe("");
+    expect(old).toBeUndefined();
+    expect(prs.map((x) => x.n)).toEqual([8, 7, 6]);
+    expect(prs[2]?.s.at(-1)).toEqual({ k: "deploy", s: at(200), e: at(210), m: "GitHub", v: "pass" });
+    expect(prs[1]).toEqual({
+      n: 7, t: "Cart", st: "merged", c: at(0), g: at(120), now: null,
+      s: [
+        { k: "build", s: at(0), e: at(20), m: "pc", v: "", c: 1.5 },
+        { k: "review", s: at(25), e: at(30), m: "mac", v: "fail", c: null },
+        { k: "design", s: at(31), e: at(40), m: "mac", v: "pass", c: null },
+        { k: "ci", s: at(50), e: at(100), m: "pc-2", ms: { "pc-2": 2, pc: 1, mac: 1, other: 1, GitHub: 1 }, v: "pass", busy: 42, active: 30, jobs: 6 },
+        { k: "deploy", s: at(120), e: at(125), m: "GitHub", v: "pass" },
+      ],
+    });
+  });
+
+  test("where an open piece is now", () => {
+    const p = new Project();
+    const fail = { resultText: "Verdict: FAIL" };
+    const pass = { resultText: "Verdict: PASS" };
+    const cases: Array<[string, () => void, Piece["now"]]> = [
+      ["nothing yet", () => {}, { k: "review", s: at(0), w: "waiting for its review" }],
+      ["building", () => { p.job("reviewer", "building", 1, 2, fail); p.job("builder", "building", 3, null); }, { k: "build", s: at(3), w: "being built on mac" }],
+      ["checking", () => { p.job("reviewer", "checking", 3, null); }, { k: "review", s: at(3), w: "being checked on mac" }],
+      ["built", () => { p.job("builder", "built", 1, 9); }, { k: "review", s: at(9), w: "waiting for its review" }],
+      ["failed", () => { p.job("reviewer", "failed", 5, 7, fail); p.job("design-check", "failed", 4, 9, pass); }, { k: "build", s: at(9), w: "sent back to be fixed" }],
+      ["fixed", () => { p.job("reviewer", "fixed", 1, 2, fail); p.job("reviewer", "fixed", 5, 6, pass); }, { k: "tests", s: at(6), w: "waiting for its tests" }],
+      ["waiting", () => { p.job("reviewer", "waiting", 1, 2, pass); }, { k: "tests", s: at(20), w: "waiting for a test machine" }],
+      ["testing", () => { p.job("reviewer", "testing", 1, 2, pass); }, { k: "tests", s: at(20), w: "tests running" }],
+      ["red", () => { p.job("reviewer", "red", 1, 2, pass); }, { k: "tests", s: at(40), w: "a test failed" }],
+      ["green", () => { p.job("reviewer", "green", 1, 2, pass); }, { k: "tests", s: at(40), w: "about to merge" }],
+    ];
+    for (const [, make] of cases) make();
+    p.pulls(...cases.map(([name], i) => ({ number: cases.length - i, headRefName: name })));
+    const open = { status: "in_progress", conclusion: null };
+    p.runs("ci.yml", [run(1, "waiting", 20, { status: "queued", conclusion: null }), run(2, "testing", 20, open), run(3, "red", 20, { conclusion: "failure" }), run(5, "green", 50, { conclusion: "cancelled" }), run(4, "green", 20)]);
+    p.runJobs(1);
+    p.runJobs(2, ["pc", 30, null]);
+    for (const id of [3, 4]) p.runJobs(id, ["pc", 30, 40]);
+    p.runJobs(5, ["pc", 55, 60]);
+    p.runs("deploy.yml", []);
+    const { prs } = p.data();
+    expect(prs.map((x, i) => [cases[i]?.[0], x.now])).toEqual(cases.map(([name, , now]) => [name, now]));
+    expect(prs.at(-1)?.s.map((x) => x.v)).toEqual(["pass", "pass", "thrown away"]);
+    expect(p.crew().out).toMatch(/^Since \d{4}-\d\d-\d\d: 10 open \(2 in build, 3 in review, 5 in tests\), 0 merged\.\n$/);
+  });
+
+  test("a branch name used again after a merge: each piece keeps its own jobs and runs", () => {
+    const p = new Project();
+    p.pulls({ number: 9, headRefName: "fix", createdAt: at(200) }, { number: 5, state: "MERGED", headRefName: "fix", mergedAt: at(100), closedAt: at(100) });
+    p.job("builder", "fix", 10, 20);
+    p.job("builder", "origin/fix", 150, 160);
+    p.runs("ci.yml", [run(1, "fix", 30), run(2, "fix", 210)]);
+    p.runJobs(1, ["pc", 30, 31]);
+    p.runJobs(2, ["pc", 210, 211]);
+    p.runs("deploy.yml", []);
+    expect(p.data().prs.map((x) => [x.n, x.s.map((s) => s.s)])).toEqual([[9, [at(150), at(210)]], [5, [at(10), at(30)]]]);
+  });
+
+  test("a commit of two pull requests, one standing on the other, counts for the older one", () => {
+    const p = new Project({ pipeline: { tests: null, deploy: null } });
+    p.pulls({ number: 5, headRefName: "feat/one" }, { number: 6, headRefName: "feat/two" });
+    p.commits(5, sha("a"));
+    p.commits(6, sha("a"), sha("b"));
+    p.job("reviewer", sha("a"), 1, 2);
+    p.job("reviewer", sha("b"), 3, 4);
+    expect(p.data().prs.map((x) => [x.n, x.s.map((s) => s.s)])).toEqual([[6, [at(3)]], [5, [at(1)]]]);
+  });
+
+  test("jobs, pull requests and runs older than `days` are left out", () => {
+    const p = new Project({ pipeline: { days: 1 } });
+    const long = -3 * 24 * 60;
+    p.pulls({ number: 3, headRefName: "feat/a" }, { number: 2, state: "MERGED", headRefName: "feat/b", mergedAt: at(long), closedAt: at(long) }, { number: 1, headRefName: "feat/c", createdAt: at(long) });
+    p.job("builder", "feat/a", long, long + 5);
+    p.runs("ci.yml", []);
+    p.runs("deploy.yml", []);
+    expect(p.data().prs.map((x) => [x.n, x.s.length])).toEqual([[3, 0], [1, 0]]);
+    expect(p.gh.calls().find((c) => c.includes("ci.yml"))).toMatch(/created=>=\d{4}-\d\d-\d\dT/);
+  });
+});
+
+describe("a second run is quick, and a source that does not answer takes nothing away", () => {
+  function story(settings: Record<string, unknown> = {}): Project {
+    const p = new Project(settings);
+    p.pulls({ number: 7, state: "MERGED", headRefName: "feat/cart", mergedAt: at(100), closedAt: at(100) }, { number: 8, headRefName: "feat/open" });
+    p.commits(7, sha("a"));
+    p.commits(8, sha("b"));
+    p.job("reviewer", sha("a"), 1, 2, { resultText: "Verdict: PASS" });
+    p.runs("ci.yml", [run(1, "feat/cart", 10), run(2, "feat/open", 20, { status: "in_progress", conclusion: null })]);
+    p.runJobs(1, ["pc", 10, 20]);
+    p.runJobs(2, ["pc", 30, null]);
+    p.runs("deploy.yml", []);
+    return p;
+  }
+
+  test("finished runs and closed pull requests are asked for once, unfinished ones each time", () => {
+    const p = story();
+    const first = p.data();
+    const before = p.gh.calls().length;
+    const second = p.data();
+    const asked = p.gh.calls().slice(before).join("\n");
+    expect(second.prs[1]).toEqual(first.prs[1] as Piece);
+    expect(asked).not.toContain("pulls/7/commits");
+    expect(asked).not.toContain("runs/1/jobs");
+    expect(asked).toContain("pulls/8/commits");
+    expect(asked).toContain("runs/2/jobs");
+  });
+
+  test("a rate limit in the middle keeps the last data from GitHub, with the crew's new jobs, and says so", () => {
+    const p = story();
+    const first = p.data();
+    p.gh.reply("api repos/{owner}/{repo}/actions/runs/2/jobs?per_page=100", "", { exit: 1, stderr: "gh: API rate limit exceeded for user (HTTP 403)" });
+    p.job("builder", "feat/open", 50, 60);
+    const { prs, old, err } = p.data();
+    expect(old).toEqual({ at: first.at, why: "gh: API rate limit exceeded for user (HTTP 403)" });
+    expect(err).toContain("rate limit exceeded");
+    expect(err).toContain(`Its part is from ${first.at}`);
+    expect(prs[1]).toEqual(first.prs[1] as Piece);
+    expect(prs[0]?.s.map((s) => s.k)).toEqual(["ci", "build"]);
+    p.gh.reply("api repos/{owner}/{repo}/actions/runs/2/jobs?per_page=100", { jobs: [] }, { exit: 0 });
+    expect(p.data().old).toBeUndefined();
+  });
+
+  test("a first run that stops half way keeps what it read", () => {
+    const p = story();
+    p.gh.reply("api repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100", "<html>oops", {});
+    expect(p.data().old?.at).toBeNull();
+    p.runs("ci.yml", []);
+    p.data();
+    expect(p.gh.calls().filter((c) => c.includes("pulls/7/commits"))).toHaveLength(1);
+  });
+
+  test("the reports it read are kept also when it is stopped while GitHub is asked", async () => {
+    const p = new Project({ pipeline: { tests: null, deploy: null } });
+    p.job("reviewer", "feat/cart", 1, 2, { machine: "pc" });
+    const calls = p.ssh(`echo "Status: DONE"; echo "Verdict: FAIL ${sha("a")}"`); // the record keeps only the first line
+    const real = readFileSync(join(p.root, "bin", "gh"), "utf8");
+    writeFileSync(join(p.root, "bin", "gh"), "#!/usr/bin/env bash\ntouch asked\nexec sleep 20\n");
+    const stopped = Bun.spawn([process.execPath, CREW_TS, "pipeline"], { cwd: p.root, env: p.gh.env, stdout: "ignore", stderr: "ignore" });
+    const giveUp = Date.now() + 30_000;
+    while (!existsSync(join(p.root, "asked")) && Date.now() < giveUp) await Bun.sleep(25);
+    stopped.kill("SIGKILL");
+    await stopped.exited;
+    writeFileSync(join(p.root, "bin", "gh"), real);
+    p.pulls({ number: 7, headRefName: "feat/cart" });
+    expect(p.data().prs[0]?.s[0]?.v).toBe("fail");
+    expect(calls()).toHaveLength(1);
+  });
+
+  test("a cache that cannot be read is made again, and no half-written file is left", () => {
+    const p = story();
+    writeFileSync(join(p.root, ".crew", "pipeline-cache.json"), "{ half");
+    expect(p.data().prs).toHaveLength(2);
+    expect(readdirSync(join(p.root, ".crew")).filter((f) => f.includes("cache"))).toEqual(["pipeline-cache.json"]);
+  });
+
+  test("a report on another machine is read once, with its cost; a machine that is down is asked once and said, and read later", () => {
+    const p = new Project({ pipeline: { tests: null, deploy: null } });
+    p.pulls({ number: 7, headRefName: "feat/cart" });
+    p.job("reviewer", "feat/cart", 1, 2, { machine: "pc" });
+    p.job("reviewer", "feat/cart", 3, 4, { machine: "pc-2" });
+    p.job("reviewer", "feat/cart", 5, 6, { machine: "pc-2" });
+    p.job("reviewer", "feat/cart", 7, 8, { machine: "pc-2", status: "error" });
+    p.job("reviewer", "feat/cart", 9, 10, { machine: "pc", verdict: `Verdict: PASS ${sha("a")}`, costUsd: 0.5 });
+    p.job("reviewer", "feat/cart", 11, 12, { machine: "pc", machineTarget: "ssh u@old-address" });
+    const answer = `echo "Verdict: FAIL ${sha("a")}"; echo 'Cost: $0.2500' >&2`;
+    const calls = p.ssh(`case "$*" in *u@pc-2*) echo "no route" >&2; exit 255;; esac; ${answer}`);
+    const seen = (d: Data): unknown => d.prs[0]?.s.map((s) => [s.v, s.c]);
+    const first = p.data();
+    expect(seen(first)).toEqual([["fail", 0.25], ["", null], ["", null], ["cut off", null], ["pass", 0.5], ["", null]]);
+    expect(first.err.match(/pc-2 did not answer/g)).toHaveLength(1);
+    p.ssh(answer);
+    const before = calls().length;
+    expect(seen(p.data())).toEqual([["fail", 0.25], ["fail", 0.25], ["fail", 0.25], ["cut off", null], ["pass", 0.5], ["", null]]);
+    expect(calls().join("\n")).not.toContain("old-address");
+    expect(calls().length - before).toBe(2);
+    p.data();
+    expect(calls().length - before).toBe(2);
+  });
+
+  test("a job that ended on its machine since is not shown as running", () => {
+    const p = new Project({ pipeline: { tests: null, deploy: null } });
+    p.pulls({ number: 7, headRefName: "feat/cart" });
+    p.job("builder", "feat/cart", 1, null, { machine: "pc" });
+    p.ssh('echo "Status: done"');
+    expect(p.data().prs[0]?.now?.w).toBe("waiting for its review");
+  });
+});
+
+describe("a project without all of it", () => {
+  test("no GitHub at all: the crew's part, one piece for each branch, and why", () => {
+    const p = new Project();
+    p.gh.reply("pr list", "", { exit: 1, stderr: "failed to run git\nno git remotes found" });
+    p.job("builder", "feat/cart", 1, 9);
+    p.job("reviewer", sha("a"), 10, null, { reviewOf: "feat/cart" });
+    p.job("builder", "feat/other", 11, 12);
+    const { prs, old, err } = p.data();
+    expect(old).toEqual({ at: null, why: "no git remotes found" });
+    expect(err).toContain("Only the crew's own jobs are shown");
+    const cart = prs.find((x) => x.t === "feat/cart");
+    expect([cart?.n, cart?.st, cart?.c, cart?.s.map((s) => s.k), cart?.now?.w]).toEqual([null, "open", at(1), ["build", "review"], "being checked on mac"]);
+    expect(prs.find((x) => x.t === "feat/other")?.now).toBeNull();
+  });
+
+  test("no deploy workflow, or one named in crew.json; a setting that cannot be used is refused", () => {
+    const p = new Project();
+    p.pulls({ number: 7, state: "MERGED", headRefName: "feat/cart", mergedAt: at(5), closedAt: at(5) });
+    p.job("builder", "feat/cart", 1, 2);
+    p.runs("ci.yml", []);
+    p.gh.reply("api repos/{owner}/{repo}/actions/workflows/deploy.yml/runs?status=success&per_page=100", '{"message":"Not Found"}', { exit: 1, stderr: "gh: Not Found (HTTP 404)" });
+    const without = p.data();
+    expect(without.err).toContain('no workflow "deploy.yml"');
+    expect(without.old).toBeUndefined();
+    expect(without.prs[0]?.s.map((s) => s.k)).toEqual(["build"]);
+
+    p.settings({ pipeline: { tests: "tests.yaml", deploy: null } });
+    p.runs("tests.yaml", [run(1, "feat/cart", 3)]);
+    p.runJobs(1, ["pc", 3, 4]);
+    const named = p.data();
+    expect(named.err).toBe("");
+    expect(named.prs[0]?.s.map((s) => s.k)).toEqual(["build", "ci"]);
+    for (const pipeline of [{ days: 0 }, { tests: "" }, { deploy: 3 }, [], "ci.yml"]) {
+      p.settings({ pipeline });
+      const r = p.crew("--json");
+      expect({ pipeline, code: r.code, refused: r.err.includes('"code":"CONFIG_INVALID"') }).toEqual({ pipeline, code: 1, refused: true });
+    }
+  });
+
+  test("--out writes the data to a file and prints the line; a folder that is not there is refused before anything is asked", () => {
+    const p = new Project({ pipeline: { tests: null, deploy: null } });
+    p.pulls();
+    const refused = p.crew("--out", join(p.root, "none", "x.json"));
+    expect(refused.err).toContain("OUT_UNWRITABLE");
+    expect(p.gh.calls()).toEqual([]);
+    const r = p.crew("--out", join(p.root, "x.json"));
+    expect(r.out).toContain("0 open");
+    expect((JSON.parse(readFileSync(join(p.root, "x.json"), "utf8")) as Data).prs).toEqual([]);
+  });
+});

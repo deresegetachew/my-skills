@@ -97,6 +97,13 @@ export interface JobSize {
   ownerOk?: string;
 }
 
+/** What `crew pipeline` reads: workflow files, null for a step the project does not have, and how many days back. */
+export interface PipelineSettings {
+  tests: string | null;
+  deploy: string | null;
+  days: number;
+}
+
 export interface CrewConfig {
   roles: Record<string, RoleConfig>;
   machines?: Record<string, string>;
@@ -105,6 +112,7 @@ export interface CrewConfig {
   skillRoutes?: SkillRoute[];
   design?: DesignSettings;
   limits: CrewLimits;
+  pipeline: PipelineSettings;
 }
 
 export interface UsageMetrics {
