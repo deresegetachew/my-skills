@@ -20,7 +20,7 @@ Always pass `--model`.
 | --- | --- | --- |
 | Small fixes | `gemini-4-hydrogen-medium` | A short brief, a few files |
 | Building | `gemini-4-hydrogen-high` | Standard building and tests |
-| Second pool | `claude-sonnet-5-5-medium` / `claude-sonnet-5-5-high` | The same work, and reviews, on the Claude and GPT quota |
+| Second pool | `claude-sonnet-5-5-medium` | Single short reviews: this pool is small, see Quota |
 | Heavy | `gemini-4-carbon-medium` | Hard reasoning only (`designer`, complex design) |
 
 `agy models` lists what the account has today.
@@ -33,7 +33,9 @@ opened is not recorded (`opened` is `null` in the usage log).
 
 ## Quota
 
-All machines of one account share its quota: one pool for Gemini and one for Claude and GPT models, each for five hours and for the week. Fourteen Gemini `high` building jobs took a five-hour pool from 100% to 6% in two hours (24 Dec): look before each batch, and use both pools:
+All machines of one account share its quota: one pool for Gemini and one for Claude and GPT models, each for five hours and for the week. Fourteen Gemini `high` building jobs took a five-hour pool from 100% to 6% in two hours (24 Dec). The Claude and GPT
+pool is much smaller: three Sonnet building jobs took it from 88% to 0% in eight minutes, and its week from 94% to 50%. Build
+with Gemini, keep the other pool for single short reviews, and look before each batch:
 
 ```bash
 agy -p /usage
@@ -45,9 +47,11 @@ agy -p /usage
 - Agent frontmatter must set `mainAgent: true` to be launched via `agy --agent <name>`.
 - The tools are `read_file`, `edit_file`, `write_file`, `run_command` and `search_web` (24 Dec, 1.6.4). A name agy does not know is
   dropped without a word: agents that named `view_file`, `grep_search` and `find_by_name` were left with `read_file` alone.
-- **Review agents run commands** (`run_command`, no file tools). What keeps them from writing is the guard hook: the runner
-  sets `CREW_READ_ONLY=1` for a review job, agy passes it on to the hook, and commit, push, approval, labels and writing
-  through `gh api` are refused (tried live, 24 Dec).
+- **Review agents run commands** (`run_command`, no file tools). The runner sets `CREW_READ_ONLY=1` for a review job, agy passes
+  it on to the hook, and a commit, push, approval, label or write through `gh api` that is written out is refused (tried live,
+  24 Dec). It is the same guard as for `claude` and lets the same ways round it through (a script written and then run, other
+  programs, `gh` commands it does not know): `workers/claude/WORKER.md` lists them, issue 684 has the fix that would hold,
+  a token that can only read.
 - `PreToolUse` hooks receive JSON with `cwd`, `toolCall.name` (`"run_command"`), `toolCall.args.CommandLine`, and `lastUserInput`.
 - A `PreToolUse` hook must **always** exit `0` and print JSON: `{"decision":"allow"}` to allow (an empty `{}` is treated as a refusal), or `{"decision":"deny","reason":"..."}` to refuse.
 - Deny rules in settings match by command prefix (e.g. `command(git push)`); regex rules did not match.

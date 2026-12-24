@@ -9,8 +9,12 @@ const WRITE_ROLES = ["builder", "test-writer", "journey-tester", "designer"];
 
 function tools(name: string): string[] {
   const front = readFileSync(join(PLUGIN, "agents", `${name}.md`), "utf8").split("---")[1] ?? "";
-  const block = /\ntools:\n((?:\s+- \S+\n)+)/.exec(front)?.[1] ?? "";
-  return block.split("\n").map((l) => l.replace(/^\s+- /, "").trim()).filter(Boolean);
+  const lines = front.split("\n");
+  const from = lines.indexOf("tools:");
+  if (from < 0) return [];
+  const rest = lines.slice(from + 1);
+  const to = rest.findIndex((l) => /^\S/.test(l)); // the next key; a comment or an odd line inside the list still counts
+  return (to < 0 ? rest : rest.slice(0, to)).map((l) => l.replace(/^\s*-?\s*/, "").trim()).filter(Boolean);
 }
 
 describe("crew agents", () => {
@@ -27,7 +31,7 @@ describe("crew agents", () => {
   });
 
   test("review roles run commands and cannot edit files; the guard keeps them from writing", () => {
-    for (const role of ["reviewer", "security-reviewer", "architecture-reviewer", "design-check"]) {
+    for (const role of ["reviewer", "security-reviewer", "architecture-reviewer", "design-check", "auditor"]) {
       const t = tools(role);
       expect(t).toEqual(expect.arrayContaining(["read_file", "run_command"]));
       expect(t).not.toContain("edit_file");
@@ -48,6 +52,12 @@ describe("crew agents", () => {
     for (const role of ["reviewer", "security-reviewer", "architecture-reviewer", "design-check"]) {
       expect(readFileSync(join(PLUGIN, "agents", `${role}.md`), "utf8")).toContain("Verdict: <PASS | FAIL> <the full commit sha the brief names>");
     }
+  });
+
+  test("the guard sees every command: the hook's matcher is the tool that runs them", () => {
+    const hooks = JSON.parse(readFileSync(join(PLUGIN, "hooks.json"), "utf8"));
+    const matchers = Object.values(hooks).flatMap((h) => (h as { PreToolUse?: { matcher: string }[] }).PreToolUse ?? []).map((m) => m.matcher);
+    expect(matchers.some((m) => new RegExp(`^(?:${m})$`).test("run_command"))).toBe(true);
   });
 
   test("the guard hook puts bun's default folder on PATH", () => {

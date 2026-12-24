@@ -44,8 +44,8 @@ key back, so nobody copies secrets.
    local file does not turn it off. Leave `design` out when the project has no screens. `run`, a list of commands, says
    how to build and start a screen from a fresh copy; every design check gets them (try them in a new worktree first).
    Update the skill on every machine before you add `run`: an older runner refuses a setting it does not know. The `design-check` role
-   needs a shell and a browser: a `claude` role has a shell, agy's own `design-check` agent has not, so on agy set
-   `"agent": "journey-tester"`. The same setting stops a builder job on a screen that names no design (runner README,
+   needs a shell and a browser; on `claude` and on agy it has the shell (on agy with the plugin of 24 Dec 2026 or later:
+   install it again after an update). The same setting stops a builder job on a screen that names no design (runner README,
    "Design first"). Install the project's Playwright browser on that role's machine.
 5. `.crew/` in `.git/info/exclude`.
 6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40

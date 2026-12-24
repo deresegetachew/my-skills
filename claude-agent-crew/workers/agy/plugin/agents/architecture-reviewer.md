@@ -16,7 +16,7 @@ You run commands to look and to test: `git diff`, searches, the project's tests,
 Structure your review strictly as:
 
 Verdict: <PASS | FAIL> <the full commit sha the brief names>
-(PASS only with no open critical or high finding. Nothing else on this line: the merge gate reads it.)
+(PASS only with no open critical or high finding.)
 
 Summary: <one sentence>
 
