@@ -21,13 +21,17 @@ import { reviewSize, sizeWarning } from "./size.ts";
 import { WAIVE_USAGE, cmdWaive } from "./waive.ts";
 import {
   type CleanResult,
+  canonicalizePath,
   cleanFinishedWorktrees,
   ensureCrewExcluded,
   getRepoRoot,
   headOf,
   headProblem,
-  isReadOnlyRole,
+  isReadOnly,
+  listWorktrees,
   prepareWorktree,
+  rolesOf,
+  runGit,
   validateBranchName,
 } from "./git.ts";
 import {
@@ -38,6 +42,7 @@ import {
   generateJobId,
   isValidJobId,
   jobFilePath,
+  jobsDir,
   listJobs,
   logsDir,
   parseDurationMs,
@@ -256,7 +261,40 @@ function reclaimStaleLock(lockDir: string, reclaimLock: string): boolean {
 
 function withStartLock<T>(repoRoot: string, fn: () => T): T {
   ensureCrewDirs(repoRoot);
-  const lockDir = join(crewDir(repoRoot), "start.lock");
+  return withLock(join(crewDir(repoRoot), "start.lock"), fn);
+}
+
+/** Starts from every worktree of the repository take turns, because they share the machine's places. */
+function withRepoLock<T>(repoRoot: string, fn: () => T): T {
+  const common = resolve(repoRoot, runGit(repoRoot, ["rev-parse", "--git-common-dir"]).stdout);
+  return withLock(join(common, "crew-start.lock"), () => withStartLock(repoRoot, fn));
+}
+
+const warned = new Set<string>(); // a start that waits looks again and again
+
+/** The jobs that run on this machine and were started from another worktree. What cannot be read there never stops a start. */
+function runningIn(folder: string): Array<{ job: JobRecord; folder: string }> {
+  const warn = (why: string): void => {
+    if (!warned.has(folder)) console.error(`Warning: jobs of ${folder} are not counted: ${why}.`);
+    warned.add(folder);
+  };
+  try {
+    const jobs = listJobs(folder);
+    const usable = jobs.filter((j) => typeof j.start === "string" && isValidJobId(String(j.id)));
+    if (usable.length < jobs.length) warn(`${jobs.length - usable.length} damaged record(s) in ${jobsDir(folder)}`);
+    const running = usable.filter((j) => j.status === "running" && j.remotePath === null).map((j) => ({ job: syncJobLiveness(folder, j), folder }));
+    return running.filter(({ job }) => job.status === "running");
+  } catch (err) {
+    warn(err instanceof Error ? err.message : String(err));
+    return [];
+  }
+}
+
+function jobsElsewhere(repoRoot: string): Array<{ job: JobRecord; folder: string }> {
+  return listWorktrees(repoRoot).filter((w) => canonicalizePath(w.path) !== canonicalizePath(repoRoot)).flatMap((w) => runningIn(w.path));
+}
+
+function withLock<T>(lockDir: string, fn: () => T): T {
   const reclaimLock = `${lockDir}.reclaim`;
   const ownerToken = `${process.pid}-${randomBytes(4).toString("hex")}`;
   // The lock directory appears atomically with its owner file already inside (rename of a
@@ -515,8 +553,9 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
     );
   }
 
+  const roles = rolesOf({ role, agent: roleConfig.agent });
   if (branch !== undefined) {
-    validateBranchName(repoRoot, branch, isReadOnlyRole(role));
+    validateBranchName(repoRoot, branch, isReadOnly(roles));
   }
 
   assertWorkerSupported(roleConfig.worker, role);
@@ -540,7 +579,6 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
 
   const continued = continueId && isValidJobId(continueId) ? readJob(repoRoot, continueId) : null;
   const given = branch ?? continued?.branch ?? undefined;
-  const roles = [role, roleConfig.agent ?? role];
   const asked = stringFlag(flags, "new-approach");
   const newApproach = counted ? asked : assertRoundsLeft({ repoRoot, roles, branch: given, newApproach: asked });
   const review = counted ? {} : reviewedBranch({ repoRoot, role, given, of: stringFlag(flags, "of"), continued: continued?.reviewOf });
@@ -549,8 +587,8 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
   if (maxJobs !== undefined && !counted) throw new CrewCliError("UNKNOWN_FLAG", 'Unknown flag "--max-jobs".', 'Set "maxJobs" in .claude/crew.json.');
   const limit = Number(maxJobs) || jobLimit(config, machineName);
   const remote = !forceLocal && machineTarget !== "local";
-  const base = stringFlag(flags, "base");
-  const { size, line: sizeLine } = counted ? {} : reviewSize({ repoRoot, roles, given: given ?? stringFlag(flags, "of"), remote, base, offline: review.offline, ownerOk: stringFlag(flags, "owner-ok"), limits: config.limits });
+  const base = stringFlag(flags, "base") ?? (continued?.role === role ? continued.base : undefined);
+  const { size, line: sizeLine } = counted ? {} : reviewSize({ repoRoot, roles, given: given ?? stringFlag(flags, "of") ?? continued?.reviewOf, remote, base, offline: review.offline, ownerOk: stringFlag(flags, "owner-ok"), limits: config.limits });
 
   if (remote) {
     if (!existsSync(briefPath)) {
@@ -608,7 +646,7 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
     });
     const res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget });
     if (/"code":"UNKNOWN_FLAG"/.test(res.stderr.toString())) {
-      throw new CrewCliError("REMOTE_SKILL_OLD", `The claude-agent-crew skill on "${machineName}" is older than this one: ${res.stderr.toString().trim()}`, `Update the skill on ${machineName} to this machine's version, then start the job again.`);
+      throw new CrewCliError("REMOTE_SKILL_OLD", `The claude-agent-crew skill on "${machineName}" is older than this one: ${res.stderr.toString().trim()}`, `Update the skill on ${machineName}: \`${machineTarget} 'git -C ~/.claude/skills/claude-agent-crew pull --ff-only'\`. Then start the job again.`);
     }
     const busy = res.stderr.toString().split("\n").find((l) => TRY_LATER.some((code) => l.startsWith(`{"code":"${code}"`)));
     if (busy) {
@@ -694,7 +732,7 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
   ensureCrewExcluded(repoRoot);
   ensureCrewDirs(repoRoot);
 
-  const { jobId, assignment, skills, design } = withStartLock(repoRoot, () => {
+  const { jobId, assignment, skills, design } = withRepoLock(repoRoot, () => {
     let continueJob: JobRecord | null = null;
     if (continueId) {
       continueJob = readJob(repoRoot, continueId);
@@ -718,14 +756,15 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
       .map((j) => syncJobLiveness(repoRoot, j))
       .filter((j) => j.status === "running");
     // Two builders on one branch are refused below, whatever room there is: waiting for a place would not help.
-    const held = !isReadOnlyRole(role) && runningJobs.some((j) => j.remotePath === null && j.branch === branch && !isReadOnlyRole(j.role));
-    if (!held) assertFreePlace(runningJobs, machineName, limit);
+    const held = !isReadOnly(roles) && runningJobs.some((j) => j.remotePath === null && j.branch === branch && !isReadOnly(rolesOf(j)));
+    if (!held) assertFreePlace([...runningJobs.map((job) => ({ job })), ...jobsElsewhere(repoRoot)], machineName, limit);
 
     let id = generateJobId(role);
     for (let n = 0; n < 20 && existsSync(jobFilePath(repoRoot, id)); n++) id = generateJobId(role);
     const wtAssignment = prepareWorktree(repoRoot, {
       jobId: id,
       role,
+      agent: roleConfig.agent,
       branch,
       continueJob,
       runningJobs,
@@ -976,7 +1015,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
           model: job.model,
           settingsJson,
           rulesText: readCrewRules(),
-          readOnly: isReadOnlyRole(job.role),
+          readOnly: isReadOnly(rolesOf(job)),
           hideSkills: job.skills !== undefined,
           sessionId,
           resume,
@@ -1125,7 +1164,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       exit: exitCode,
       status,
       conversationId: effectiveConversationId,
-      headProblem: job.head && isReadOnlyRole(job.role) ? headProblem(job.worktree, job.head) : null,
+      headProblem: job.head && isReadOnly(rolesOf(job)) ? headProblem(job.worktree, job.head) : null,
       resultText: parsed.resultText || null,
       error: errorPayload,
       costUsd: parsed.usage?.total_cost_usd,

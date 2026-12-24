@@ -124,7 +124,7 @@ export function listJobs(repoRoot: string): JobRecord[] {
     const job = readJob(repoRoot, id);
     if (job) jobs.push(job);
   }
-  jobs.sort((a, b) => b.start.localeCompare(a.start));
+  jobs.sort((a, b) => String(b.start).localeCompare(String(a.start))); // a damaged record may have none
   return jobs;
 }
 

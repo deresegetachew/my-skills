@@ -48,6 +48,12 @@ key back, so nobody copies secrets.
 5. `.crew/` in `.git/info/exclude`.
 6. `.claude/crew/lessons.md`, committed, starting empty with one line saying what it is for and its cap of 40
    lines; and one line in the project's CLAUDE.md telling every agent to read it first.
+7. The test workflow leaves drafts alone: it runs on `opened`, `reopened`, `synchronize` and `ready_for_review`, and the
+   tests start only when the pull request is not a draft (`improve.md`). On a draft, a check that a merge requires must
+   not appear at all, not even as skipped: a skipped one stops `crew merge-when-green`, and GitHub may count it as
+   passed. Give the job another name there, for example `name: ${{ github.event.pull_request.draft && 'Draft (quick
+   checks only)' || 'Tests' }}`. `Crew guard` is the exception: it is quick and runs on drafts under its own name. Where
+   the repo's GitHub plan has no draft pull requests, use a label instead.
 
 ## The pull-request guard
 
