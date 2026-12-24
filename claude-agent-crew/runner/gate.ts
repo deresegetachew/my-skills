@@ -254,7 +254,7 @@ export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d
   if (refusal.code === `${GATES[gate].code}_MISSING`) {
     const earlier = earlierPass(gate, root, i.head, pr.base, meets);
     if ("job" in earlier) return { waived: true, carried: earlier.job.id, note: `The ${what} ${earlier.job.id} says PASS for ${earlier.job.head}. ${earlier.note}${overLimit(earlier.job.size)}` };
-    if (earlier.why) refusal = refuse(refusal.code, `${refusal.message.replace(/ Nothing was merged\.$/, "")} ${earlier.why}`, refusal.fix);
+    if (earlier.why) refusal = refuse(refusal.code, `${refusal.message.replace(/( The latest .* needs a new one\.)? Nothing was merged\.$/, "")} ${earlier.why}`, refusal.fix);
   }
   if (!pr.labels.includes(label)) throw refusal;
   const waiver = (await readWaivers(i, gate, d)).find((w) => w.head === i.head);

@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { type GateName, GATES, hasRole, look, readVerdict } from "./gate.ts";
 import { commitOf, refreshRef, runGit } from "./git.ts";
 import { listJobs } from "./store.ts";
-import type { JobRecord } from "./types.ts";
+import { CrewCliError, type JobRecord } from "./types.ts";
 import { shellQuote } from "./worker.ts";
 
 const MOST_MERGES = 50;
@@ -28,7 +28,7 @@ function gitBytes(root: string, args: string[]): string | null {
   return p.exitCode === 0 ? p.stdout.toString("latin1") : null; // one character for each byte, so that no two bytes look alike
 }
 
-const PLAIN = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
+const PLAIN = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=none"];
 
 function changedFiles(root: string, from: string, head: string): string[] | null {
   const names = gitBytes(root, ["diff", "--name-only", "-z", ...PLAIN, from, head]);
@@ -67,7 +67,13 @@ export function earlierPass(gate: GateName, root: string, head: string, base: st
   const { what } = GATES[gate];
   for (const job of listJobs(root).filter((j) => hasRole(j.role, gate) && j.head && below.includes(j.head))) {
     const old = job.head ?? "";
-    const seen = look(root, job, GATES[gate]);
+    let seen: ReturnType<typeof look>;
+    try {
+      seen = look(root, job, GATES[gate]);
+    } catch (err) {
+      if (!(err instanceof CrewCliError)) throw err;
+      return { why: err.message.replace(/ Nothing was merged\.$/, "") }; // its machine is down: there may still be a waiver
+    }
     if (seen.state !== "done" && seen.state !== "running") continue; // failed, canceled or timed out: it gave no verdict
     const of = `The ${what} ${job.id} of the earlier head ${old.slice(0, 12)}`;
     if (seen.state === "running") return { why: `${of} is still running.` };
@@ -87,7 +93,7 @@ export function earlierPass(gate: GateName, root: string, head: string, base: st
     if (!brought) return { why: `${of} says PASS, but git could not list what the merges brought in.` };
     if (brought.length > 0) {
       const paths = brought.map((f) => (/^[\w./@+-]+$/.test(f) ? f : shellQuote(f))).join(" ");
-      return { why: `${of} says PASS and the pull request's own change is still the same, but ${base} changed ${brought.length} file${brought.length === 1 ? "" : "s"} it meets since: ${brought.join(", ")}. A recheck of where they meet is enough. For its brief: reviewed ${old}, now ${head}, \`git diff ${old} ${head} -- ${paths}\`.` };
+      return { why: `${of} says PASS and the pull request's own change is still the same, but ${brought.length} file${brought.length === 1 ? "" : "s"} it meets changed since: ${brought.join(", ")}. A recheck of where they meet is enough. For its brief: reviewed ${old}, now ${head}, \`git diff ${old} ${head} -- ${paths}\`.` };
     }
     return { job, note: `${head} has only merges since, the pull request's own change is the same in each of its ${now.size} files, and nothing that came in meets it.` };
   }

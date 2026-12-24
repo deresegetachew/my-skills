@@ -645,8 +645,65 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     s.take();
     const err = refused(s.p, s.merge(), "REVIEW_MISSING");
     const head = s.p.git(["rev-parse", "feat/two"]);
-    expect(err.message).toContain("own change is still the same, but main changed 2 files it meets since: two/beside.ts, two/two.ts.");
+    expect(err.message).toContain("own change is still the same, but 2 files it meets changed since: two/beside.ts, two/two.ts.");
+    expect(err.message).not.toContain("a new push needs a new one");
     expect(err.message).toContain(`A recheck of where they meet is enough. For its brief: reviewed ${s.reviewed}, now ${head}, \`git diff ${s.reviewed} ${head} -- two/beside.ts two/two.ts\`.`);
+  });
+
+  test("a submodule moved in the merge needs a new review, also where git is told not to look at submodules", () => {
+    for (const how of ["in .gitmodules", "in the machine's settings"]) {
+      const p = project();
+      const link = (commit: string): void => { p.git(["update-index", "--add", "--cacheinfo", `160000,${commit},lib/part`]); };
+      const [one, two] = ["1".repeat(40), "2".repeat(40)] as const;
+      p.git(["checkout", "-q", "main"]);
+      mkdirSync(join(p.repo, "lib", "part"), { recursive: true });
+      const ignore = how === "in .gitmodules" ? "\tignore = all\n" : "";
+      writeFileSync(join(p.repo, ".gitmodules"), `[submodule "part"]\n\tpath = lib/part\n\turl = ./part\n${ignore}`);
+      if (!ignore) p.git(["config", "diff.ignoreSubmodules", "all"]);
+      p.git(["add", ".gitmodules"]);
+      link(one);
+      p.git(["commit", "-qm", "a submodule"]);
+      p.git(["init", "-q", "--bare", "-b", "main", join(p.gh.dir, "origin.git")]);
+      p.git(["remote", "add", "origin", join(p.gh.dir, "origin.git")]);
+      p.git(["push", "-q", "origin", "main"]);
+      p.git(["checkout", "-qB", "feat/two", "main"]);
+      mkdirSync(join(p.repo, "two"));
+      writeFileSync(join(p.repo, "two", "two.ts"), "two\n");
+      p.git(["add", "two"]);
+      p.git(["commit", "-qm", "two"]);
+      p.git(["push", "-q", "origin", "feat/two"]);
+      p.check(PASS, { role: "reviewer", ref: "feat/two" });
+      p.git(["checkout", "-q", "main"]);
+      mkdirSync(join(p.repo, "other"));
+      writeFileSync(join(p.repo, "other", "o.ts"), "o\n");
+      p.git(["add", "other"]);
+      p.git(["commit", "-qm", "other"]);
+      p.git(["push", "-q", "origin", "main"]);
+      p.git(["checkout", "-q", "feat/two"]);
+      p.git(["merge", "-q", "--no-commit", "--no-ff", "origin/main"]);
+      link(two);
+      p.git(["commit", "-qm", "take main in"]);
+      p.git(["push", "-q", "origin", "feat/two"]);
+      pullRequest(p.gh, p.git(["rev-parse", "HEAD"]), [{ filename: "two/two.ts" }], 1, [], "main");
+      const err = refused(p, p.merge(), "REVIEW_MISSING");
+      expect({ how, says: err.message.includes("not the same in lib/part") }).toEqual({ how, says: true });
+    }
+  });
+
+  test("an earlier review that cannot be read is no PASS, and a waiver for this head still counts", () => {
+    const s = new Stack();
+    s.squash();
+    s.take();
+    const file = join(s.p.repo, ".crew", "jobs", `${s.review}.json`);
+    writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, "utf8")) as object), remotePath: "/srv/repo", machine: "pc", machineTarget: "false" }));
+    const err = refused(s.p, s.merge(), "REVIEW_MISSING");
+    expect(err.message).toContain(`${s.review} cannot be read from pc`);
+    const head = s.p.git(["rev-parse", "feat/two"]);
+    pullRequest(s.p.gh, head, [{ filename: "two/two.ts" }], 1, ["review-waived"], "main");
+    const body = `<!-- crew-waiver gate=review head=${head} date=2026-12-24 -->\nwaived:\n\n> go`;
+    s.p.gh.reply("api repos/{owner}/{repo}/issues/12/comments?per_page=100", [[{ body, author_association: "OWNER", user: { login: "me", type: "User" } }]]);
+    const res = s.p.merge();
+    expect({ code: res.exitCode, waived: res.stdout.includes("is WAIVED") }).toEqual({ code: 0, waived: true });
   });
 
   test("a design check's PASS counts too, unless main changed anything that is a screen", () => {
@@ -660,7 +717,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
       s.take();
       const res = s.merge([{ filename: "cart/cart.css" }]);
       if (code) {
-        expect(refused(s.p, res, code).message).toContain("it meets since: shared/base.css.");
+        expect(refused(s.p, res, code).message).toContain("1 file it meets changed since: shared/base.css.");
         expect(res.stdout).toContain(`The code review ${ids[0]} says PASS`); // no code of its own is near
       } else {
         expect(res.exitCode).toBe(0);
@@ -691,14 +748,15 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     "a picture changed in the merge": { act: (s) => { s.squash(); s.take({ "two/logo.bin": "\0\x01too" }); }, why: "not the same in two/logo.bin" },
     "a script made executable in the merge": { act: (s) => { s.squash(); s.p.git(["merge", "-q", "--no-commit", "--no-ff", "origin/main"]); chmodSync(join(s.p.repo, "two/new file.ts"), 0o755); s.commit("take main in"); }, why: "not the same in two/new file.ts" },
     "main changed code beside its line": { act: (s) => { s.squash({ "two/two.ts": at(12, "main") }); s.take({ "two/two.ts": text(CODE.map((l, i) => (i === 10 ? "two" : i === 12 ? "main" : l))) }); }, why: "not the same in two/two.ts" },
-    "main changed the same file far from its line": { act: (s) => { s.squash({ "two/two.ts": at(28, "main") }); s.take(); }, why: "it meets since: two/two.ts." },
-    "main changed a file in the same folder": { act: (s) => { s.squash({ "two/beside.ts": "main\n" }); s.take(); }, why: "it meets since: two/beside.ts." },
-    "main added a file in the same folder": { act: (s) => { s.squash({ "two/added.ts": "main\n" }); s.take(); }, why: "it meets since: two/added.ts." },
-    "main removed a file in the same folder": { act: (s) => { s.squash(); s.p.git(["checkout", "-q", "main"]); s.p.git(["rm", "-q", "two/beside.ts"]); s.commit("rm"); s.p.git(["push", "-q", "origin", "main"]); s.p.git(["checkout", "-q", "feat/two"]); s.take(); }, why: "it meets since: two/beside.ts." },
+    "main changed the same file far from its line": { act: (s) => { s.squash({ "two/two.ts": at(28, "main") }); s.take(); }, why: "1 file it meets changed since: two/two.ts." },
+    "main changed a file in the same folder": { act: (s) => { s.squash({ "two/beside.ts": "main\n" }); s.take(); }, why: "1 file it meets changed since: two/beside.ts." },
+    "main added a file in the same folder": { act: (s) => { s.squash({ "two/added.ts": "main\n" }); s.take(); }, why: "1 file it meets changed since: two/added.ts." },
+    "main removed a file in the same folder": { act: (s) => { s.squash(); s.p.git(["checkout", "-q", "main"]); s.p.git(["rm", "-q", "two/beside.ts"]); s.commit("rm"); s.p.git(["push", "-q", "origin", "main"]); s.p.git(["checkout", "-q", "feat/two"]); s.take(); }, why: "1 file it meets changed since: two/beside.ts." },
     "the review was of more than its own change": { opts: { base: [] }, act: (s) => { s.squash(); s.take(); }, why: "not the same in one/one.ts" },
     "the review says FAIL": { opts: { answer: "Verdict: FAIL HEAD_SHA\nNo." }, act: (s) => { s.squash(); s.take(); }, why: "says FAIL" },
     "a later review of that head says FAIL": { act: (s) => { s.p.check("Verdict: FAIL HEAD_SHA\nNo.", { role: "reviewer-2", ref: "feat/two", args: ["--base", "feat/one"] }); s.squash(); s.take(); }, why: "says FAIL" },
     "a review of the new head says FAIL": { act: (s) => { s.squash(); s.take(); s.p.check("Verdict: FAIL HEAD_SHA\nNo.", { role: "reviewer", ref: "feat/two" }); }, why: "says FAIL", code: "REVIEW_FAILED" },
+    "its record names a commit that the reviewed one does not stand on": { act: (s) => { s.squash(); s.take(); const f = join(s.p.repo, ".crew", "jobs", `${s.review}.json`); const j = JSON.parse(readFileSync(f, "utf8")) as { size: object }; writeFileSync(f, JSON.stringify({ ...j, size: { ...j.size, from: s.p.git(["rev-parse", "origin/main"]) } })); }, why: "from where" },
     "its record does not say from where it was": { act: (s) => { s.squash(); s.take(); const f = join(s.p.repo, ".crew", "jobs", `${s.review}.json`); const j = JSON.parse(readFileSync(f, "utf8")) as { size: object }; writeFileSync(f, JSON.stringify({ ...j, size: { ...j.size, from: undefined } })); }, why: "from where" },
   };
   for (const [what, { opts, act, why, code }] of Object.entries(doubts)) {
