@@ -81,5 +81,5 @@ export async function designGate(i: GateInput, d: GateDeps): Promise<GateOutcome
   if (screens.length === 0) return { note: "Design gate: no screen changed." };
   const list = `${screens.slice(0, 5).join(", ")}${screens.length > 5 ? ` and ${screens.length - 5} more` : ""}`;
   const designs = [...new Set(settings.map((s) => s.designs))].join(", ");
-  return passOrWaiver("design", root, i, d, `Pull request ${i.pr} changes ${screens.length} screen file(s) (${list})`, ` (designs: ${designs})`);
+  return passOrWaiver("design", root, i, d, `Pull request ${i.pr} changes ${screens.length} screen file(s) (${list})`, (brought) => settings.some((s) => isScreen(s, brought)), ` (designs: ${designs})`);
 }

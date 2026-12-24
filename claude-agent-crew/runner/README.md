@@ -107,6 +107,21 @@ passes `--admin`, so the rule on main still decides.
   a `security-reviewer` or another role does not count) and the codes `REVIEW_MISSING`, `REVIEW_RUNNING`,
   `REVIEW_FAILED`, `REVIEW_NOT_COUNTED` and `REVIEW_UNREADABLE` (also: not in a git repository). A pull request that
   lacks both a review and a design check is told both at once. The time the gates take is not part of `--timeout`.
+- **A PASS of an earlier head counts** when the pull request's own change is provably the same, for both gates. This is for
+  a stacked pull request: the lower one is squashed, `main` is taken in, and the head is new although nothing of its own
+  changed. All of this must hold, and otherwise a new check is needed, as before, with the reason in the refusal:
+  - only merges lie between the two heads (by first parent), and the newest check of those heads says PASS;
+  - the job's record says from which commit its change was counted (`size.from`, so give a stacked review its `--base`);
+  - the change since that commit and the change since the merge base with the pull request's base now are the same in every
+    file: lines, spaces, context lines, modes and binary content;
+  - what the merges brought in does not meet it: for the code review no file of its own and none in the same folder, for the
+    design check nothing that matches `design.screens`. An unchanged change can still break on new code beside it.
+
+  When only the last one fails, the refusal says that a recheck of where they meet is enough, with the two heads and the
+  files, ready for its brief.
+
+  It is said with the result, kept in `.crew/results.jsonl` (`carried`) and shown by `results`. Line numbers are not
+  compared, so a block that a merge put at another place with the same lines around it is not noticed.
 - **The design gate.** Where `.claude/crew.json` has `design` settings (see `project-setup.md`), a pull request that
   changes a screen needs a design-check PASS for exactly this head. It is looked for at the start and again right
   before the merge.
