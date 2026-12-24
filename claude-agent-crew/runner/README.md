@@ -120,6 +120,7 @@ passes `--admin`, so the rule on main still decides.
     design checks were started from.
   - *The human can waive it* with `waive` (below). The waiver is printed with the merge's result.
 - A draft, closed or merged pull request is not merged (`PR_IS_DRAFT`, `PR_NOT_OPEN`).
+- A crew job is refused, as for `waive` below (`MERGE_NOT_ALLOWED`), also with `--dry-run`.
 - **Timeout**: exit 5 (`CHECKS_TIMEOUT`), with a `Still pending: ...` line.
 - **On merge** it prints `Merged #<pr> (<method>) at <sha>` and exits 0.
 - **`--dry-run`** looks once and says what it would do and why, without rerunning or merging: exit 0 would merge,

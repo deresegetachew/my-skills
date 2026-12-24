@@ -3,7 +3,7 @@
 // out for the job and the first line of the job's own report. A waiver is a label and a comment (`crew waive`).
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { CREW_TS, RUNNER_CMD } from "./cli.ts";
 import { type GhFn, type Sleep, asRecord, asString, ghJson, sameCommit } from "./gh.ts";
 import { getRepoRoot } from "./git.ts";
@@ -52,6 +52,13 @@ export interface GateOutcome {
 
 export function refuse(code: string, message: string, fix: string): CrewCliError {
   return new CrewCliError(code, `${message} Nothing was merged.`, fix, 3);
+}
+
+/** A crew job may not lift the gate that judges its work, nor merge it. Known by its session and by its folder. */
+export function assertNotAWorker(code: string, cannot: string, fix: string): void {
+  const inWorktree = `${process.cwd()}${sep}`.includes(`${sep}.crew${sep}worktrees${sep}`);
+  if (!process.env.CREW_JOB && !inWorktree) return;
+  throw new CrewCliError(code, `A crew job cannot ${cannot} (${process.env.CREW_JOB || "this folder is a crew worktree"}). Nothing was changed.`, fix);
 }
 
 /** crew.json as an object; throws CONFIG_INVALID when it cannot be used. */

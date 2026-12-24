@@ -6,7 +6,7 @@ const UNREADABLE_REASON = "guard could not read the command";
 const MAX_RECURSION_DEPTH = 8;
 /** Set by the runner for a job that only reviews or reads. The worker's own commands cannot change the hook's environment. */
 const READ_ONLY_JOB = process.env.CREW_READ_ONLY === "1";
-const READ_ONLY_REASON = "this job only reviews: it may not commit, push, approve, add labels or write through gh api; put it in your report or a gh pr comment";
+const READ_ONLY_REASON = "this job only reviews: it may not commit, push, approve, change labels, open or close a pull request, start a workflow or write through gh api; put it in your report or a gh pr comment";
 
 const SHELL_BINARIES = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
 const SHELL_KEYWORDS = new Set([
@@ -2314,14 +2314,42 @@ function isGraphqlEndpoint(endpoint: string): boolean {
   return /(^|\/)graphql$/i.test(path);
 }
 
+const SHELL_VARIABLE = /\$\{[^}]*\}|\$\w+|\$./g;
+const MERGE_PATHS = ["repos/*/*/pulls/*/merge", "repos/*/*/merges", "repositories/*/pulls/*/merge", "repositories/*/merges"].map((p) => p.split("/"));
+
+/** Whether an address with shell variables in it could be one that merges, by what stands before the first and after the last. */
+function mayMerge(endpoint: string): boolean {
+  const marked = endpoint.replace(SHELL_VARIABLE, "\0").split(/[?#]/)[0].replace(/^https?:\/\/[^/\0]*/i, "");
+  if (!marked.includes("\0")) return false;
+  if (/\.\.|%/.test(marked)) return true; // it can be turned into any address
+  const parts = marked.toLowerCase().replace(/\/(\.?\/)+/g, "/").replace(/^\/|\/$/g, "").replace(/^api\/v3\//, "").split("\0");
+  const head = parts[0].split("/");
+  const tail = parts[parts.length - 1].split("/").reverse();
+  return MERGE_PATHS.some((path) => {
+    const end = [...path].reverse();
+    // The words next to a variable may be cut anywhere; the others are whole.
+    const starts = head.every((word, i) => path[i] === "*" || (i < head.length - 1 ? path[i] === word : path[i]?.startsWith(word)));
+    return starts && tail.every((word, i) => end[i] === "*" || (i < tail.length - 1 ? end[i] === word : end[i]?.endsWith(word)));
+  });
+}
+
+/** Whether gh graphql gets a query that cannot be read: all of it, its field's name or what it selects is a shell variable. */
+function hidesQuery(field: string): boolean {
+  const [name = ""] = field.split("=");
+  if (name.includes("$")) return true;
+  return /^query=/i.test(field) && (!field.replace(/\$\{[^}]*\}/g, "").includes("{") || /\{\s*\$/.test(field));
+}
+
 const GH_TEXT_FLAGS = new Set(["-b", "--body", "-F", "--body-file", "-t", "--title"]);
 
-/** Whether gh is asked to approve a pull request or to add a label. */
-function approvesOrLabels(cmd: string, sub: string, args: string[]): boolean {
+/** Whether gh is asked for what a job that only reviews may not do: approve, change labels or a pull request's state, start a workflow. */
+function isNoReview(cmd: string, sub: string, args: string[]): boolean {
   const flags = args.filter((arg, i) => arg.startsWith("-") && !GH_TEXT_FLAGS.has(args[i - 1] ?? ""));
   if (cmd === "pr" && sub === "review") return flags.some((f) => /^--approve(=|$)/.test(f) || /^-[cr]*a/.test(f));
+  if (cmd === "workflow") return sub === "run";
   if (cmd !== "pr" && cmd !== "issue") return false;
-  if (sub === "edit") return flags.some((f) => /^--add-label(=|$)/.test(f));
+  if (["ready", "close", "reopen"].includes(sub)) return true;
+  if (sub === "edit") return flags.some((f) => /^--(add|remove)-label(=|$)/.test(f));
   return sub === "create" && flags.some((f) => /^--label(=|$)/.test(f) || /^-[a-z]*l/.test(f));
 }
 
@@ -2361,7 +2389,7 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
     return deny("merging pull requests via gh pr merge is not allowed");
   }
 
-  if (READ_ONLY_JOB && approvesOrLabels(cmd ?? "", sub ?? "", args.slice(i))) return deny(READ_ONLY_REASON);
+  if (READ_ONLY_JOB && isNoReview(cmd ?? "", sub ?? "", args.slice(i))) return deny(READ_ONLY_REASON);
 
   if (cmd === "repo" && sub === "delete") {
     return deny("deleting repositories via gh repo delete is not allowed");
@@ -2439,9 +2467,15 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
     // As gh does it: fields or a body make it a POST. A method that cannot be read counts as a write.
     const writes = methods.length > 0 ? methods.some((m) => !/^(GET|HEAD)$/i.test(m)) : hasInputFlag || fieldValues.length > 0;
 
+    // A merge is a PUT or a POST, so an address with a variable may be patched or deleted.
+    const puts = writes && (methods.length === 0 || methods.some((m) => !/^(GET|HEAD|PATCH|DELETE)$/i.test(m)));
+
     for (const { value: endpoint, hasCmdSub } of positionals) {
       if (writes && isMergeEndpoint(endpoint)) {
         return deny("merging through gh api is not allowed");
+      }
+      if (puts && mayMerge(endpoint)) {
+        return deny("this gh api address has a variable where a merge could stand; write the address out");
       }
       if (READ_ONLY_JOB && (isGraphqlEndpoint(endpoint) ? fieldValues.some((f) => /\bmutation\b/i.test(f.value)) : writes)) {
         return deny(READ_ONLY_REASON);
@@ -2459,6 +2493,9 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
           return deny(
             "passing --input to gh api graphql is not allowed because the payload cannot be inspected"
           );
+        }
+        if (fieldValues.some((f) => hidesQuery(f.value))) {
+          return deny("a gh api graphql query in a variable is not allowed because it cannot be inspected; write the query out");
         }
         if (hasAtFileQuery) {
           return deny(

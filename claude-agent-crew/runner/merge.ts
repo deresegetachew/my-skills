@@ -3,7 +3,7 @@
 
 import { type Flags, RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { designGate } from "./design.ts";
-import { type GateOutcome, reviewGate } from "./gate.ts";
+import { type GateOutcome, assertNotAWorker, reviewGate } from "./gate.ts";
 import {
   type GhFn,
   type Sleep,
@@ -548,6 +548,7 @@ function readOptions(args: string[]): MergeOptions | null {
 export async function cmdMergeWhenGreen(args: string[], gh: GhFn = realGh): Promise<number | "help"> {
   const options = readOptions(args);
   if (!options) return "help";
+  assertNotAWorker("MERGE_NOT_ALLOWED", "merge a pull request", "Finish your report; only the orchestrator merges.");
   return mergeWhenGreen(options, {
     gh,
     sleep: (ms) => Bun.sleep(ms),

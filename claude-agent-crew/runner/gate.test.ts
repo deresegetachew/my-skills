@@ -521,6 +521,16 @@ describe("crew waive", () => {
     expect(posts(p)).toEqual([]);
   });
 
+  test("a crew job cannot merge: not from its session, not from its worktree, and GitHub is not asked", () => {
+    const p = project();
+    p.push();
+    const out = join(p.gh.dir, "out.txt");
+    const merge = `"${process.execPath}" "${CREW_TS}" merge-when-green 12 --require build`;
+    p.check(PASS, { also: `${merge} > "${out}" 2>&1; cd "${p.repo}"; ${merge} --dry-run >> "${out}" 2>&1; cd - > /dev/null; CREW_JOB= ${merge} >> "${out}" 2>&1` });
+    expect(readFileSync(out, "utf8").match(/MERGE_NOT_ALLOWED/g)?.length).toBe(3);
+    expect(p.gh.calls()).toEqual([]);
+  });
+
   test("refuses without the human's words, with a day that is not real or not yet, or for an unknown gate", () => {
     const p = project();
     p.push();

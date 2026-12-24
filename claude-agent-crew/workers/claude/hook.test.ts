@@ -46,10 +46,15 @@ describe("claude worker guard hook", () => {
       "gh pr review 5 --approve", "gh pr review 5 -a -b fine", "gh pr review -ab fine 5", "gh pr edit 5 --add-label review-waived", "gh pr edit 5 --add-label=design-waived", "gh issue edit 5 --add-label x",
       "gh pr create --label x --fill", "gh pr create -l x", "gh api repos/o/r/issues/5/labels -f 'labels[]=review-waived'", "gh api -X POST repos/o/r/pulls/5/reviews -f event=APPROVE", "gh api repos/o/r/pulls/5/reviews --input r.json",
       "gh api -X DELETE repos/o/r/issues/5/labels/x", "gh api graphql -f query='mutation { addLabelsToLabelable(input:{}) { clientMutationId } }'", "bash -c 'git commit -m x'",
+      "gh pr ready 5", "gh pr ready 5 --undo", "gh pr close 5", "gh pr reopen 5", "gh -R o/r pr close 5 --comment x", "gh pr edit 5 --remove-label stop", "gh issue edit 5 --remove-label=stop", "gh workflow run ci.yml", "gh workflow run ci.yml --ref feat/x",
     ];
     const allowed = [
       "git status", "git diff main...HEAD", "git log --grep commit", "bun test", "gh pr view 5", "gh pr diff 5", "gh pr comment 5 --body 'Verdict: PASS'", "gh pr review 5 --comment -b 'one finding'", "gh pr review 5 --request-changes -b '--approve is wrong here'",
       "gh api repos/o/r/pulls/5/files --paginate", "gh api -X GET search/issues -f q=x", "gh api graphql -f query='{ viewer { login } }'", "gh label list", "gh pr list --label ready", "echo x > /tmp/note",
+      "git show HEAD", "git blame src/a.ts", "git grep -n merge", "git fetch origin pull/5/head", "git worktree list", "git stash list", "git log --oneline -5 && git status --short", "git diff --stat origin/main...HEAD | tail -1",
+      "bun test src/a.test.ts --timeout 60000", "bun x tsc --noEmit", "pnpm install --frozen-lockfile", "pnpm --filter api test", "npx playwright test", "docker compose up -d", "curl -s http://localhost:3000/health",
+      "gh pr checks 5", "gh pr list --state merged", "gh pr view 5 --json title,labels", "gh pr view 5 --comments", "gh issue view 5", "gh run list --branch feat/x", "gh run view 9 --log-failed", "gh workflow view ci.yml", "gh workflow list", "gh pr checkout 5 --detach",
+      "gh api repos/o/r/pulls/$N/comments", "gh api \"$URL\"", "gh api graphql -f query='query($n:Int!){ x(n:$n) }' -F n=5", "rg -n 'gh pr ready' docs", "sed -n 1,20p a.ts", "for f in a b; do wc -l $f; done",
     ];
     for (const cmd of refused) {
       expect({ cmd, out: decision(runHook(bash(cmd), readOnly).stdout || "{}") }).toEqual({ cmd, out: "deny" });
