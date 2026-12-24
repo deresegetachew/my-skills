@@ -53,6 +53,9 @@ agy -p /usage
   programs, `gh` commands it does not know): `workers/claude/WORKER.md` lists them, issue 684 has the fix that would hold,
   a token that can only read.
 - `PreToolUse` hooks receive JSON with `cwd`, `toolCall.name` (`"run_command"`), `toolCall.args.CommandLine`, and `lastUserInput`.
+- Every agent also has `manage_task` (`list`, `status`, `kill`, `send_input`) and `send_message`, whatever its `tools:` says. Typed
+  into a `bash` that was started before, a `git push` went past the guard (tried live, 24 Dec 2026, agy 1.6.4): the hook's matcher
+  has `manage_task` too since then, and `send_input` is refused.
 - A `PreToolUse` hook must **always** exit `0` and print JSON: `{"decision":"allow"}` to allow (an empty `{}` is treated as a refusal), or `{"decision":"deny","reason":"..."}` to refuse.
 - Deny rules in settings match by command prefix (e.g. `command(git push)`); regex rules did not match.
 

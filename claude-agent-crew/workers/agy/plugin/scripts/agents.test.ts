@@ -54,10 +54,12 @@ describe("crew agents", () => {
     }
   });
 
-  test("the guard sees every command: the hook's matcher is the tool that runs them", () => {
+  test("the guard sees every command, and every tool that types into one", () => {
     const hooks = JSON.parse(readFileSync(join(PLUGIN, "hooks.json"), "utf8"));
     const matchers = Object.values(hooks).flatMap((h) => (h as { PreToolUse?: { matcher: string }[] }).PreToolUse ?? []).map((m) => m.matcher);
-    expect(matchers.some((m) => new RegExp(`^(?:${m})$`).test("run_command"))).toBe(true);
+    for (const tool of ["run_command", "manage_task", "send_command_input"]) {
+      expect(matchers.some((m) => new RegExp(`^(?:${m})$`).test(tool))).toBe(true);
+    }
   });
 
   test("the guard hook puts bun's default folder on PATH", () => {

@@ -3901,6 +3901,11 @@ export function checkCommand(commandLine: string, depth = 0): GuardDecision {
   return allow();
 }
 
+/** What a job may do with its own background commands (agy's `manage_task`). */
+const TASK_ACTIONS = new Set(["list", "status", "kill"]);
+const TYPING_REASON =
+  "typing into a running command is not allowed: start it so that it asks nothing (its --yes or --no-input option, or an input file) and run each command on its own";
+
 export function evaluateHookInput(rawStdin: string): GuardDecision {
   try {
     const trimmed = rawStdin.trim();
@@ -3921,6 +3926,13 @@ export function evaluateHookInput(rawStdin: string): GuardDecision {
     const args = (toolCall as Record<string, unknown>).args;
     if (typeof args !== "object" || args === null) {
       return deny(UNREADABLE_REASON);
+    }
+
+    const name = (toolCall as Record<string, unknown>).name;
+    if (name === "manage_task" || name === "send_command_input") {
+      // What is typed into a started shell never comes by as a command, and a word can come in pieces: no typing at all.
+      const action = (args as Record<string, unknown>).Action;
+      return name === "manage_task" && typeof action === "string" && TASK_ACTIONS.has(action) ? allow() : deny(TYPING_REASON);
     }
 
     const commandLine = (args as Record<string, unknown>).CommandLine;

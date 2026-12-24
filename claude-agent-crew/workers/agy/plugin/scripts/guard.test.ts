@@ -453,6 +453,29 @@ describe("guard payload and CLI contract", () => {
     });
   });
 
+  const call = (name: string, args: Record<string, unknown>): string => JSON.stringify({ toolCall: { name, args } });
+
+  test("refuses to type into a running command, whatever the words", () => {
+    // Tried live on 24 Dec 2026: `git push` typed into a started bash went past the guard.
+    for (const Input of ["git push origin feat\n", "git pu", "y\n", ""]) {
+      const verdict = evaluateHookInput(call("manage_task", { Action: "send_input", TaskId: "c/task-2", Input }));
+      expect(verdict.decision).toBe("deny");
+      expect(verdict.decision === "deny" && verdict.reason).toContain("typing into a running command");
+    }
+    expect(evaluateHookInput(call("send_command_input", { CommandId: "1", Input: "sh" })).decision).toBe("deny");
+  });
+
+  test("a job may list, watch and end its own background commands", () => {
+    for (const Action of ["list", "status", "kill"]) {
+      expect(evaluateHookInput(call("manage_task", { Action, TaskId: "c/task-2" }))).toEqual({ decision: "allow" });
+    }
+  });
+
+  test("an action of manage_task it does not know is refused", () => {
+    expect(evaluateHookInput(call("manage_task", { Action: "attach", TaskId: "c/task-2" })).decision).toBe("deny");
+    expect(evaluateHookInput(call("manage_task", { TaskId: "c/task-2" })).decision).toBe("deny");
+  });
+
   test("CLI exits 0 and prints allow JSON for allowed payload", async () => {
     const { exitCode, output } = await runGuardCli(makeHookPayload("git push origin feature/x"));
     expect(exitCode).toBe(0);
