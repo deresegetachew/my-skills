@@ -16,7 +16,6 @@
   "maxChangedLines": 400,
   "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "days": 7 },
   "skillRoutes": [
-    { "roles": ["design-check"], "skills": ["<the skill for checking screens>"] },
     { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }
   ],
   "waiveLabels": { "design": "design-waived", "review": "review-waived" },

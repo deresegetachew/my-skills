@@ -5,6 +5,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, relative } from "node:path";
 import { RUNNER_CMD } from "./cli.ts";
+import { isDesignCheck } from "./git.ts";
 import { DESIGN_FIX, isScreen, parseDesignSettings } from "./design_settings.ts";
 import { jobPaths, pathsInBrief } from "./skills.ts";
 import { CrewCliError, type DesignSettings, type JobDesign } from "./types.ts";
@@ -82,6 +83,8 @@ export function assignDesign(o: DesignRequest): JobDesign | undefined {
   }
   const files = toldDesigns(o);
   const skipped = o.noDesign?.trim() ?? null;
+  const run = isDesignCheck(o.roles) ? o.settings?.run : undefined;
+  if (run) return { files, skipped, run };
   if (files.length > 0 || skipped !== null) return { files, skipped };
   if (!o.settings || !isBuilder(o.roles)) return undefined;
 
@@ -104,7 +107,8 @@ export function describeDesign(design: JobDesign, worktree: string): string {
   if (design.unknown) return "Design: not checked, neither the brief nor the branch names a path; name the files the job is about";
   const files = design.files.map((f) => relative(worktree, f.path) + (f.frame ? `#${f.frame}` : "")).join(", ");
   const skipped = design.skipped === null ? "" : `(--no-design: ${design.skipped})`;
-  return `Design: ${[files || "none", skipped].filter(Boolean).join(" ")}`;
+  const run = design.run ? `(${design.run.length} command${design.run.length === 1 ? "" : "s"} to build and start the screen)` : "";
+  return `Design: ${[files || "none", skipped, run].filter(Boolean).join(" ")}`;
 }
 
 export function briefWithDesign(brief: string, design: JobDesign | undefined): string {
@@ -116,6 +120,9 @@ export function briefWithDesign(brief: string, design: JobDesign | undefined): s
   }
   if (design.skipped !== null) {
     parts.push(`This job has no design, because no screen may change its look (${design.skipped}). Every screen must look the same afterwards; if that cannot be, stop and report BLOCKED.`);
+  }
+  if (design.run) {
+    parts.push(`This project's commands to build and start the screen, from the top of your copy. Use them before you try your own; say in the report when one fails.\n${design.run.map((c) => `    ${c}`).join("\n")}`);
   }
   return [...parts, brief].join("\n\n");
 }

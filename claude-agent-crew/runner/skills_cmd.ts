@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { RUNNER_CMD, listFlag, parseFlags, printTable, stringFlag } from "./cli.ts";
 import { canonicalizePath, getRepoRoot } from "./git.ts";
-import { claudeDir, globMatches, jobPaths, readableSkill, routeSkills, skillDir } from "./skills.ts";
+import { claudeDir, globMatches, jobPaths, pickSkills, readableSkill, skillDir } from "./skills.ts";
 import { crewDir, readCrewConfig } from "./store.ts";
 import { CrewCliError, type UsageRecord } from "./types.ts";
 
@@ -123,17 +123,18 @@ function list(root: string, args: string[]): number {
   if (role === undefined || !roleConfig) {
     throw new CrewCliError("UNKNOWN_ROLE", `--role must name a role of .claude/crew.json: ${Object.keys(config.roles).join(", ")}.`, usage);
   }
-  if (!config.skillRoutes) {
+  const about = { routes: config.skillRoutes, roles: [role, roleConfig.agent ?? role], designOn: config.design !== undefined };
+  if (!config.skillRoutes && pickSkills(about, () => []).length === 0) {
     console.log("There are no skillRoutes in .claude/crew.json: the job gets no skill named, and every installed one is listed to it.");
     return 0;
   }
   const briefFile = stringFlag(flags, "brief");
   const told = listFlag(flags, "paths").flatMap((p) => p.split(",")).map((p) => p.trim()).filter(Boolean);
   const paths = jobPaths(root, root, briefFile === undefined ? "" : readFileSync(briefFile, "utf8"), told);
-  const picked = routeSkills(config.skillRoutes, [role, roleConfig.agent ?? role], paths);
-  for (const { name, why } of picked) {
+  const picked = pickSkills(about, () => paths);
+  for (const { name, why, dir } of picked) {
     try {
-      const skill = readableSkill(root, name, why);
+      const skill = readableSkill(root, name, why, dir);
       console.log(`${skill.name} (${why}): ${skill.path}`);
     } catch (err) {
       if (!(err instanceof CrewCliError)) throw err;

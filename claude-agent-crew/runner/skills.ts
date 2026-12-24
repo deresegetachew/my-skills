@@ -5,7 +5,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { CREW_TS } from "./cli.ts";
-import { canonicalizePath, remoteDefaultBranch, runGit, type WorktreeAssignment } from "./git.ts";
+import { canonicalizePath, isDesignCheck, remoteDefaultBranch, runGit, type WorktreeAssignment } from "./git.ts";
 import { CrewCliError, type JobSkill, type JobSkills, type SkillRoute } from "./types.ts";
 
 const SUBMODULE_TIMEOUT_MS = 120_000;
@@ -135,8 +135,7 @@ export function skillVersion(dir: string): string | null {
   return tree.stdout.slice(0, 12) + (changed ? "-changed" : "");
 }
 
-export function readableSkill(worktree: string, name: string, why: string): JobSkill {
-  const dir = skillDir(worktree, name);
+export function readableSkill(worktree: string, name: string, why: string, dir = skillDir(worktree, name)): JobSkill {
   const path = join(dir, "SKILL.md");
   try {
     readFileSync(path);
@@ -220,9 +219,21 @@ export interface SkillRequest {
   designOn: boolean;
 }
 
+/**
+ * The skills a job gets by the routes. What a design check does stands in one place, the crew's own `design-check/`: a
+ * project's skill of that name is for whoever builds, so a check never gets it.
+ */
+export function pickSkills(o: { routes: SkillRoute[] | undefined; roles: string[]; designOn: boolean }, paths: () => string[]): Array<{ name: string; why: string; dir?: string }> {
+  const routed = o.routes ? routeSkills(o.routes, o.roles, paths()) : [];
+  if (!o.designOn || !isDesignCheck(o.roles)) return routed;
+  const own = { name: "design-check", why: "the crew's own check", dir: join(import.meta.dir, "..", "design-check") };
+  return [own, ...routed.filter((s) => basename(s.name) !== own.name)];
+}
+
 /** Picks a job's skills and checks each can be read. Undefined when the router is off. */
 export function assignSkills(o: SkillRequest): JobSkills | undefined {
-  if (!o.routes) {
+  const picked = pickSkills(o, () => jobPaths(o.repoRoot, o.worktree, o.brief, o.paths));
+  if (!o.routes && picked.length === 0) {
     if ((o.paths.length === 0 || o.designOn) && o.without.length === 0) return undefined;
     throw new CrewCliError(
       "NO_SKILL_ROUTES",
@@ -230,7 +241,6 @@ export function assignSkills(o: SkillRequest): JobSkills | undefined {
       'Add "skillRoutes" to .claude/crew.json, or leave the flags out.',
     );
   }
-  const picked = routeSkills(o.routes, o.roles, jobPaths(o.repoRoot, o.worktree, o.brief, o.paths));
   const names = picked.map((s) => basename(s.name));
   const typo = o.without.find((name) => !names.includes(name));
   if (typo !== undefined) {
@@ -241,8 +251,8 @@ export function assignSkills(o: SkillRequest): JobSkills | undefined {
     );
   }
   const kept = picked.filter((s) => !o.without.includes(basename(s.name)));
-  initSkillSubmodules(o.worktree, kept.map((s) => s.name));
-  return { given: kept.map((s) => readableSkill(o.worktree, s.name, s.why)), without: o.without, opened: null };
+  initSkillSubmodules(o.worktree, kept.filter((s) => !s.dir).map((s) => s.name));
+  return { given: kept.map((s) => readableSkill(o.worktree, s.name, s.why, s.dir)), without: o.without, opened: null };
 }
 
 /** The line `start` prints. */

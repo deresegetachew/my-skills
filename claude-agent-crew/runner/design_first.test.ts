@@ -169,3 +169,55 @@ describe("no design, no screen work", () => {
     expect(readFileSync(join(t.root, "ssh"), "utf8")).toContain(`'--design' 'design/cart.html' '--no-design' 'it'\\''s a fix'`);
   });
 });
+
+describe("what a design check gets", () => {
+  const METHOD = resolve(import.meta.dir, "..", "design-check", "SKILL.md");
+  const RUN = ["pnpm install --frozen-lockfile", "pnpm --filter web... build"];
+
+  function configure(t: Env, change: (config: Record<string, unknown>) => void): void {
+    const file = join(t.repo, ".claude", "crew.json");
+    const config = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    change(config);
+    writeFileSync(file, JSON.stringify(config));
+  }
+
+  test("the crew's own text and the project's build commands stand above the brief of a check, and of nobody else", () => {
+    const t = setup({ ...DESIGN, run: RUN });
+    configure(t, (c) => { c.roles = { ...(c.roles as object), screens: { worker: "claude", machine: "local", agent: "design-check" } }; });
+    for (const role of ["design-check", "screens"]) {
+      const r = done(t, role, SCREEN);
+      expect(r.record.skills?.given.map((s) => s.path)).toEqual([METHOD]);
+      expect(r.out).toContain("Skills: design-check@");
+      expect(r.out).toContain("(2 commands to build and start the screen)");
+      const at = [METHOD, ...RUN, SCREEN.trim()].map((part) => r.prompt.indexOf(part));
+      expect(at.every((i) => i >= 0)).toBe(true);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+    }
+    for (const role of ["reviewer", "builder"]) {
+      const r = done(t, role, SCREEN, role === "builder" ? ["--design", "design/cart.html"] : []);
+      expect(r.prompt).not.toContain(METHOD);
+      expect(r.prompt).not.toContain(RUN[0] ?? "");
+    }
+  });
+
+  test("a project's skill of that name is the builder's: a check gets the crew's instead, beside its other skills, and --without-skill takes it away", () => {
+    const t = setup();
+    for (const name of ["design-check", "house-style"]) put(join(t.repo, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: x\n---\n`);
+    for (const args of [["add", "-A"], ["commit", "-q", "-m", "skills"]]) Bun.spawnSync(["git", ...args], { cwd: t.repo, env: t.env });
+    configure(t, (c) => { c.skillRoutes = [{ roles: ["design-check*", "builder"], skills: ["design-check", "house-style"] }]; });
+    const given = (r: { record: JobRecord }): string[] => (r.record.skills?.given ?? []).map((s) => (s.path.startsWith(r.record.worktree) ? `project ${s.name}` : s.path));
+    expect(given(done(t, "design-check", SCREEN))).toEqual([METHOD, "project house-style"]);
+    expect(given(done(t, "builder", SCREEN, ["--design", "design/cart.html"]))).toEqual(["project design-check", "project house-style"]);
+    expect(given(done(t, "design-check", SCREEN, ["--without-skill", "design-check"]))).toEqual(["project house-style"]);
+    const list = Bun.spawnSync([process.execPath, CREW_TS, "skills", "list", "--role", "design-check"], { cwd: t.repo, env: t.env, stdout: "pipe" }).stdout.toString();
+    expect(list).toContain(METHOD);
+    expect(list).not.toContain(join(t.repo, ".claude", "skills", "design-check"));
+  });
+
+  test("design.run must be a list of commands", () => {
+    for (const run of ["pnpm build", [], [""], [3]]) {
+      const { err } = crew(setup({ ...DESIGN, run }), "start", "design-check", SCREEN);
+      expect([err?.code, err?.message.includes('"design.run"')]).toEqual(["CONFIG_INVALID", true]);
+    }
+  });
+});

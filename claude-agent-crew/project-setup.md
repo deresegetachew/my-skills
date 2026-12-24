@@ -41,7 +41,9 @@ key back, so nobody copies secrets.
    user sees; `designs`, where the boards are; and optionally `ignore`, the globs that are not screens (the default
    is tests: `*.{test,spec,cy}.*` and the folders `__tests__`, `tests`, `test`, `e2e`). A glob without `/` matches
    the file name in any folder. Commit it: the gate also reads the copy on origin's default branch, so editing the
-   local file does not turn it off. Leave `design` out when the project has no screens. The `design-check` role
+   local file does not turn it off. Leave `design` out when the project has no screens. `run`, a list of commands, says
+   how to build and start a screen from a fresh copy; every design check gets them (try them in a new worktree first).
+   Update the skill on every machine before you add `run`: an older runner refuses a setting it does not know. The `design-check` role
    needs a shell and a browser: a `claude` role has a shell, agy's own `design-check` agent has not, so on agy set
    `"agent": "journey-tester"`. The same setting stops a builder job on a screen that names no design (runner README,
    "Design first"). Install the project's Playwright browser on that role's machine.

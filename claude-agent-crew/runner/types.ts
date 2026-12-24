@@ -70,6 +70,8 @@ export interface DesignSettings {
   screens: string[];
   ignore: string[];
   designs: string;
+  /** The commands that build and start the screen, given to a design check. */
+  run?: string[];
 }
 
 export interface JobDesign {
@@ -78,6 +80,8 @@ export interface JobDesign {
   skipped: string | null;
   /** Set when no path of the job was known, so nobody could tell whether it builds a screen. */
   unknown?: true;
+  /** A design check: the project's commands that build and start the screen. */
+  run?: string[];
 }
 
 /** The limits the runner keeps by itself; `crew.json` may leave each of them out. */

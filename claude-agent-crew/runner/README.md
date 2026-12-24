@@ -289,6 +289,9 @@ nothing here happens.
   worker to run `skills find` when the task needs one that was not routed.
 - **`--without-skill <name>`** (repeatable) runs the same job without one of its skills, to see whether the skill earns
   its place. A name the job would not get is refused (`SKILL_NOT_ROUTED`).
+- **A design check** in a project with the `design` setting always gets the crew's own `design-check/SKILL.md`, with or
+  without routes, and never a project's skill of the same name, which is written for whoever builds. Take it away with
+  `--without-skill design-check`.
 - **Recorded** in the job record and in `usage.jsonl`, beside cost, turns and result: `skills.given` (name and
   version), `skills.without` and `skills.opened`. The version is the git tree id of the skill's folder: the same id is
   the same content. `opened` is read from the claude session's transcript after the job: a `SKILL.md` it read without
@@ -314,8 +317,10 @@ The `design` setting of `.claude/crew.json` says which files are screens and whe
 design gate of `merge-when-green` reads; without it nothing here happens.
 
 ```json
-"design": { "screens": ["apps/web/**/*.tsx", "*.css"], "designs": "design/" }
+"design": { "screens": ["apps/web/**/*.tsx", "*.css"], "designs": "design/", "run": ["pnpm install --frozen-lockfile", "pnpm --filter web... build", "pnpm --filter web preview --port $PORT"] }
 ```
+
+`run` is for design checks only: the commands that build and start a screen from a fresh copy, put above their brief.
 
 - **Who**: a job whose role, or the `agent` it runs, is `builder` or `builder-<something>`. Designers, researchers,
   reviewers and design checks start without a design.
