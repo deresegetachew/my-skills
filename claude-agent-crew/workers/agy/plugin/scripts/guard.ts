@@ -4,6 +4,9 @@ export type GuardDecision =
 
 const UNREADABLE_REASON = "guard could not read the command";
 const MAX_RECURSION_DEPTH = 8;
+/** Set by the runner for a job that only reviews or reads. The worker's own commands cannot change the hook's environment. */
+const READ_ONLY_JOB = process.env.CREW_READ_ONLY === "1";
+const READ_ONLY_REASON = "this job only reviews: it may not commit, push, approve, add labels or write through gh api; put it in your report or a gh pr comment";
 
 const SHELL_BINARIES = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
 const SHELL_KEYWORDS = new Set([
@@ -2239,6 +2242,8 @@ function checkGit(
     return deny("command substitution in git subcommand is not allowed");
   }
 
+  if (READ_ONLY_JOB && (subcommand === "push" || subcommand === "commit")) return deny(READ_ONLY_REASON);
+
   const rest = args.slice(i);
   const restCmdSub = cmdSub.slice(i);
   if (subcommand === "push") return checkGitPush(rest, restCmdSub);
@@ -2277,7 +2282,17 @@ function normalizeGhApiPath(endpoint: string): string {
     }
     segments.push(part);
   }
-  return segments.join("/");
+  path = segments.join("/");
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+/** The endpoints that merge: a pull request, or one branch into another. */
+function isMergeEndpoint(endpoint: string): boolean {
+  return /(^|\/)(pulls\/[^/]+\/merge|repos\/[^/]+\/[^/]+\/merges|repositories\/[^/]+\/merges)$/i.test(normalizeGhApiPath(endpoint));
 }
 
 function isProtectedGhApiEndpoint(endpoint: string): boolean {
@@ -2297,6 +2312,17 @@ function isProtectedGhApiEndpoint(endpoint: string): boolean {
 function isGraphqlEndpoint(endpoint: string): boolean {
   const path = normalizeGhApiPath(endpoint);
   return /(^|\/)graphql$/i.test(path);
+}
+
+const GH_TEXT_FLAGS = new Set(["-b", "--body", "-F", "--body-file", "-t", "--title"]);
+
+/** Whether gh is asked to approve a pull request or to add a label. */
+function approvesOrLabels(cmd: string, sub: string, args: string[]): boolean {
+  const flags = args.filter((arg, i) => arg.startsWith("-") && !GH_TEXT_FLAGS.has(args[i - 1] ?? ""));
+  if (cmd === "pr" && sub === "review") return flags.some((f) => /^--approve(=|$)/.test(f) || /^-[cr]*a/.test(f));
+  if (cmd !== "pr" && cmd !== "issue") return false;
+  if (sub === "edit") return flags.some((f) => /^--add-label(=|$)/.test(f));
+  return sub === "create" && flags.some((f) => /^--label(=|$)/.test(f) || /^-[a-z]*l/.test(f));
 }
 
 function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
@@ -2335,6 +2361,8 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
     return deny("merging pull requests via gh pr merge is not allowed");
   }
 
+  if (READ_ONLY_JOB && approvesOrLabels(cmd ?? "", sub ?? "", args.slice(i))) return deny(READ_ONLY_REASON);
+
   if (cmd === "repo" && sub === "delete") {
     return deny("deleting repositories via gh repo delete is not allowed");
   }
@@ -2351,9 +2379,10 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
     let hasAtFileQuery = false;
     const positionals: Array<{ value: string; hasCmdSub: boolean }> = [];
     const fieldValues: Array<{ value: string; hasCmdSub: boolean }> = [];
+    const methods: string[] = [];
 
     for (let j = 0; j < apiArgs.length; j++) {
-      const arg = apiArgs[j];
+      const arg = apiArgs[j].replace(/^-i+(?=[^i])/, "-"); // -i takes no value, so -iX is -i -X
       const hasCmdSub = apiCmdSub[j] ?? false;
       if (!afterDoubleDash) {
         if (arg === "--") {
@@ -2365,6 +2394,8 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
           if (arg === "--input") j++;
           continue;
         }
+        const method = /^(?:--method=|-X=?)(.+)$/.exec(arg)?.[1] ?? (arg === "-X" || arg === "--method" ? apiArgs[j + 1] : undefined);
+        if (method !== undefined) methods.push(method);
         if (arg.startsWith("-f") && arg.length > 2) {
           fieldValues.push({ value: arg.slice(2), hasCmdSub });
           continue;
@@ -2405,7 +2436,16 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
       positionals.push({ value: arg, hasCmdSub });
     }
 
+    // As gh does it: fields or a body make it a POST. A method that cannot be read counts as a write.
+    const writes = methods.length > 0 ? methods.some((m) => !/^(GET|HEAD)$/i.test(m)) : hasInputFlag || fieldValues.length > 0;
+
     for (const { value: endpoint, hasCmdSub } of positionals) {
+      if (writes && isMergeEndpoint(endpoint)) {
+        return deny("merging through gh api is not allowed");
+      }
+      if (READ_ONLY_JOB && (isGraphqlEndpoint(endpoint) ? fieldValues.some((f) => /\bmutation\b/i.test(f.value)) : writes)) {
+        return deny(READ_ONLY_REASON);
+      }
       if (hasCmdSub) {
         return deny("command substitution in gh api endpoint is not allowed");
       }
@@ -2439,6 +2479,9 @@ function checkGh(args: string[], cmdSub: boolean[]): GuardDecision | null {
           return deny(
             "modifying branch protection or rulesets via gh api graphql is not allowed"
           );
+        }
+        if (/\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b/i.test(joined)) {
+          return deny("merging through gh api graphql is not allowed");
         }
       }
     }

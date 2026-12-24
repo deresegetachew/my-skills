@@ -14,8 +14,12 @@ claude -p --output-format json --settings <settings.worker.json> --append-system
 - **The brief goes on stdin**, never as an argument, so a brief that starts with `-` is not read as a flag.
 - **Crew rules:** the same file the agy plugin uses (`workers/agy/plugin/rules/AGENTS.md`), added to the system
   prompt.
-- **Read-only roles** (`reviewer`, `*-reviewer`, `*-check`, `auditor`, `researcher`, by the role's name or its agent, with any
-  suffix) cannot edit or write files.
+- **Read-only roles** (`reviewer`, `*-reviewer`, `*-check`, `*auditor`, `researcher`, by the role's name or its agent, with
+  any suffix) have no Edit, Write or NotebookEdit tool and work on a detached copy of the commit. They do have a shell, and
+  a shell can write files (`>>`, `sed -i`, a script). Two things stand against that: the guard refuses `git commit`,
+  `git push`, approving, adding labels and writes through `gh api`, and the runner records when the checkout moved or a
+  tracked file changed, so that such a review does not count. A name and an agent that disagree (`type-check-fixer` with
+  agent `builder`) are refused (`ROLE_UNCLEAR`).
 - **Skill routes:** when the project has `skillRoutes`, the job's skills are named above the brief as files to read, and
   the `Skill` tool is taken away. That removes the whole listing, whichever way a skill was installed (user, project,
   plugin, synced or bundled); `skillOverrides` would need every name, one by one. Measured on 23 Dec with claude
@@ -42,6 +46,10 @@ claude -p --output-format json --settings <settings.worker.json> --append-system
 
 As with agy, the guard is a first layer only. The hard guarantees are the rule on main, per-role GitHub tokens and
 a crew OS user without sudo (see `project-setup.md` and `machines.md`).
+
+What the guard does not see, for a review job as for a builder: a command kept in a variable or a script file, `curl` with
+the job's token, other git commands that make commits (`merge`, `cherry-pick`, `am`), and the list in
+https://github.com/deresegetachew/my-skills/issues/684.
 
 ## Proven
 

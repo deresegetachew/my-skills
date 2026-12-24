@@ -5,7 +5,7 @@
 
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { CI_USAGE, cmdCi } from "./ci.ts";
 import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
@@ -279,6 +279,12 @@ function runningIn(folder: string): Array<{ job: JobRecord; folder: string }> {
     warned.add(folder);
   };
   try {
+    try {
+      readdirSync(jobsDir(folder)); // listJobs takes a folder it may not look into for an empty one
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
     const jobs = listJobs(folder);
     const usable = jobs.filter((j) => typeof j.start === "string" && isValidJobId(String(j.id)));
     if (usable.length < jobs.length) warn(`${jobs.length - usable.length} damaged record(s) in ${jobsDir(folder)}`);
@@ -554,6 +560,10 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
   }
 
   const roles = rolesOf({ role, agent: roleConfig.agent });
+  const [reads, edits] = [roles.find((r) => isReadOnly([r])), roles.find((r) => /^(builder|test-writer|designer)(-|$)/.test(r))];
+  if (reads && edits) {
+    throw new CrewCliError("ROLE_UNCLEAR", `Role "${role}" runs the agent "${roles[1]}": "${reads}" only reads and "${edits}" edits files. Nothing was started.`, `Give the role another name or another "agent" in .claude/crew.json.`);
+  }
   if (branch !== undefined) {
     validateBranchName(repoRoot, branch, isReadOnly(roles));
   }
@@ -1055,14 +1065,15 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
 
     // `crew skills find`, run by the worker, must not bring back a skill this job goes without.
     process.env.CREW_WITHOUT_SKILLS = job.skills?.without.join(",") ?? "";
+    const forGuard = { CREW_JOB: job.id, CREW_READ_ONLY: isReadOnly(rolesOf(job)) ? "1" : "" };
     const proc = Bun.spawn([isClaude ? "claude" : "agy", ...workerArgs], {
       cwd: job.worktree,
       stdin: isClaude ? new Blob([briefText]) : "ignore",
       stdout: "pipe",
       stderr: "pipe",
       env: isClaude
-        ? claudeJobEnv(process.env, { CREW_ROOT: crewRootForWorkers(), CREW_BUN: process.execPath, CREW_JOB: job.id })
-        : { ...process.env, CREW_JOB: job.id },
+        ? claudeJobEnv(process.env, { CREW_ROOT: crewRootForWorkers(), CREW_BUN: process.execPath, ...forGuard })
+        : { ...process.env, ...forGuard },
     });
     activeProc = proc;
 

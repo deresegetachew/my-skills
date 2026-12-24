@@ -76,7 +76,7 @@ export function isReview(roles: string[]): boolean {
 
 /** A role that judges or reads: it may not edit, and works on a detached copy of the commit it is given. */
 export function isReadOnly(roles: string[]): boolean {
-  return isReview(roles) || roles.some((r) => /^(auditor|researcher)(-|$)|-check(-|$)/.test(r));
+  return isReview(roles) || roles.some((r) => /(^|-)auditor(-|$)|^researcher(-|$)|-check(-|$)/.test(r));
 }
 
 export interface WorktreeInfo {
