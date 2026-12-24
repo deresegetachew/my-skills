@@ -101,7 +101,8 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    `crew-reviewer`. Clean means no open critical or high finding: the
    `reviewer` says `Verdict: PASS <sha>`, and `merge-when-green` refuses every pull request without that for its exact
    head. Repeating a mistake in
-   the lessons file is a high finding. Medium, low and nit findings become issues, not more review rounds. Fixes go to a fresh
+   the lessons file is a high finding. Medium, low and nit findings become issues, not more review rounds. Before a fix, turn a ready
+   pull request back into a draft (`gh pr ready --undo <pr>`), or its unreviewed version is tested. Fixes go to a fresh
    builder on the same branch, with a brief listing only the findings to fix. After fixes, a cheap model rechecks only
    the high findings, as a `reviewer` job on the new head; it is not a full new review. After two versions of a
    branch failed a review or design check, `start` refuses another builder there until the approach changes

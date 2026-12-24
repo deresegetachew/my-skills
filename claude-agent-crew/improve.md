@@ -16,6 +16,8 @@ minutes instead of 34.)
   project's tests skip drafts: they start when a pull request is marked ready, and again on a push to a ready one,
   because a merge needs green tests on its exact head. Before a fix, turn it back into a draft
   (`gh pr ready --undo <pr>`); the new head needs its review again first.
+  GitHub tests the merge it made at the last push: when main has changed what matters since, bring main in, or close
+  and reopen the pull request, which keeps the reviewed head.
 - **Pull requests before the main branch's own tests.** Where pull requests run only the tests their change needs, main
   runs the full suite at quiet hours. Setting that up is a CI change: agree it with the human.
 - **Stop starting.** Nothing new is built while four reviewed pull requests are unmerged, counting those in test.
