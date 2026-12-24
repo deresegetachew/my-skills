@@ -12,6 +12,7 @@ import { RUNNER_CMD, envMs, listFlag, parseFlags, stringFlag } from "./cli.ts";
 import { readVerdict } from "./gate.ts";
 import { MERGE_USAGE, cmdMergeWhenGreen } from "./merge.ts";
 import { PIPELINE_USAGE, cmdPipeline } from "./pipeline.ts";
+import { QUEUE_USAGE, cmdQueue } from "./queue.ts";
 import { RESULTS_USAGE, cmdResults } from "./results.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
@@ -112,6 +113,23 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+/** When a process started, in seconds; 0 when it is gone or `ps` cannot say. */
+function startOf(pid: number): number {
+  try {
+    const ps = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+    return (Date.parse(`${ps.stdout.toString().trim()} UTC`) || 0) / 1000;
+  } catch {
+    return 0; // no `ps` here
+  }
+}
+
+/** Whether a process that was written down still runs, and is not a later one with its number. */
+function isSameProcess({ pid, started }: { pid: number; started: number }): boolean {
+  if (!isPidAlive(pid)) return false;
+  const now = started > 0 ? startOf(pid) : 0;
+  return now === 0 || Math.abs(now - started) < 10; // Linux counts it from the boot time, which can shift a little
+}
+
 function hasLiveProcessInPgid(pgid: number): boolean {
   const entries = listProcesses();
   if (entries !== null) {
@@ -208,7 +226,7 @@ function formatContinueCmd(job: JobRecord): string {
 }
 
 /**
- * Lock owner file content is "<pid>-<token>". A lock is stale when its owner pid is dead, or, for a lock
+ * Lock owner file content is "<pid>-<token>-<start time>". A lock is stale when that process is gone, or, for a lock
  * with no owner file at all (written by an older runner), when its directory is older than 10 s.
  * A live owner is never stolen, however long `git worktree add` takes.
  */
@@ -223,8 +241,8 @@ function readLockOwner(lockDir: string): string | null {
 function isLockStale(lockDir: string): boolean {
   const owner = readLockOwner(lockDir);
   if (owner !== null && owner.trim() !== "") {
-    const pid = Number(owner.split("-", 1)[0]);
-    return !(Number.isInteger(pid) && pid > 0 && isPidAlive(pid));
+    const [pid, , started = 0] = owner.split("-").map(Number);
+    return !(pid !== undefined && Number.isInteger(pid) && pid > 0 && isSameProcess({ pid, started }));
   }
   try {
     return Date.now() - statSync(lockDir).mtimeMs > 10_000;
@@ -302,7 +320,7 @@ function jobsElsewhere(repoRoot: string): Array<{ job: JobRecord; folder: string
 
 function withLock<T>(lockDir: string, fn: () => T): T {
   const reclaimLock = `${lockDir}.reclaim`;
-  const ownerToken = `${process.pid}-${randomBytes(4).toString("hex")}`;
+  const ownerToken = `${process.pid}-${randomBytes(4).toString("hex")}-${startOf(process.pid)}`;
   // The lock directory appears atomically with its owner file already inside (rename of a
   // non-empty directory fails when the target exists), so there is no ownerless window.
   const staging = `${lockDir}.${ownerToken}`;
@@ -325,7 +343,7 @@ function withLock<T>(lockDir: string, fn: () => T): T {
       if (Date.now() >= deadline) {
         throw new CrewCliError(
           "LOCK_TIMEOUT",
-          "Timed out waiting for the crew start lock held by a concurrent start or clean.",
+          `Timed out waiting for ${lockDir}, held by another crew command.`,
           "Wait a moment and retry.",
         );
       }
@@ -1778,6 +1796,7 @@ Commands:
   ${SKILLS_USAGE}
   ${RESULTS_USAGE}
   ${PIPELINE_USAGE}
+  ${QUEUE_USAGE}
 
 run starts a job, waits for it and prints its report from the Status line (exit codes as wait).
 start and run refuse a review of a change over maxChangedLines without --owner-ok, and a job on a machine that already
@@ -1789,7 +1808,8 @@ waive records the human's instruction to skip one gate for one head: a comment w
 ci says why CI is red for a pull request, commit or branch.
 skills finds an installed skill, shows what a job would get, and reports broken or unused ones.
 results shows what each merged pull request took, by setup; results add records a mistake found later or a subagent's round.
-pipeline says where every piece of work is; --json gives the whole timeline.`);
+pipeline says where every piece of work is; --json gives the whole timeline.
+queue is the one list of what goes into test; next brings the next reviewed drafts up to date and marks them ready.`);
 }
 
 /** Commands that only talk to GitHub: they need no crew repository around them. */
@@ -1832,6 +1852,7 @@ async function main(): Promise<number> {
     "skills",
     "results",
     "pipeline",
+    "queue",
   ]);
   if (!knownCommands.has(command)) {
     throw new CrewCliError(
@@ -1875,6 +1896,8 @@ async function main(): Promise<number> {
       return cmdResults(repoRoot, rest);
     case "pipeline":
       return await cmdPipeline(repoRoot, rest);
+    case "queue":
+      return await cmdQueue(repoRoot, rest, { withLock, startOf, isSameProcess });
     default:
       throw new CrewCliError(
         "UNKNOWN_COMMAND",
