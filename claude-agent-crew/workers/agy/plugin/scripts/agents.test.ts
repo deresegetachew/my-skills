@@ -26,12 +26,27 @@ describe("crew agents", () => {
     }
   });
 
-  test("review roles cannot edit files or run commands", () => {
-    for (const role of ["reviewer", "security-reviewer", "architecture-reviewer", "design-check", "researcher"]) {
+  test("review roles run commands and cannot edit files; the guard keeps them from writing", () => {
+    for (const role of ["reviewer", "security-reviewer", "architecture-reviewer", "design-check"]) {
       const t = tools(role);
+      expect(t).toEqual(expect.arrayContaining(["read_file", "run_command"]));
       expect(t).not.toContain("edit_file");
       expect(t).not.toContain("write_file");
-      expect(t).not.toContain("run_command");
+    }
+    expect(tools("researcher")).not.toContain("run_command");
+  });
+
+  test("no agent names a tool that agy does not have", () => {
+    const known = ["read_file", "edit_file", "write_file", "run_command", "search_web"];
+    for (const file of readdirSync(join(PLUGIN, "agents")).filter((f) => f.endsWith(".md"))) {
+      const odd = tools(file.replace(/\.md$/, "")).filter((t) => !known.includes(t));
+      expect({ agent: file, odd }).toEqual({ agent: file, odd: [] });
+    }
+  });
+
+  test("what the merge gate reads from a review stands in its agent's form", () => {
+    for (const role of ["reviewer", "security-reviewer", "architecture-reviewer", "design-check"]) {
+      expect(readFileSync(join(PLUGIN, "agents", `${role}.md`), "utf8")).toContain("Verdict: <PASS | FAIL> <the full commit sha the brief names>");
     }
   });
 

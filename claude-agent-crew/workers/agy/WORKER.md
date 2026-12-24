@@ -18,9 +18,12 @@ Always pass `--model`.
 
 | Tier | Model | Use for |
 | --- | --- | --- |
-| Cheap | `gemini-3.8-flash-medium` | Cheap, fast work (`design-check`, `researcher`) |
-| Workhorse | `gemini-4-hydrogen-medium` / `gemini-4-hydrogen-high` | Standard coding, testing, reviews, journeys |
+| Small fixes | `gemini-4-hydrogen-medium` | A short brief, a few files |
+| Building | `gemini-4-hydrogen-high` | Standard building and tests |
+| Second pool | `claude-sonnet-5-5-medium` / `claude-sonnet-5-5-high` | The same work, and reviews, on the Claude and GPT quota |
 | Heavy | `gemini-4-carbon-medium` | Hard reasoning only (`designer`, complex design) |
+
+`agy models` lists what the account has today.
 
 ## Skill routes
 
@@ -30,7 +33,7 @@ opened is not recorded (`opened` is `null` in the usage log).
 
 ## Quota
 
-The Mac and dev PC share one Gemini quota (5-hour and weekly). Check remaining quota with:
+All machines of one account share its quota: one pool for Gemini and one for Claude and GPT models, each for five hours and for the week. Fourteen Gemini `high` building jobs took a five-hour pool from 100% to 6% in two hours (24 Dec): look before each batch, and use both pools:
 
 ```bash
 agy -p /usage
@@ -40,7 +43,11 @@ agy -p /usage
 
 - `--agent <role> --output-format json` runs headless.
 - Agent frontmatter must set `mainAgent: true` to be launched via `agy --agent <name>`.
-- Read-only tools are `view_file`, `grep_search`, and `find_by_name` (a wrong tool name can hang an agent).
+- The tools are `read_file`, `edit_file`, `write_file`, `run_command` and `search_web` (24 Dec, 1.6.4). A name agy does not know is
+  dropped without a word: agents that named `view_file`, `grep_search` and `find_by_name` were left with `read_file` alone.
+- **Review agents run commands** (`run_command`, no file tools). What keeps them from writing is the guard hook: the runner
+  sets `CREW_READ_ONLY=1` for a review job, agy passes it on to the hook, and commit, push, approval, labels and writing
+  through `gh api` are refused (tried live, 24 Dec).
 - `PreToolUse` hooks receive JSON with `cwd`, `toolCall.name` (`"run_command"`), `toolCall.args.CommandLine`, and `lastUserInput`.
 - A `PreToolUse` hook must **always** exit `0` and print JSON: `{"decision":"allow"}` to allow (an empty `{}` is treated as a refusal), or `{"decision":"deny","reason":"..."}` to refuse.
 - Deny rules in settings match by command prefix (e.g. `command(git push)`); regex rules did not match.
