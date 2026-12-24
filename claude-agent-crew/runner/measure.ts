@@ -1,7 +1,5 @@
 #!/usr/bin/env bun
-// Shows and measures what is drawn, in a real browser, at each size and in each state of a page.
-// Without --map it is for looking: a picture of the whole screen, and what stands in the way on it. With --map it
-// compares a design board with the built page, element by element.
+// Measures what is drawn: a design board beside the built page, element by element, in a real browser.
 // It uses the project's own Playwright; the crew brings none. How to use it: runner/README.md, "measure".
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const USAGE = "bun measure.ts --build <URL or file> [--board <file or URL>] [--map <json>, with --board] [--scene <file.ts>] [--show <state of the scene> ...] [--size 1280x800 ...] [--board-size 1400x900] [--out <dir>] [--project <dir with Playwright>] [--state <storage state json>] [--tolerance 1]";
+const USAGE = "bun measure.ts --board <file or URL> --build <URL or file> --map <json> [--size 1280x800 ...] [--out <dir>] [--project <dir with Playwright>] [--state <storage state json>] [--tolerance 1]";
 const ZOOM = 3;
 const STYLES = ["fontFamily", "fontSize", "fontWeight", "color", "backgroundColor", "borderTopWidth", "borderTopColor", "borderTopLeftRadius"];
 
@@ -24,14 +22,12 @@ interface Side { board: string; build: string }
 /** `in` names the box the element sits in on screen; left out, it is the nearest painted box behind it. */
 interface Entry extends Side { name: string; in?: Side }
 interface Box { x: number; y: number; width: number; height: number }
-/** What a scene file may export: what to do before the page opens (mock an API, sign in) and how to reach each state. */
-interface Scene { prepare?: (page: Page) => Promise<void>; states?: Record<string, (page: Page) => Promise<void>> }
 interface Drawn { box: Box; container: Box | null; cut: string; style: Record<string, string> }
 
 // The few Playwright calls used here, typed by hand: the package is the project's, not ours.
 interface Handle { evaluate<A, R>(fn: (el: Element, arg: A) => R, arg: A): Promise<R> }
 interface Locator { count(): Promise<number>; first(): Locator; waitFor(o: { state: string; timeout: number }): Promise<void>; elementHandle(): Promise<Handle>; scrollIntoViewIfNeeded(): Promise<void> }
-interface Page { goto(url: string): Promise<unknown>; evaluate<R>(fn: () => R): Promise<R>; waitForTimeout(ms: number): Promise<void>; close(): Promise<void>; locator(selector: string): Locator; setContent(html: string): Promise<void>; screenshot(o: Record<string, unknown>): Promise<Buffer> }
+interface Page { goto(url: string): Promise<unknown>; locator(selector: string): Locator; setContent(html: string): Promise<void>; screenshot(o: Record<string, unknown>): Promise<Buffer> }
 interface Browser { newContext(o: Record<string, unknown>): Promise<{ newPage(): Promise<Page> }>; close(): Promise<void> }
 
 async function launch(project: string): Promise<Browser> {
@@ -69,69 +65,6 @@ function look(el: Element, arg: { container: string; styles: string[] }): Drawn 
   const all = getComputedStyle(el);
   const style = Object.fromEntries(arg.styles.map((k) => [k, String(all[k as keyof CSSStyleDeclaration])]));
   return { box: own, container: container ? box(container) : null, cut: cut.join(", ") || "no", style };
-}
-
-/** Runs in the page. What a person would stumble over: controls cut off, covered or out of reach, and what lies over a picture. */
-function survey(): string[] {
-  const found: string[] = [];
-  const tag = (e: Element): string => e.tagName.toLowerCase() + (e.classList[0] ? `.${e.classList[0]}` : "");
-  const name = (e: Element): string => `"${(e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}" (${tag(e)})`;
-  /** The outermost box over `e` that does not hold it, or null when nothing is in front at this point. */
-  const over = (e: Element, x: number, y: number): Element | null => {
-    let top = document.elementFromPoint(x, y);
-    if (!top || top === e || top.contains(e) || e.contains(top)) return null;
-    while (top.parentElement && !top.parentElement.contains(e)) top = top.parentElement;
-    return top;
-  };
-  /** The part of an element that the boxes around it leave, and the nearest of them a person can scroll. */
-  const visible = (e: Element): { x: number; y: number; w: number; h: number; scroller: Element | null; hidden: boolean } => {
-    const r = e.getBoundingClientRect();
-    let [left, top, right, bottom] = [r.left, r.top, r.right, r.bottom];
-    let [scroller, hidden]: [Element | null, boolean] = [null, false];
-    let position = getComputedStyle(e).position;
-    for (let p = e.parentElement; p && p !== document.body && position !== "fixed"; p = p.parentElement) {
-      const s = getComputedStyle(p);
-      if (position === "absolute" && s.position === "static") continue; // its box does not cut this one
-      position = s.position;
-      const b = p.getBoundingClientRect();
-      const [x, y] = [s.overflowX !== "visible" && (left < b.left - 0.5 || right > b.right + 0.5), s.overflowY !== "visible" && (top < b.top - 0.5 || bottom > b.bottom + 0.5)];
-      const scrolls = (/auto|scroll/.test(s.overflowY) && p.scrollHeight > p.clientHeight) || (/auto|scroll/.test(s.overflowX) && p.scrollWidth > p.clientWidth);
-      if (scrolls) scroller ??= p;
-      if (scrolls && (x || y)) hidden = true;
-      if (x) [left, right] = [Math.max(left, b.left), Math.min(right, b.right)];
-      if (y) [top, bottom] = [Math.max(top, b.top), Math.min(bottom, b.bottom)];
-    }
-    return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top), scroller, hidden };
-  };
-  const root = document.documentElement;
-  const turns = (axis: "overflowX" | "overflowY"): boolean => [root, document.body].every((b) => !/hidden|clip/.test(getComputedStyle(b)[axis]));
-  for (const e of document.querySelectorAll("a[href], button, input, select, textarea, [role=button], [tabindex='0']")) {
-    const r = e.getBoundingClientRect();
-    const own = getComputedStyle(e);
-    if (r.width < 2 || r.height < 2 || own.visibility !== "visible" || own.opacity === "0") continue;
-    const seen = visible(e);
-    if (seen.hidden) continue; // a person can scroll it into view
-    if (seen.w < r.width - 1 || seen.h < r.height - 1) found.push(`cut off: ${name(e)}, ${Math.round(seen.w)}x${Math.round(seen.h)} of ${Math.round(r.width)}x${Math.round(r.height)} px is drawn`);
-    if (r.right > innerWidth + 1 && !(root.scrollWidth > innerWidth && turns("overflowX"))) found.push(`out of reach: ${name(e)} ends ${Math.round(r.right - innerWidth)} px past the right side, and the page does not scroll there`);
-    if (r.bottom > innerHeight + 1 && !(root.scrollHeight > innerHeight && turns("overflowY"))) found.push(`out of reach: ${name(e)} ends ${Math.round(r.bottom - innerHeight)} px below the window, and the page does not scroll`);
-    const front = over(e, r.left + r.width / 2, r.top + r.height / 2);
-    if (front && !seen.scroller?.contains(front)) found.push(`covered: ${name(e)} is behind ${tag(front)}`);
-  }
-  for (const e of document.querySelectorAll("canvas, iframe, img, video, svg")) {
-    const seen = visible(e);
-    if (seen.w * seen.h < 20_000) continue;
-    const covers = new Map<string, number>();
-    let points = 0;
-    for (let i = 0; i < 400; i++) {
-      const [x, y] = [seen.x + (seen.w * ((i % 20) + 0.5)) / 20, seen.y + (seen.h * (Math.floor(i / 20) + 0.5)) / 20];
-      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
-      points++;
-      const front = over(e, x, y);
-      if (front) covers.set(tag(front), (covers.get(tag(front)) ?? 0) + 1);
-    }
-    for (const [front, n] of covers) if (n / points >= 0.1) found.push(`in front of a picture: ${front} covers ${Math.round((100 * n) / points)}% of ${tag(e)}; is what it is about still in view?`);
-  }
-  return found;
 }
 
 async function drawn(page: Page, selector: string, container: string): Promise<Drawn | string> {
@@ -180,73 +113,27 @@ async function crop(page: Page, d: Drawn | string): Promise<string> {
   return `<img src="data:image/png;base64,${(await page.screenshot({ clip, animations: "disabled" })).toString("base64")}">`;
 }
 
-const AT_REST = "as opened";
-interface Job { board?: string; build: string; entries?: Entry[]; sizes: string[]; boardSize?: string; scene: Scene; show: string[]; out: string; tolerance: number; state?: string }
-
-/** Opens the pages for each size and state, and prints what is to be seen or measured there. False when something differs. */
-async function run(browser: Browser, o: Job): Promise<boolean> {
+async function measure(browser: Browser, o: { board: string; build: string; entries: Entry[]; sizes: string[]; out: string; tolerance: number; state?: string }): Promise<boolean> {
   const at = (target: string): string => (/^[a-z]+:\/\//.test(target) ? target : pathToFileURL(resolve(target)).href);
-  const looking = o.entries === undefined;
-  const pageOf = async (size: string): Promise<Page> => {
-    const [width, height] = size.split("x").map(Number);
-    return (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: looking ? 1 : ZOOM, reducedMotion: "reduce", ...(o.state ? { storageState: o.state } : {}) })).newPage();
-  };
   let same = true;
   for (const size of o.sizes) {
-    const board = o.board === undefined ? undefined : await pageOf(o.boardSize ?? size);
-    if (o.board !== undefined) await board?.goto(at(o.board));
-    if (looking && board) await board.screenshot({ path: join(o.out, `${size}-board.png`), fullPage: true });
-    for (const state of o.show) {
-      const build = await pageOf(size);
-      const file = (name: string): string => join(o.out, [size, ...(state === AT_REST ? [] : [state]), name].join("-").replace(/[^A-Za-z0-9.]+/g, "-") + ".png");
-      try {
-        await o.scene.prepare?.(build);
-        await build.goto(at(o.build));
-        await o.scene.states?.[state]?.(build);
-      } catch (e) {
-        throw new MeasureError("STATE_FAILED", `The page did not reach "${state}" at ${size}: ${e instanceof Error ? e.message : String(e)}`, "Mend that step in the scene file, or name the states that work with --show.");
-      }
-      if (looking) {
-        await build.waitForTimeout(500);
-        await build.screenshot({ path: file("build"), animations: "disabled" });
-        const found = await build.evaluate(survey);
-        console.log(`\n${state} at ${size}: open ${file("build")}\n${found.map((f) => `- ${f}`).join("\n") || "- no control is cut off, covered or out of reach"}`);
-      }
-      if (board && o.entries && !(await compareAll(browser, board, build, o.entries, `${size}${state === AT_REST ? "" : `, ${state}`}`, file, o.tolerance))) same = false;
-      await build.close();
+    const [width, height] = size.split("x").map(Number);
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: ZOOM, ...(o.state ? { storageState: o.state } : {}) });
+    const [board, build, sheet] = [await context.newPage(), await context.newPage(), await (await browser.newContext({})).newPage()];
+    await board.goto(at(o.board));
+    await build.goto(at(o.build));
+    for (const [n, e] of o.entries.entries()) {
+      const [a, z] = [await drawn(board, e.board, e.in?.board ?? ""), await drawn(build, e.build, e.in?.build ?? "")];
+      const rows = compare(a, z, o.tolerance);
+      const file = join(o.out, `${size}-${n + 1}-${e.name.replace(/[^A-Za-z0-9]+/g, "-")}.png`);
+      await sheet.setContent(`<style>body{font:14px sans-serif}img{border:1px dashed #999;max-width:none}</style><h3>Board</h3>${await crop(board, a)}<h3>Build</h3>${await crop(build, z)}`);
+      await sheet.screenshot({ path: file, fullPage: true });
+      console.log(`\n${e.name} at ${size}, crops ${file}\n| what | board | build | |\n| --- | --- | --- | --- |`);
+      for (const [what, x, y, different] of rows) console.log(`| ${what} | ${x} | ${y} | ${different ? "DIFFERENT" : ""} |`);
+      if (rows.some((r) => r[3])) same = false;
     }
   }
   return same;
-}
-
-async function compareAll(browser: Browser, board: Page, build: Page, entries: Entry[], where: string, file: (name: string) => string, tolerance: number): Promise<boolean> {
-  const sheet = await (await browser.newContext({})).newPage();
-  let same = true;
-  for (const [n, e] of entries.entries()) {
-    const [a, z] = [await drawn(board, e.board, e.in?.board ?? ""), await drawn(build, e.build, e.in?.build ?? "")];
-    const rows = compare(a, z, tolerance);
-    const path = file(`${n + 1}-${e.name}`);
-    await sheet.setContent(`<style>body{font:14px sans-serif}img{border:1px dashed #999;max-width:none}</style><h3>Board</h3>${await crop(board, a)}<h3>Build</h3>${await crop(build, z)}`);
-    await sheet.screenshot({ path, fullPage: true });
-    console.log(`\n${e.name} at ${where}, crops ${path}\n| what | board | build | |\n| --- | --- | --- | --- |`);
-    for (const [what, x, y, different] of rows) console.log(`| ${what} | ${x} | ${y} | ${different ? "DIFFERENT" : ""} |`);
-    if (rows.some((r) => r[3])) same = false;
-  }
-  return same;
-}
-
-async function readScene(path: string | undefined): Promise<Scene> {
-  if (path === undefined) return {};
-  const wrong = (why: string): MeasureError => new MeasureError("SCENE_INVALID", `${path} is not a scene: ${why}.`, "Export `async function prepare(page)` and `const states = { \"menu open\": async (page) => { ... } }`; both may be left out. See runner/README.md, \"measure\".");
-  let scene: Scene;
-  try {
-    scene = (await import(pathToFileURL(resolve(path)).href)) as Scene;
-  } catch (e) {
-    throw wrong(e instanceof Error ? e.message : String(e));
-  }
-  if (scene.prepare !== undefined && typeof scene.prepare !== "function") throw wrong('"prepare" is no function');
-  if (scene.states !== undefined && !Object.values(scene.states).every((f) => typeof f === "function")) throw wrong('"states" must hold functions');
-  return scene;
 }
 
 function readMap(path: string): Entry[] {
@@ -262,25 +149,18 @@ function readMap(path: string): Entry[] {
 
 async function main(): Promise<number> {
   const text = { type: "string" } as const;
-  const list = { type: "string", multiple: true } as const;
-  const { values: v } = parseArgs({ options: { board: text, build: text, map: text, scene: text, show: list, size: list, "board-size": text, out: text, project: text, state: text, tolerance: text, help: { type: "boolean" } } });
+  const { values: v } = parseArgs({ options: { board: text, build: text, map: text, size: { type: "string", multiple: true }, out: text, project: text, state: text, tolerance: text, help: { type: "boolean" } } });
   if (v.help) return console.log(USAGE), 0;
   const sizes = v.size ?? ["1280x800", "390x844"];
   const tolerance = Number(v.tolerance ?? 1);
-  const boardSize = v["board-size"];
-  if (!v.build || (v.map && !v.board) || ![...sizes, ...(boardSize ? [boardSize] : [])].every((s) => /^[1-9]\d*x[1-9]\d*$/.test(s)) || !(tolerance >= 0)) throw new MeasureError("USAGE", "Missing or invalid flags.", USAGE);
-  const entries = v.map === undefined ? undefined : readMap(v.map);
-  const scene = await readScene(v.scene);
-  const known = [AT_REST, ...Object.keys(scene.states ?? {})];
-  const unknown = v.show?.find((s) => !known.includes(s));
-  if (unknown !== undefined) throw new MeasureError("STATE_UNKNOWN", `The scene has no state "${unknown}".`, `Use one of: ${known.join(", ")}.`);
-  const show = v.show ?? (entries ? [AT_REST] : known);
+  if (!v.board || !v.build || !v.map || !sizes.every((s) => /^[1-9]\d*x[1-9]\d*$/.test(s)) || !(tolerance >= 0)) throw new MeasureError("USAGE", "Missing or invalid flags.", USAGE);
+  const entries = readMap(v.map);
   const out = v.out ?? join(tmpdir(), "design-measure");
   if (!existsSync(out)) mkdirSync(out, { recursive: true });
   const browser = await launch(v.project ?? ".");
   try {
-    const same = await run(browser, { board: v.board, build: v.build, entries, sizes, boardSize, scene, show, out, tolerance, state: v.state });
-    console.log(entries ? `\nMeasured: ${same ? "PASS, nothing differs" : "FAIL, see DIFFERENT above"} (tolerance ${tolerance} px)` : "\nThis lists what a script can see. Open every picture and look yourself, then use the page.");
+    const same = await measure(browser, { board: v.board, build: v.build, entries, sizes, out, tolerance, state: v.state });
+    console.log(`\nMeasured: ${same ? "PASS, nothing differs" : "FAIL, see DIFFERENT above"} (tolerance ${tolerance} px)`);
     return same ? 0 : 3;
   } finally {
     await browser.close();

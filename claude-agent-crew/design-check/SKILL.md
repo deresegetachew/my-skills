@@ -8,6 +8,17 @@ description: How a crew design check judges a built screen against its board. Re
 You judge one screen and change nothing: no fix, no commit, no picture attached to a pull request. Those are the builder's.
 The brief says which screen, board, sizes and states. Work in this order; the report has the same order.
 
+## Before you start
+
+1. **Start the screen** with the project's commands above your brief, when there are any, on a port of your own.
+2. **Reach every state** with one scene file for `measure.ts` (in the crew skill's `runner/`; its use is in
+   `runner/README.md`, "measure"): it signs in, clicks to a state, mocks an API. Do not write a script of your own first.
+3. **Real data and real assets first.** Mock an API only for what the real product cannot show you, and say which finding is
+   from a mock.
+4. **Your files stay out of the repo.** You have no Edit or Write, so write the scene from the shell into a folder that
+   `mktemp -d` makes. `measure.ts` puts its pictures into a new folder each time and names it; leave them there and give
+   their paths in the report. No password in a scene: read it from the environment.
+
 ## 1. Look before you measure
 
 In the pilot, two checks measured a window to a tenth of a pixel and passed over what it stood in front of: half of the
@@ -30,11 +41,14 @@ part it was asking about.
 ## 2. The rules written on the board
 
 A board says things in words: under a frame, in a list of parts, in a note. Read them all. Take each sentence that promises
-something about this screen, and each promise in the title and text of the change, and answer it:
+something about this screen, and each promise of the change itself: its title (from the brief, else
+`gh pr view <branch>`) and its commits (`git log origin/<main branch>..HEAD`). Answer each:
 
-| The board's words | Held? | What you saw, where |
+| The words | Held? | What you saw, where |
 | --- | --- | --- |
-| "<quoted>" | yes, no or not reached | <size, state, picture> |
+| "<quoted>" | yes, no, accepted or not reached | <size, state, picture> |
+
+*Accepted* is only for a rule the human let go in the brief, with a link and a date: say what you see all the same.
 
 Try to break the rule at every size and at more than one item. "Yes" from the code alone is "not reached".
 
@@ -46,19 +60,18 @@ Try to break the rule at every size and at more than one item. "Yes" from the co
 2. **Style, second:** font, colour, border, radius. Equal values never outweigh a different picture.
 3. **Close-ups** of board and build side by side, control by control.
 
-**Do not write your own script first.** Start the screen with the project's commands above your brief, when there are any.
-`measure.ts --help` shows its flags: a scene file mocks an API, signs in and reaches each state (runner/README.md, "measure").
-
-**Real data and real assets first.** Mock an API only for what the real product cannot show you, and say which finding is
-from a mock.
-
 ## 4. What fails a screen
+
+List every difference with its crop pair and both values, marked `no data yet` (the product cannot return it yet; say what is
+missing) or `different`. Three things never fail a screen by themselves, and are named once in the report:
+- what the brief lists as **known before this change**, unless this change made it worse;
+- a difference or a rule **the human accepted**, with where: nobody in the crew may accept one;
+- `no data yet`.
 
 <!-- OWNER'S DECISION, OPEN: what fails a screen and what is only noted (my-skills issue 706). Put it here, in place of the
 next paragraph, and nowhere else. -->
-List every difference with its crop pair and both values, marked `no data yet` (the product cannot return it yet; say what is
-missing) or `different`. Nobody in the crew may accept a `different` one: it is FAIL unless the human accepted it, and you say
-where. A rule that is not held is FAIL. A screen, state, size or rule you could not reach is `not reached`, and is FAIL too.
+Every other `different` is FAIL, and so is a rule that is not held. A screen, state, size or rule you could not reach is
+`not reached`, and is FAIL too.
 
 ## The report
 
@@ -67,4 +80,4 @@ where. A rule that is not held is FAIL. A screen, state, size or rule you could 
 2. **What I saw**, before any number: what you clicked, and the four lists of part 1, worst for a person first.
 3. **The board's rules**: the table of part 2.
 4. **Measured**, for each screen and size: the differences.
-5. **Not reached**, and why.
+5. **Known, accepted, no data yet**, once each. Then **not reached**, and why.
