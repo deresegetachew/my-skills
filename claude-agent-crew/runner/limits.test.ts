@@ -486,6 +486,7 @@ describe("a machine takes two jobs", () => {
       "a file where the jobs are": (jobs) => { rmSync(jobs, { recursive: true, force: true }); writeFileSync(jobs, "x"); },
       "records without a start": (jobs) => { for (const n of [1, 2]) writeFileSync(join(jobs, `j${n}.json`), JSON.stringify({ id: `j${n}`, status: "running", pid: null, remotePath: null })); },
       "no right to read": (jobs) => chmodSync(jobs, 0o000),
+      "no right to look into .crew": (jobs) => chmodSync(dirname(jobs), 0o000),
     };
     for (const [what, make] of Object.entries(damage)) {
       const p = new Project({ maxJobs: { mac: 1 } });
@@ -495,6 +496,7 @@ describe("a machine takes two jobs", () => {
       mkdirSync(jobs, { recursive: true });
       make(jobs);
       const r = p.start("builder", "feat/one");
+      chmodSync(dirname(jobs), 0o755);
       chmodSync(jobs, 0o755);
       rmSync(jobs, { recursive: true }); // so that the clean-up after the test can read it
       expect({ what, code: r.code, warnings: r.stderr.split("Warning: ").length - 1, named: r.stderr.includes(second) }).toEqual({ what, code: 0, warnings: 1, named: true });

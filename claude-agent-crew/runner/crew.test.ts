@@ -2686,6 +2686,42 @@ echo '{"type":"result","result":"Status: DONE"}'`);
     });
   }
 
+  test("the guard knows a review job from a builder, on both workers", () => {
+    for (const worker of ["claude", "agy"]) {
+      const roles = Object.fromEntries([["builder", "builder"], ["second-look", "security-reviewer"], ["reviewer", "reviewer"]].map(([role = "", agent]) => [role, { worker, agent, machine: "local" }]));
+      const t = setupRepo({ roles, machines: { local: "local" } });
+      const hook = resolve(import.meta.dir, "..", "workers", ...(worker === "claude" ? ["claude", "hook.ts"] : ["agy", "plugin", "scripts", "guard.ts"]));
+      const call = { tool_name: "Bash", tool_input: { command: "git commit -m x" }, toolCall: { args: { CommandLine: "git commit -m x" } } };
+      writeFileSync(join(t.root, "call.json"), JSON.stringify(call));
+      (worker === "claude" ? installFakeClaude : installFakeAgy)(t.binDir, `"${process.execPath}" "${hook}" < "${t.root}/call.json" > "${t.root}/said.$CREW_JOB"\necho '{"type":"result","result":"Status: DONE"}'`);
+      writeFileSync(join(t.repo, "brief.md"), "Look.\n");
+      t.env.CREW_READ_ONLY = "1"; // of the job that started this one: it must not stick
+      for (const role of Object.keys(roles)) {
+        const id = extractJobId(runCrew(t, ["start", "--role", role, "--brief", join(t.repo, "brief.md")]).stdout);
+        expect(runCrew(t, ["wait", id]).exitCode).toBe(0);
+        expect({ worker, role, refused: readFileSync(join(t.root, `said.${id}`), "utf8").includes('"deny"') }).toEqual({ worker, role, refused: role !== "builder" });
+      }
+    }
+  });
+
+  test("a role whose name and agent disagree about editing is refused, and an auditor is one wherever the word stands", () => {
+    const here = { worker: "claude", machine: "local" };
+    const t = setupRepo({ roles: { "type-check-fixer": { ...here, agent: "builder" }, "reviewer-2": { ...here, agent: "test-writer" }, "builder-strict": { ...here, agent: "reviewer" }, "design-check": { ...here, agent: "journey-tester" }, "security-auditor": here }, machines: { local: "local" } });
+    installFakeClaude(t.binDir, `cat > /dev/null\nprintf '%s\\n' "$@" > "${t.root}/args.$CREW_JOB"\necho '{"type":"result","result":"Status: DONE"}'`);
+    writeFileSync(join(t.repo, "brief.md"), "Look.\n");
+    const start = (role: string): ReturnType<typeof runCrew> => runCrew(t, ["start", "--role", role, "--brief", join(t.repo, "brief.md")]);
+    for (const [role, agent] of [["type-check-fixer", "builder"], ["reviewer-2", "test-writer"], ["builder-strict", "reviewer"]] as const) {
+      const r = start(role);
+      expect({ role, exit: r.exitCode, code: errorCode(r.stderr) }).toEqual({ role, exit: 1, code: "ROLE_UNCLEAR" });
+      for (const word of [role, agent]) expect(r.stderr).toContain(word);
+    }
+    for (const role of ["design-check", "security-auditor"]) {
+      const id = extractJobId(start(role).stdout);
+      expect(runCrew(t, ["wait", id]).exitCode).toBe(0);
+      expect(readFileSync(join(t.root, `args.${id}`), "utf8").split("\n")).toContain("Edit");
+    }
+  });
+
   test("claude worker: a bad --timeout is refused before anything starts", () => {
     const t = setupRepo();
     const briefPath = join(t.repo, "brief.md");
