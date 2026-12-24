@@ -23,6 +23,8 @@ interface Asked {
 interface Change {
   lines: number;
   base: string;
+  /** The commit it is counted from. */
+  from: string;
   files: Array<{ path: string; lines: number }>;
 }
 
@@ -68,7 +70,9 @@ function ownChange(o: Asked): Change | string {
   if (o.base !== undefined && runGit(o.repoRoot, ["merge-base", "--is-ancestor", head, ref]).exitCode === 0) {
     throw new CrewCliError("BASE_HOLDS_BRANCH", `--base "${o.base}" already holds all of ${o.given}, so nothing is left to count.`, "Name the branch it stands on, or leave --base out.");
   }
-  const diff = runGit(o.repoRoot, ["diff", "--numstat", "-z", "-M", `${ref}...${head}`]);
+  const from = runGit(o.repoRoot, ["merge-base", ref, head]).stdout;
+  if (!from) return `it has no commit in common with ${ref}`;
+  const diff = runGit(o.repoRoot, ["diff", "--numstat", "-z", "-M", from, head]);
   if (diff.exitCode !== 0) return `git could not compare it with ${ref}: ${diff.stderr}`;
   const files: Change["files"] = [];
   const parts = diff.stdout.split("\0");
@@ -80,7 +84,7 @@ function ownChange(o: Asked): Change | string {
     if (!isLeftOut(o.limits.sizeIgnore, path)) files.push({ path, lines });
   }
   files.sort((a, b) => b.lines - a.lines);
-  return { lines: files.reduce((sum, f) => sum + f.lines, 0), base: ref.replace(/^refs\/(heads|remotes)\//, ""), files };
+  return { lines: files.reduce((sum, f) => sum + f.lines, 0), base: ref.replace(/^refs\/(heads|remotes)\//, ""), from, files };
 }
 
 function tooBig(o: Asked, change: Change): CrewCliError {
@@ -120,7 +124,7 @@ export function reviewSize(o: ReviewAsked): { size?: JobSize; line?: string } {
     const err = tooBig(asked, change);
     throw new CrewCliError(err.code, `${err.message} Nothing was started.`, err.fix);
   }
-  const { size, line } = withLine({ lines: change.lines, limit, base: change.base, ...(over ? { ownerOk } : {}) });
+  const { size, line } = withLine({ lines: change.lines, limit, base: change.base, from: change.from, ...(over ? { ownerOk } : {}) });
   if (ownerOk !== undefined && !over) return { size, line: `${line}; --owner-ok was not needed` };
   return o.given === undefined ? { size } : { size, line }; // no branch named, such as the check of a brief: nothing to say
 }

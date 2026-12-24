@@ -97,6 +97,8 @@ export interface JobSize {
   limit: number;
   /** The branch it was counted from. */
   base: string | null;
+  /** The commit it was counted from; absent on older records. */
+  from?: string;
   /** The owner's words from --owner-ok, kept only when the change needed them. */
   ownerOk?: string;
 }

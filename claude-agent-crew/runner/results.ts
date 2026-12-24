@@ -17,7 +17,8 @@ export const RESULTS_USAGE = `results
   results add <pr> --mistake "<what>" --found-by "<who>"
   results add <pr> --round <build|review> --model <model> --start <YYYY-MM-DDTHH:MM> [--cost <usd>] [--failed]`;
 
-export interface Merge { kind: "merge"; pr: string; branch: string; head: string; at: string }
+/** `carried`: the reviews whose PASS was of an earlier head with the same change. */
+export interface Merge { kind: "merge"; pr: string; branch: string; head: string; at: string; carried?: string[] }
 interface Mistake { kind: "mistake"; pr: string; what: string; foundBy: string }
 interface Round { kind: "round"; pr: string; round: "build" | "review"; model: string; start: string; cost: number | null; failed: boolean }
 type Entry = Merge | Mistake | Round;
@@ -57,10 +58,10 @@ function append(root: string, entry: Entry): void {
 }
 
 /** Called once the pull request is merged; a record that fails is only said. */
-export function recordMerge(pr: string, branch: string, head: string, note: (line: string) => void): void {
+export function recordMerge(pr: string, branch: string, head: string, note: (line: string) => void, carried: string[] = []): void {
   try {
     if (!branch) throw new Error("gh did not name its branch");
-    append(getRepoRoot(process.cwd()), { kind: "merge", pr, branch, head, at: new Date().toISOString() });
+    append(getRepoRoot(process.cwd()), { kind: "merge", pr, branch, head, at: new Date().toISOString(), ...(carried.length > 0 ? { carried } : {}) });
   } catch (err) {
     note(`The merge of pull request ${pr} is not recorded: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -187,6 +188,8 @@ function show(root: string): number {
   }
   if (results.some((r) => r.oversize.length > 0)) console.log("\nReviewed over the size limit:");
   for (const r of results) for (const size of r.oversize) console.log(`#${r.pr}: ${size}`);
+  const carried = entries.flatMap((e) => (e.kind === "merge" && Array.isArray(e.carried) ? [`#${e.pr}: ${e.carried.join(", ")}`] : []));
+  if (carried.length > 0) console.log(["\nMerged on a PASS of an earlier head with the same change:", ...carried].join("\n"));
   const mistakes = results.flatMap((r) => r.mistakes);
   if (mistakes.length > 0) console.log("\nMistakes found after merging:");
   for (const m of mistakes) console.log(`#${m.pr}: ${m.what} (found by ${m.foundBy})`);

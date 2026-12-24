@@ -315,7 +315,7 @@ describe("a review of a big pull request is refused", () => {
     expect(p.start("reviewer-far", "feat/small").out).toContain("Size: 5 changed lines");
     expect(p.start("reviewer-far", "feat/cart", "--owner-ok", "it is fine").code).toBe(0);
     expect(calls()).toHaveLength(2);
-    expect(p.records().find((j) => j.size?.ownerOk)?.size).toEqual({ lines: 401, limit: 400, base: "origin/main", ownerOk: "it is fine" });
+    expect(p.records().find((j) => j.size?.ownerOk)?.size).toEqual({ lines: 401, limit: 400, base: "origin/main", from: p.git("rev-parse", "main"), ownerOk: "it is fine" });
   });
 
   test("--owner-ok lets it start; the words are in the record, in results and in what merge-when-green says", () => {

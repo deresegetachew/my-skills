@@ -316,7 +316,7 @@ function rerunFailedJobs(o: MergeOptions, d: MergeDeps, runIds: number[]): void 
   }
 }
 
-function merge(o: MergeOptions, d: MergeDeps, pr: PrView): number {
+function merge(o: MergeOptions, d: MergeDeps, pr: PrView, carried: string[]): number {
   // --match-head-commit makes GitHub refuse the merge if the head changed after the last look. Never --admin.
   const args = ["pr", "merge", o.pr, `--${o.method}`, "--match-head-commit", pr.head, ...repoArgs(o.repo)];
   const res = d.gh(args);
@@ -328,16 +328,18 @@ function merge(o: MergeOptions, d: MergeDeps, pr: PrView): number {
     );
   }
   d.print(`Merged #${pr.number || o.pr} (${o.method}) at ${pr.head}`);
-  recordMerge(o.pr, pr.branch, pr.head, d.note);
+  recordMerge(o.pr, pr.branch, pr.head, d.note, carried);
   return 0;
 }
 
 /**
  * Asks the merge gates and says what they decided, once: a waiver on stdout with the result, the rest on stderr.
- * Throws when one refuses, naming every gate that does. `said` is what an earlier look already printed.
+ * Throws when one refuses, naming every gate that does. `said` is what an earlier look already printed. Returns the jobs
+ * whose PASS is of an earlier head.
  */
-async function passGates(o: MergeOptions, d: MergeDeps, pr: PrView, said: Set<string>): Promise<void> {
+async function passGates(o: MergeOptions, d: MergeDeps, pr: PrView, said: Set<string>): Promise<string[]> {
   const refusals: CrewCliError[] = [];
+  const carried: string[] = [];
   for (const gate of [reviewGate, designGate]) {
     let outcome: GateOutcome;
     try {
@@ -348,11 +350,12 @@ async function passGates(o: MergeOptions, d: MergeDeps, pr: PrView, said: Set<st
       continue;
     }
     const { note, waived } = outcome;
+    if (outcome.carried) carried.push(outcome.carried);
     if (!said.has(note)) (waived ? d.print : d.note)(note);
     said.add(note);
   }
   const [first, ...more] = refusals;
-  if (!first) return;
+  if (!first) return carried;
   if (more.length === 0) throw first;
   throw blocked(first.code, refusals.map((r) => `${r.code}: ${r.message}`).join(" "), refusals.map((r) => r.fix).join(" Also: "));
 }
@@ -482,8 +485,7 @@ export async function mergeWhenGreen(o: MergeOptions, d: MergeDeps): Promise<num
       } else {
         const why = refusal(o, v, rerunUsed);
         if (why) throw why;
-        await passGates(o, d, pr, said); // again: a check may have failed while CI ran
-        return merge(o, d, pr);
+        return merge(o, d, pr, await passGates(o, d, pr, said)); // again: a check may have failed while CI ran
       }
     }
 

@@ -8,6 +8,7 @@ import { CREW_TS, RUNNER_CMD } from "./cli.ts";
 import { type GhFn, type Sleep, asRecord, asString, ghJson, sameCommit } from "./gh.ts";
 import { getRepoRoot } from "./git.ts";
 import { describeSize } from "./limits.ts";
+import { earlierPass } from "./same_change.ts";
 import { isValidJobId, jobsDir, listJobs, readJob } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
 
@@ -48,6 +49,8 @@ export interface GateOutcome {
   note: string;
   /** Something went through on the human's word: said with the result. */
   waived?: boolean;
+  /** The job whose PASS is of an earlier head with the same change. */
+  carried?: string;
 }
 
 export function refuse(code: string, message: string, fix: string): CrewCliError {
@@ -81,6 +84,8 @@ export interface PrFacts {
   /** How many files it changes. */
   count: number;
   labels: string[];
+  /** The branch it goes into. */
+  base: string;
 }
 
 export function apiPath(i: { pr: string; repo?: string }, kind: "pulls" | "issues"): string {
@@ -92,7 +97,7 @@ function parsePr(raw: unknown): PrFacts | null {
   const head = asString(asRecord(pr?.head)?.sha);
   if (!pr || !/^[0-9a-f]{40}$/.test(head) || typeof pr.changed_files !== "number") return null;
   const labels = Array.isArray(pr.labels) ? pr.labels.map((l) => asString(asRecord(l)?.name)) : [];
-  return { head, count: pr.changed_files, labels };
+  return { head, count: pr.changed_files, labels, base: asString(asRecord(pr.base)?.ref) };
 }
 
 export async function readPr(i: { pr: string; repo?: string }, d: GateDeps): Promise<PrFacts> {
@@ -225,8 +230,13 @@ function passingJob(gate: GateName, root: string, i: GateInput, need: string, br
   throw refuse(`${rule.code}_MISSING`, `${need}, and ${root} has no finished ${rule.what} of ${i.head}.${stale}`, again);
 }
 
+/** The words of a PASS that was given to a change over the size limit. */
+function overLimit(size: JobRecord["size"]): string {
+  return size?.ownerOk === undefined ? "" : ` It was over the size limit: ${describeSize(size)}.`;
+}
+
 /**
- * The gate's decision for this head: a recorded PASS, else a waiver, else the refusal (exit 3). `need` says why this
+ * The gate's decision for this head: a recorded PASS, else one of an earlier head with the same change, else a waiver, else the refusal (exit 3). `need` says why this
  * pull request needs it; `brief` is what the brief must name.
  */
 export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d: GateDeps, need: string, brief = ""): Promise<GateOutcome> {
@@ -234,14 +244,19 @@ export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d
   let refusal: CrewCliError;
   try {
     const { id, size } = passingJob(gate, root, i, need, brief);
-    const waived = size?.ownerOk !== undefined;
-    return { waived, note: `The ${what} ${id} says PASS for ${i.head}.${size && waived ? ` It was over the size limit: ${describeSize(size)}.` : ""}` };
+    return { waived: overLimit(size) !== "", note: `The ${what} ${id} says PASS for ${i.head}.${overLimit(size)}` };
   } catch (err) {
     if (!(err instanceof CrewCliError)) throw err;
     refusal = err;
   }
   const label = waiveLabel(root, gate);
-  if (!(await readPrAt(i, d)).labels.includes(label)) throw refusal;
+  const pr = await readPrAt(i, d);
+  if (refusal.code === `${GATES[gate].code}_MISSING`) {
+    const earlier = earlierPass(gate, root, i.head, pr.base);
+    if ("job" in earlier) return { waived: true, carried: earlier.job.id, note: `The ${what} ${earlier.job.id} says PASS for ${earlier.job.head}. ${earlier.note}${overLimit(earlier.job.size)}` };
+    if (earlier.why) refusal = refuse(refusal.code, `${refusal.message.replace(/ Nothing was merged\.$/, "")} ${earlier.why}`, refusal.fix);
+  }
+  if (!pr.labels.includes(label)) throw refusal;
   const waiver = (await readWaivers(i, gate, d)).find((w) => w.head === i.head);
   if (waiver) return { waived: true, note: `The ${what} is WAIVED for ${i.head} on the human's instruction of ${waiver.date} (recorded by ${waiver.by}): "${waiver.quote}"` };
   throw refuse(refusal.code, `${refusal.message.replace(/ Nothing was merged\.$/, "")} The label "${label}" is on the pull request, but no waiver comment is for this head: a waiver counts for one head only.`, refusal.fix);
