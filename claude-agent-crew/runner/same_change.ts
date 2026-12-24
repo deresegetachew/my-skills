@@ -60,13 +60,14 @@ export type Meets = (brought: string, own: string[]) => boolean;
 /** For a code review: the same file, or one in the same folder. */
 export const besideOwn: Meets = (brought, own) => own.some((file) => dirname(file) === dirname(brought));
 
-/** The job whose PASS of an earlier head counts for this one, with why; or why there is none, "" when there is nothing to say. */
-export function earlierPass(gate: GateName, root: string, head: string, base: string, meets: Meets): { job: JobRecord; note: string } | { why: string } {
-  if (!commitOf(root, head)) refreshRef(root, head);
-  const below = headsBelowMerges(root, head);
-  const { what } = GATES[gate];
-  for (const job of listJobs(root).filter((j) => hasRole(j.role, gate) && j.head && below.includes(j.head))) {
+/** The newest PASS of a head below the merges, with why it does not count: a FAIL of that head or of one nearer wins, whenever it was given. */
+function reviewedHead(gate: GateName, root: string, below: string[]): { job: JobRecord; of: string } | { why: string } {
+  let found: { job: JobRecord; of: string } | undefined;
+  const judged = new Set<string>();
+  const place = (job: JobRecord): number => below.indexOf(job.head ?? ""); // 0 is the nearest
+  for (const job of listJobs(root).filter((j) => hasRole(j.role, gate) && place(j) >= 0)) {
     const old = job.head ?? "";
+    if (judged.has(old) || (found && place(job) > place(found.job))) continue;
     let seen: ReturnType<typeof look>;
     try {
       seen = look(root, job, GATES[gate]);
@@ -75,27 +76,40 @@ export function earlierPass(gate: GateName, root: string, head: string, base: st
       return { why: err.message.replace(/ Nothing was merged\.$/, "") }; // its machine is down: there may still be a waiver
     }
     if (seen.state !== "done" && seen.state !== "running") continue; // failed, canceled or timed out: it gave no verdict
-    const of = `The ${what} ${job.id} of the earlier head ${old.slice(0, 12)}`;
+    const of = `The ${GATES[gate].what} ${job.id} of the earlier head ${old.slice(0, 12)}`;
     if (seen.state === "running") return { why: `${of} is still running.` };
     const verdict = readVerdict(seen.report);
     if (!verdict?.pass) return { why: `${of} ${verdict ? "says FAIL" : "gave no verdict"}.` };
     if (seen.head !== old || verdict.sha !== old) return { why: `${of} does not count: it did not judge that commit as it is.` };
-    const from = job.size?.from;
-    if (!from || runGit(root, ["merge-base", "--is-ancestor", from, old]).exitCode !== 0) return { why: `${of} says PASS, but its record does not say from where its change was counted.` };
-
-    refreshRef(root, base);
-    const start = base && runGit(root, ["merge-base", `refs/remotes/origin/${base}`, head]).stdout;
-    const [before, now] = [ownChange(root, from, old), start ? ownChange(root, start, head) : null];
-    if (!before || !now || now.size === 0) return { why: `${of} says PASS, but git could not compare its change with this one.` };
-    const file = differing(before, now);
-    if (file !== null) return { why: `${of} says PASS, but the pull request's own change is not the same in ${file}.` };
-    const brought = changedFiles(root, old, head)?.filter((f) => meets(f, [...now.keys()])).sort();
-    if (!brought) return { why: `${of} says PASS, but git could not list what the merges brought in.` };
-    if (brought.length > 0) {
-      const paths = brought.map((f) => (/^[\w./@+-]+$/.test(f) ? f : shellQuote(f))).join(" ");
-      return { why: `${of} says PASS and the pull request's own change is still the same, but ${brought.length} file${brought.length === 1 ? "" : "s"} it meets changed since: ${brought.join(", ")}. A recheck of where they meet is enough. For its brief: reviewed ${old}, now ${head}, \`git diff ${old} ${head} -- ${paths}\`.` };
-    }
-    return { job, note: `${head} has only merges since, the pull request's own change is the same in each of its ${now.size} files, and nothing that came in meets it.` };
+    judged.add(old);
+    found = { job, of };
   }
-  return { why: "" };
+  return found ?? { why: "" };
+}
+
+/**
+ * The job whose PASS of an earlier head counts for this one, with why; or why there is none, "" when there is nothing to
+ * say. `base`: the commit of the base branch that GitHub names for the pull request.
+ */
+export function earlierPass(gate: GateName, root: string, head: string, base: string, meets: Meets): { job: JobRecord; note: string } | { why: string } {
+  for (const commit of [head, base]) if (commit && !commitOf(root, commit)) refreshRef(root, commit);
+  const reviewed = reviewedHead(gate, root, headsBelowMerges(root, head));
+  if ("why" in reviewed) return reviewed;
+  const { job, of } = reviewed;
+  const old = job.head ?? "";
+  const from = job.size?.from;
+  if (!from || runGit(root, ["merge-base", "--is-ancestor", from, old]).exitCode !== 0) return { why: `${of} says PASS, but its record does not say from where its change was counted.` };
+
+  const start = base && runGit(root, ["merge-base", base, head]).stdout;
+  const [before, now] = [ownChange(root, from, old), start ? ownChange(root, start, head) : null];
+  if (!before || !now || now.size === 0) return { why: `${of} says PASS, but git could not compare its change with this one.` };
+  const file = differing(before, now);
+  if (file !== null) return { why: `${of} says PASS, but the pull request's own change is not the same in ${file}.` };
+  const brought = changedFiles(root, old, head)?.filter((f) => meets(f, [...now.keys()])).sort();
+  if (!brought) return { why: `${of} says PASS, but git could not list what the merges brought in.` };
+  if (brought.length > 0) {
+    const paths = brought.map((f) => (/^[\w./@+-]+$/.test(f) ? f : shellQuote(f))).join(" ");
+    return { why: `${of} says PASS and the pull request's own change is still the same, but ${brought.length} file${brought.length === 1 ? "" : "s"} it meets changed since: ${brought.join(", ")}. A recheck of where they meet is enough. For its brief: reviewed ${old}, now ${head}, \`git diff ${old} ${head} -- ${paths}\`.` };
+  }
+  return { job, note: `${head} has only merges since, the pull request's own change is the same in each of its ${now.size} files, and nothing that came in meets it.` };
 }

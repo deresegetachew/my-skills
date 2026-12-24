@@ -118,7 +118,7 @@ CREW_REPORT="$report" "${process.execPath}" -e 'console.log(JSON.stringify({ typ
 function pullRequest(gh: FakeGh, sha: string, files: Record<string, string>[], changed = files.length, labels: string[] = [], base = ""): void {
   const passed = { __typename: "CheckRun", name: "build", workflowName: "CI", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T10:00:00Z" };
   gh.reply("pr view", { number: 12, state: "OPEN", isDraft: false, headRefOid: sha, statusCheckRollup: [passed] });
-  gh.reply("api repos/{owner}/{repo}/pulls/12", { changed_files: changed, head: { sha }, ...(base ? { base: { ref: base } } : {}), labels: labels.map((name) => ({ name })) });
+  gh.reply("api repos/{owner}/{repo}/pulls/12", { changed_files: changed, head: { sha }, ...(base ? { base: { ref: "main", sha: base } } : {}), labels: labels.map((name) => ({ name })) });
   gh.reply("api repos/{owner}/{repo}/issues/12/comments?per_page=100", [[]]);
   gh.reply("api repos/{owner}/{repo}/pulls/12/files?per_page=100", [files]);
 }
@@ -581,7 +581,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     readonly p = project();
     reviewed = "";
     review = "";
-    constructor(opts: { base?: string[]; answer?: string } = {}) {
+    constructor(opts: { base?: string[]; answer?: string; also?: string } = {}) {
       const { p } = this;
       p.git(["checkout", "-q", "main"]);
       this.write({ "two/two.ts": text(CODE), "two/beside.ts": "0\n", "one/one.ts": "0\n", "shared/base.css": "a{}\n" });
@@ -598,7 +598,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
       this.commit("two");
       p.git(["push", "-q", "origin", "feat/two"]);
       this.reviewed = p.git(["rev-parse", "HEAD"]);
-      this.review = p.check(opts.answer ?? PASS, { role: "reviewer", ref: "feat/two", args: opts.base ?? ["--base", "feat/one"] });
+      this.review = p.check(opts.answer ?? PASS, { role: "reviewer", ref: "feat/two", also: opts.also, args: opts.base ?? ["--base", "feat/one"] });
     }
     write(files: Record<string, string>): void {
       for (const [file, content] of Object.entries(files)) {
@@ -629,8 +629,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     merge(files = [{ filename: "two/two.ts" }]): Out {
       const head = this.p.git(["rev-parse", "feat/two"]);
       this.p.git(["push", "-q", "origin", "feat/two"]);
-      this.p.git(["update-ref", "-d", "refs/remotes/origin/main"]); // it must be asked for
-      pullRequest(this.p.gh, head, files, 1, [], "main");
+      pullRequest(this.p.gh, head, files, 1, [], this.p.git(["rev-parse", "main"]));
       this.p.gh.reply("pr view", { number: 12, state: "OPEN", isDraft: false, headRefOid: head, headRefName: "feat/two", statusCheckRollup: [{ name: "build", workflowName: "CI", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T10:00:00Z" }] });
       return this.p.merge();
     }
@@ -694,7 +693,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
       link(two);
       p.git(["commit", "-qm", "take main in"]);
       p.git(["push", "-q", "origin", "feat/two"]);
-      pullRequest(p.gh, p.git(["rev-parse", "HEAD"]), [{ filename: "two/two.ts" }], 1, [], "main");
+      pullRequest(p.gh, p.git(["rev-parse", "HEAD"]), [{ filename: "two/two.ts" }], 1, [], p.git(["rev-parse", "main"]));
       const err = refused(p, p.merge(), "REVIEW_MISSING");
       expect({ how, says: err.message.includes("not the same in lib/part") }).toEqual({ how, says: true });
     }
@@ -709,7 +708,7 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     const err = refused(s.p, s.merge(), "REVIEW_MISSING");
     expect(err.message).toContain(`${s.review} cannot be read from pc`);
     const head = s.p.git(["rev-parse", "feat/two"]);
-    pullRequest(s.p.gh, head, [{ filename: "two/two.ts" }], 1, ["review-waived"], "main");
+    pullRequest(s.p.gh, head, [{ filename: "two/two.ts" }], 1, ["review-waived"], s.p.git(["rev-parse", "main"]));
     const body = `<!-- crew-waiver gate=review head=${head} date=2026-12-24 -->\nwaived:\n\n> go`;
     s.p.gh.reply("api repos/{owner}/{repo}/issues/12/comments?per_page=100", [[{ body, author_association: "OWNER", user: { login: "me", type: "User" } }]]);
     const res = s.p.merge();
@@ -749,7 +748,16 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     expect(s.merge().exitCode).toBe(0);
   });
 
-  const doubts: Record<string, { opts?: { base?: string[]; answer?: string }; act: (s: Stack) => void; why: string; code?: string }> = {
+  test("the base to compare from is GitHub's own answer, not what this clone's origin has", () => {
+    const s = new Stack();
+    s.squash();
+    s.take();
+    s.p.git(["push", "-qf", "origin", "main~1:refs/heads/main"]);
+    s.p.git(["fetch", "-q", "origin"]);
+    expect(s.merge().exitCode).toBe(0);
+  });
+
+  const doubts: Record<string, { opts?: { base?: string[]; answer?: string; also?: string }; act: (s: Stack) => void; why: string; code?: string }> = {
     "a commit of its own since": { act: (s) => { s.squash(); s.take(); s.write({ "two/two.ts": at(10, "too") }); s.commit("fix"); }, why: "needs a new one" },
     "a line changed by hand in the merge": { act: (s) => { s.squash(); s.take({ "two/two.ts": at(10, "too") }); }, why: "not the same in two/two.ts" },
     "only a space changed by hand in the merge": { act: (s) => { s.squash(); s.take({ "two/two.ts": at(10, "two ") }); }, why: "not the same in two/two.ts" },
@@ -765,6 +773,8 @@ describe("merge-when-green: the PASS of an earlier head, when the pull request's
     "the review was of more than its own change": { opts: { base: [] }, act: (s) => { s.squash(); s.take(); }, why: "not the same in one/one.ts" },
     "the review says FAIL": { opts: { answer: "Verdict: FAIL HEAD_SHA\nNo." }, act: (s) => { s.squash(); s.take(); }, why: "says FAIL" },
     "a later review of that head says FAIL": { act: (s) => { s.p.check("Verdict: FAIL HEAD_SHA\nNo.", { role: "reviewer-2", ref: "feat/two", args: ["--base", "feat/one"] }); s.squash(); s.take(); }, why: "says FAIL" },
+    "a head between says FAIL, and the older one was reviewed again after that": { act: (s) => { s.squash(); s.take(); s.p.git(["push", "-q", "origin", "feat/two"]); s.p.check("Verdict: FAIL HEAD_SHA\nNo.", { role: "reviewer", ref: "feat/two" }); s.p.git(["checkout", "-q", "main"]); s.write({ "other/later.ts": "1\n" }); s.commit("later"); s.p.git(["push", "-q", "origin", "main"]); s.p.git(["checkout", "-q", "feat/two"]); s.take(); s.p.check(PASS, { role: "reviewer", ref: s.reviewed, args: ["--base", "feat/one"] }); }, why: "says FAIL" },
+    "the review's job moved its own commit": { opts: { also: "git commit -q --allow-empty -m own" }, act: (s) => { s.squash(); s.take(); }, why: "it did not judge that commit as it is" },
     "a review of the new head says FAIL": { act: (s) => { s.squash(); s.take(); s.p.check("Verdict: FAIL HEAD_SHA\nNo.", { role: "reviewer", ref: "feat/two" }); }, why: "says FAIL", code: "REVIEW_FAILED" },
     "its record names a commit that the reviewed one does not stand on": { act: (s) => { s.squash(); s.take(); const f = join(s.p.repo, ".crew", "jobs", `${s.review}.json`); const j = JSON.parse(readFileSync(f, "utf8")) as { size: object }; writeFileSync(f, JSON.stringify({ ...j, size: { ...j.size, from: s.p.git(["rev-parse", "origin/main"]) } })); }, why: "from where" },
     "its record does not say from where it was": { act: (s) => { s.squash(); s.take(); const f = join(s.p.repo, ".crew", "jobs", `${s.review}.json`); const j = JSON.parse(readFileSync(f, "utf8")) as { size: object }; writeFileSync(f, JSON.stringify({ ...j, size: { ...j.size, from: undefined } })); }, why: "from where" },
