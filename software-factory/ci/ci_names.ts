@@ -20,6 +20,7 @@
 //   CI_IMAGE     "ci.image": "build" (default: build runner.Dockerfile with the project's Node, pnpm and Playwright)
 //                or "base" (GitHub's plain runner image)
 //   CI_CACHES    1 unless "ci.caches" is false: a pull-through Docker Hub mirror outlives a job
+//   CI_IMAGE_SCRIPT  "ci.imageScript": a script of the project that adds tools to the heavy runners' image, or empty
 //   CI_PROJECT_IMAGE 1 only when "ci.projectImage" is true: the heavy runners' jobs run in an image that also holds
 //                the packages of main's lockfile (project.Dockerfile, built by the runner loop)
 // On Linux (FACTORY_CI_PLATFORM=linux, set by ci.sh) a systemd --user service runs it instead of launchd:
@@ -180,6 +181,10 @@ export function names(cfg: CiSettings): Record<string, string> {
   if (image !== "build" && image !== "base") die(`factory ci: ci.image is ${pyRepr(image)}; use "build" or "base".`);
   const caches = cfg.caches !== false;
   const projectImage = cfg.projectImage === true;
+  const imageScript = cfg.imageScript ? String(cfg.imageScript) : "";
+  if (imageScript && (!/^[\w.@/-]+$/.test(imageScript) || imageScript.startsWith("/") || imageScript.split("/").includes(".."))) {
+    die(`factory ci: ci.imageScript is ${pyRepr(imageScript)}; give a path inside the repository.`);
+  }
   for (const [what, value] of [["name", name], ["label", label], ["lightLabel", lightLabel]] as const) {
     if (!SAFE.test(value)) {
       die(`factory ci: the ${what} ${pyRepr(value)} must be lowercase letters, digits, dots, dashes or ` +
@@ -216,6 +221,7 @@ export function names(cfg: CiSettings): Record<string, string> {
     CI_IMAGE: image,
     CI_CACHES: caches ? "1" : "0",
     CI_PROJECT_IMAGE: projectImage ? "1" : "0",
+    CI_IMAGE_SCRIPT: imageScript,
   };
 }
 

@@ -231,9 +231,16 @@ wait_unloaded() {
   done
 }
 
+# ci.imageScript names a file of this checkout. Asked before an install or a start changes anything.
+need_image_script() {
+  [ -z "$CI_IMAGE_SCRIPT" ] || [ -f "$root/$CI_IMAGE_SCRIPT" ] ||
+    die "ci.imageScript is $CI_IMAGE_SCRIPT, which is not in $root. Correct it with \`factory settings set ci.imageScript <path>\`, then run this again."
+}
+
 # The runner's files go to a private copy; launchd (and `start`) run that copy, never this checkout, which
 # may later hold an unreviewed branch.
 copy_files() {
+  need_image_script
   mkdir -p "$CI_STATE" "$CI_INSTALLED"
   chmod 700 "$CI_STATE" "$CI_INSTALLED"
   local src dst mode mounted
@@ -241,6 +248,7 @@ copy_files() {
   for mounted in $(mounted_files); do
     [ -f "$kit/$mounted" ] || die "a compose file mounts $mounted, which is not in $kit."
   done
+  [ -n "$CI_IMAGE_SCRIPT" ] || rm -f "$CI_INSTALLED/project-tools.sh"
   while IFS=$'\t' read -r src dst mode; do
     install -m "$mode" "$src" "$dst"
   done < <(service_files)
@@ -261,6 +269,8 @@ service_files() {
            project-image.sh; do
     printf '%s\t%s\t%s\n' "$kit/$f" "$CI_INSTALLED/$f" 600
   done
+  # The project's own script for the image (ci.imageScript), read by `docker build` only.
+  if [ -n "$CI_IMAGE_SCRIPT" ]; then printf '%s\t%s\t%s\n' "$root/$CI_IMAGE_SCRIPT" "$CI_INSTALLED/project-tools.sh" 600; fi
   # 0644, not 0600: the runner container's user (uid 1001) is not whoever installed, and bash must read this file
   # there (a 0600 copy gave "Permission denied", exit 126). It holds no secret: the registration token only ever
   # comes in the environment. The folder around it is 0700, so no other user on the machine can reach it.
@@ -637,6 +647,7 @@ keep_installed_runners() {
 cmd_install() {
   if [ "$platform" = linux ]; then need gh docker systemctl; need_user_manager
   else need gh docker launchctl plutil; fi
+  need_image_script
   can_register || die "gh can't create a runner registration token for $CI_REPO. Log in with \`gh auth login\` as an admin of the repository, then run this again."
   if [ "$platform" = mac ]; then
     # An older install under another name would compete for the same jobs: unload it and remove its file.
@@ -1004,7 +1015,7 @@ case "${1:-status}" in
   stop) cmd_stop ;;
   logs) shift; cmd_logs "$@" ;;
   names) for v in CI_REPO CI_NAME CI_LABEL CI_AGENT CI_PLIST CI_INSTALLED CI_STATE CI_REPLACES CI_UNIT CI_UNIT_FILE \
-               CI_RUNNERS CI_RUNNERS_FROM CI_LIGHT CI_LIGHT_LABEL CI_IMAGE CI_CACHES CI_PROJECT_IMAGE; do
+               CI_RUNNERS CI_RUNNERS_FROM CI_LIGHT CI_LIGHT_LABEL CI_IMAGE CI_CACHES CI_PROJECT_IMAGE CI_IMAGE_SCRIPT; do
       echo "$v=${!v}"
     done
     echo "CI_HOST=$host" ;;

@@ -35,7 +35,7 @@ install under another LaunchAgent label (`factory ci install` unloads it and rem
 ```json
 "ci": {"name": "widget-ci", "label": "widget-local", "repo": "acme/widget", "replaces": ["com.example.old-runner"],
        "runners": 3, "light": true, "lightLabel": "widget-light", "image": "build", "caches": true,
-       "projectImage": false}
+       "imageScript": "", "projectImage": false}
 ```
 
 **Several Macs.** Run `factory ci install` on each: they register with the same label and GitHub gives each job to
@@ -75,6 +75,12 @@ third, the project's packages, when you turn it on.
      the newer one; `factory ci install` then rebuilds the image.
    - If the build fails, the runners use GitHub's plain image and say so. `"image": "base"` skips the build. The
      light lane always uses the plain image.
+   A tool of the project's own that jobs would download every time (a cloud's command line, say) goes in with
+   `ci.imageScript`, the path of a script in the repository. It runs once, as root, while the image is built, the way a
+   job step would: it installs below `$RUNNER_TEMP` and writes folders to `$GITHUB_PATH`, and their commands are then on
+   every heavy job's PATH. So one script serves both: keep the step in the workflow, let the script stop when the tool
+   is already there, and a runner without it still gets it. Let it pin a version and check its checksum. After the
+   script changes, `factory ci stale` says so; `factory ci install` builds the image again.
 2. **A pull-through mirror of Docker Hub** (`ci.caches`, default on; heavy runners only). It is `<name>-mirror`, a
    pinned `registry:2.8.3`, one per project and machine, and dind uses it as its registry mirror. Each instance
    reaches it over a network of its own (`<project>-cache`), so two jobs never share a network, and their

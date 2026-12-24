@@ -1257,6 +1257,44 @@ test("factory help and the commands page list ci status --json", () => {
   expect(readFileSync(join(SF, "docs", "wiki", "commands.md"), "utf8")).toContain("| `factory ci status [--json]` |");
 });
 
+// --- ci.imageScript: the project's own tools in the runner image -----------------------------------------------------
+
+test("a projects image script is copied and built in, and a changed one makes the install stale", () => {
+  const { d, db, env } = tooledProject({ ci: { imageScript: "tools/ensure-cli.sh" } });
+  write(join(d, "tools", "ensure-cli.sh"), "echo one\n");
+  expect(ci(d, env, "install")[0]).toBe(0);
+  const copy = join(names(d, env).CI_INSTALLED as string, "project-tools.sh");
+  expect(readFileSync(copy, "utf8")).toBe("echo one\n");
+  expect((statSync(copy).mode & 0o777).toString(8)).toBe("600");
+  contains(log(db, "docker"), "build --quiet --tag widget-ci-runner:latest");
+  expect(ci(d, env, "stale")[0]).toBe(0);
+  write(join(d, "tools", "ensure-cli.sh"), "echo two\n");
+  const [rc, out] = ci(d, env, "stale");
+  expect([rc, out]).toEqual([3, expect.stringContaining("project-tools.sh")]);
+  // Turned off again, the next image has none of it.
+  write(join(d, ".claude", "factory.json"), JSON.stringify({ ci: {} }));
+  expect(ci(d, env, "install")[0]).toBe(0);
+  expect(existsSync(copy)).toBe(false);
+});
+
+test("an image script that is not there or points out of the repository changes nothing", () => {
+  for (const path of ["tools/gone.sh", "../outside.sh", "/etc/passwd", "a b.sh"]) {
+    const { d, db, env } = tooledProject({ ci: { imageScript: path } });
+    write(join(d, "..", "outside.sh"), "echo no\n");
+    const [rc, out] = ci(d, env, "install");
+    expect(rc, path).not.toBe(0);
+    expect(out).toContain("ci.imageScript");
+    lacks(log(db, "docker"), "build ");
+  }
+});
+
+test("the dockerfile runs the script as root and links what it adds onto the path", () => {
+  const text = readFileSync(join(SF, "ci", "runner.Dockerfile"), "utf8");
+  // Optional: without the setting there is no such file, and the glob matches nothing.
+  contains(text, "COPY install-tools.sh project-tools.sh* /tmp/", "[ ! -f /tmp/project-tools.sh ]", "GITHUB_PATH=/tmp/project-tools.path");
+  expect(text.indexOf("project-tools.path")).toBeLessThan(text.lastIndexOf("USER runner"));
+});
+
 // --- the project image: main's packages in a layer of the runner image (ci.projectImage) -----------------------------
 
 /** Waits until the fake gh was asked for something (the loop starts project-image.sh beside the job, not before it). */
