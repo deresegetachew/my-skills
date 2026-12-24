@@ -7,6 +7,7 @@
   .stage { position: relative; width: 800px; height: 400px; overflow: hidden; background: #eee; }
   canvas { position: absolute; left: 0; top: 0; width: 800px; height: 400px; }
   .nav { position: absolute; left: 12px; top: calc(100% - 28px); }
+  .half { position: absolute; left: 200px; top: 394px; }
   .under { position: absolute; left: 500px; top: 150px; }
   .window { position: absolute; right: 0; bottom: 0; width: 400px; height: 300px; background: #fff; }
   .list { height: 60px; overflow-y: auto; }
@@ -20,7 +21,7 @@
   .low div { position: absolute; inset: 0; background: #ccc; }
   iframe { display: block; width: 100px; height: 40px; border: 0; }
 </style>
-<div class="stage"><canvas></canvas><div class="nav"><button>Back</button></div><button class="under">Turn</button>
+<div class="stage"><canvas></canvas><div class="nav"><button>Back</button></div><button class="half">Half</button><button class="under">Turn</button>
   <div class="window"><p id="who">nobody</p><button class="next">Next</button></div></div>
 <div class="list"><button>One</button><button>Two</button><button>Three</button></div>
 <div class="card"><button>Below the bar</button><div style="height: 40px"></div><button style="margin-top: -10px">Under the bar</button><div style="height: 80px"></div><div class="pinned"></div></div>

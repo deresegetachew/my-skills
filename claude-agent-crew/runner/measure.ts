@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const USAGE = "bun measure.ts --build <URL or file> [--board <file or URL>] [--map <json>, with --board] [--scene <file.ts>] [--show <state of the scene> ...] [--size 1280x800 ...] [--board-size 1400x900] [--out <dir>] [--project <dir with Playwright>] [--state <storage state json>] [--tolerance 1]";
+const USAGE = "bun measure.ts --build <URL or file> [--board <file or URL>] [--map <json>, with --board] [--scene <file.ts>] [--show <state of the scene> ...] [--size 1280x800 ...] [--board-size 1400x900] [--out <dir>] [--project <dir with Playwright>] [--state <storage state json>] [--tolerance 1] [--show-errors]\n--show-errors also prints the text of an error, which can hold what was typed, such as a password.";
 const ZOOM = 3;
 const STYLES = ["fontFamily", "fontSize", "fontWeight", "color", "backgroundColor", "borderTopWidth", "borderTopColor", "borderTopLeftRadius"];
 
@@ -20,10 +20,29 @@ class MeasureError extends Error {
   }
 }
 
-/** An error's first line without what may be a secret: values in quotes, and the login and the query of an address. */
-function plain(e: unknown): string {
-  const first = (e instanceof Error ? e.message : String(e)).split("\n", 1)[0] ?? "";
-  return first.replace(/([a-z][\w+.-]*:\/\/)(?:[^\s"'`/@]*@)?([^\s"'`?#]*)[^\s"'`]*/gi, "$1$2").replace(/(?<!\w)(["'`]).*?(?:\1|$)/g, "$1…$1");
+const SHOW_ERRORS = process.argv.includes("--show-errors");
+
+/**
+ * What went wrong, from a fixed list. No word of the error itself: one from the page, the browser or a scene can hold a
+ * password or a token, in more forms than a filter can know.
+ */
+function why(e: unknown): string {
+  const text = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  const kind = /strict mode violation/.test(text) ? "more than one element matches"
+    : /timeout/i.test(text) ? "it took too long"
+    : /Executable doesn't exist/.test(text) ? "the project's Playwright has no browser yet (`npx playwright install chromium`)"
+    : /net::|navigat/i.test(text) ? "the address could not be opened"
+    : /closed/i.test(text) ? "the page was closed"
+    : "another error";
+  return SHOW_ERRORS ? `${kind}. The error itself: ${text}` : kind;
+}
+
+/** An address as far as it may be printed: the host, and the first part of the path when it is a plain word. */
+function place(address: string): string {
+  if (!URL.canParse(address)) return "the page";
+  const { host, pathname } = new URL(address);
+  const first = pathname.split("/")[1] ?? "";
+  return `${host}/${/^[a-z-]{0,20}$/i.test(first) ? first : "..."}`;
 }
 
 interface Side { board: string; build: string }
@@ -81,7 +100,7 @@ function look(el: Element, arg: { container: string; styles: string[] }): Drawn 
 function survey(): string[] {
   const found: string[] = [];
   const tag = (e: Element): string => e.tagName.toLowerCase() + (e.classList[0] ? `.${e.classList[0]}` : "");
-  const name = (e: Element): string => `"${(e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}" (${tag(e)})`;
+  const name = (e: Element): string => `"${(e.getAttribute("aria-label") ?? (/INPUT|SELECT|TEXTAREA/.test(e.tagName) ? e.getAttribute("name") : e.textContent) ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}" (${tag(e)})`;
   /** The outermost box over `e` that does not hold it, or null when nothing is in front at this point. */
   const over = (e: Element, x: number, y: number): Element | null => {
     let top = document.elementFromPoint(x, y);
@@ -90,10 +109,10 @@ function survey(): string[] {
     return top;
   };
   /** The part of an element that the boxes around it leave, and the nearest of them a person can scroll. */
-  const visible = (e: Element): { x: number; y: number; w: number; h: number; scroller: Element | null; hidden: boolean } => {
+  const visible = (e: Element): { x: number; y: number; w: number; h: number; scroller: Element | null; hiddenBy: Element | null } => {
     const r = e.getBoundingClientRect();
     let [left, top, right, bottom] = [r.left, r.top, r.right, r.bottom];
-    let [scroller, hidden]: [Element | null, boolean] = [null, false];
+    let [scroller, hiddenBy]: [Element | null, Element | null] = [null, null];
     let position = getComputedStyle(e).position;
     for (let p = e.parentElement; p && p !== document.body && position !== "fixed"; p = p.parentElement) {
       const s = getComputedStyle(p);
@@ -103,35 +122,41 @@ function survey(): string[] {
       const [x, y] = [s.overflowX !== "visible" && (left < b.left - 0.5 || right > b.right + 0.5), s.overflowY !== "visible" && (top < b.top - 0.5 || bottom > b.bottom + 0.5)];
       const scrolls = (/auto|scroll/.test(s.overflowY) && p.scrollHeight > p.clientHeight) || (/auto|scroll/.test(s.overflowX) && p.scrollWidth > p.clientWidth);
       if (scrolls) scroller ??= p;
-      if (scrolls && (x || y)) hidden = true;
+      if (scrolls && (x || y)) hiddenBy ??= p;
       if (x) [left, right] = [Math.max(left, b.left), Math.min(right, b.right)];
       if (y) [top, bottom] = [Math.max(top, b.top), Math.min(bottom, b.bottom)];
     }
-    return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top), scroller, hidden };
+    return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top), scroller, hiddenBy };
   };
+  const further = new Set<string>();
   const root = document.documentElement;
   const turns = (axis: "overflowX" | "overflowY"): boolean => [root, document.body].every((b) => !/hidden|clip/.test(getComputedStyle(b)[axis]));
   /** Where an element is, after the page has scrolled to it when it lies above or below the window. */
-  const place = (e: Element): DOMRect => {
+  const bring = (e: Element): DOMRect => {
     const r = e.getBoundingClientRect();
     if ((r.top < innerHeight && r.bottom > 0) || !turns("overflowY")) return r;
     window.scrollTo({ top: r.top + window.scrollY - innerHeight / 2, behavior: "instant" });
     return e.getBoundingClientRect();
   };
   for (const e of document.querySelectorAll("a[href], button, input, select, textarea, [role=button], [tabindex='0']")) {
-    const r = place(e);
+    const r = bring(e);
     const own = getComputedStyle(e);
     if (r.width < 2 || r.height < 2 || own.visibility !== "visible" || own.opacity === "0") continue;
     const seen = visible(e);
-    if (seen.hidden) continue; // a person can scroll it into view
-    if (seen.w < r.width - 1 || seen.h < r.height - 1) found.push(`cut off: ${name(e)}, ${Math.round(seen.w)}x${Math.round(seen.h)} of ${Math.round(r.width)}x${Math.round(r.height)} px is drawn`);
+    if (seen.hiddenBy) further.add(tag(seen.hiddenBy)); // a person can scroll it into view
+    if (seen.hiddenBy) continue;
+    if (seen.w < r.width - 1 || seen.h < r.height - 1) {
+      found.push(`cut off: ${name(e)}, ${Math.round(seen.w)}x${Math.round(seen.h)} of ${Math.round(r.width)}x${Math.round(r.height)} px is drawn`);
+      continue;
+    }
     if (r.right > innerWidth + 1 && !(root.scrollWidth > innerWidth && turns("overflowX"))) found.push(`out of reach: ${name(e)} ends ${Math.round(r.right - innerWidth)} px past the right side, and the page does not scroll there`);
     if (r.bottom > innerHeight + 1 && !(root.scrollHeight > innerHeight && turns("overflowY"))) found.push(`out of reach: ${name(e)} ends ${Math.round(r.bottom - innerHeight)} px below the window, and the page does not scroll`);
     const front = over(e, r.left + r.width / 2, r.top + r.height / 2);
-    if (front && !seen.scroller?.contains(front)) found.push(`covered: ${name(e)} is behind ${tag(front)}`);
+    if (front && seen.scroller?.contains(front)) further.add(tag(seen.scroller)); // under a bar that stays while the rest scrolls
+    else if (front) found.push(`covered: ${name(e)} is behind ${tag(front)}`);
   }
   for (const e of document.querySelectorAll("canvas, iframe, img, video, svg")) {
-    place(e);
+    bring(e);
     const seen = visible(e);
     if (seen.w * seen.h < 20_000) continue;
     const covers = new Map<string, number>();
@@ -145,6 +170,7 @@ function survey(): string[] {
     }
     for (const [front, n] of covers) if (n / points >= 0.1) found.push(`in front of a picture: ${front} covers ${Math.round((100 * n) / points)}% of ${tag(e)}; is what it is about still in view?`);
   }
+  if (further.size > 0) found.push(`not looked at: what is further down in ${[...further].join(", ")}; scroll there in a state of the scene`);
   const inside = [...document.querySelectorAll("*")].filter((e) => e.shadowRoot || (e.tagName === "IFRAME" && e.getBoundingClientRect().width > 2)).map(tag);
   if (inside.length > 0) found.push(`not looked at: the controls inside ${[...new Set(inside)].join(", ")}, a page or component of its own; try them yourself`);
   window.scrollTo({ top: 0, behavior: "instant" });
@@ -210,7 +236,7 @@ async function run(browser: Browser, o: Job): Promise<boolean> {
   };
   const open = async (page: Page, target: string): Promise<void> => {
     const answer = await page.goto(at(target));
-    if (answer && !answer.ok()) console.log(`\nWarning: ${plain(at(target))} answered ${answer.status()}: this is not the screen.`);
+    if (answer && !answer.ok()) console.log(`\nWarning: ${place(at(target))} answered ${answer.status()}: this is not the screen.`);
   };
   let same = true;
   for (const size of o.sizes) {
@@ -226,7 +252,7 @@ async function run(browser: Browser, o: Job): Promise<boolean> {
         await open(build, o.build);
         await o.scene.states?.[state]?.(build);
       } catch (e) {
-        throw new MeasureError("STATE_FAILED", `The page did not reach "${state}" at ${size}: ${plain(e)}`, "Mend that step in the scene file, or name the states that work with --show.");
+        throw new MeasureError("STATE_FAILED", `The page did not reach "${state}" at ${size}: ${why(e)}.`, "Mend that step in the scene file, or name the states that work with --show. --show-errors prints the error itself, and with it what was typed.");
       }
       if (looking) {
         await build.waitForTimeout(500);
@@ -259,12 +285,12 @@ async function compareAll(browser: Browser, board: Page, build: Page, entries: E
 
 async function readScene(path: string | undefined): Promise<Scene> {
   if (path === undefined) return {};
-  const wrong = (why: string): MeasureError => new MeasureError("SCENE_INVALID", `${path} is not a scene: ${why}.`, "Export `async function prepare(page)` and `const states = { \"menu open\": async (page) => { ... } }`; both may be left out. See runner/README.md, \"measure\".");
+  const wrong = (what: string): MeasureError => new MeasureError("SCENE_INVALID", `${path} is not a scene: ${what}.`, "Export `async function prepare(page)` and `const states = { \"menu open\": async (page) => { ... } }`; both may be left out. See runner/README.md, \"measure\".");
   let scene: Scene;
   try {
     scene = (await import(pathToFileURL(resolve(path)).href)) as Scene;
   } catch (e) {
-    throw wrong(plain(e));
+    throw wrong(`it could not be loaded, ${why(e)}`);
   }
   if (scene.prepare !== undefined && typeof scene.prepare !== "function") throw wrong('"prepare" is no function');
   if (scene.states !== undefined && !Object.values(scene.states).every((f) => typeof f === "function")) throw wrong('"states" must hold functions');
@@ -282,25 +308,36 @@ function readMap(path: string): Entry[] {
   throw new MeasureError("MAP_INVALID", `${path} is not a list of elements to compare.`, 'Write [{"name": "Send", "board": ".send", "build": "[aria-label=Send]"}]; add "in": {"board": "...", "build": "..."} to name the box it sits in.');
 }
 
-async function main(): Promise<number> {
+const usage = (): MeasureError => new MeasureError("USAGE", "Missing or invalid flags.", USAGE);
+
+function readFlags() {
   const text = { type: "string" } as const;
   const list = { type: "string", multiple: true } as const;
-  const { values: v } = parseArgs({ options: { board: text, build: text, map: text, scene: text, show: list, size: list, "board-size": text, out: text, project: text, state: text, tolerance: text, help: { type: "boolean" } } });
+  const flag = { type: "boolean" } as const;
+  try {
+    return parseArgs({ options: { board: text, build: text, map: text, scene: text, show: list, size: list, "board-size": text, out: text, project: text, state: text, tolerance: text, "show-errors": flag, help: flag } }).values;
+  } catch {
+    throw usage();
+  }
+}
+
+async function main(): Promise<number> {
+  const v = readFlags();
   if (v.help) return console.log(USAGE), 0;
   const sizes = [...new Set(v.size ?? ["1280x800", "390x844"])];
   const tolerance = Number(v.tolerance ?? 1);
   const boardSize = v["board-size"];
-  if (!v.build || (v.map && !v.board) || ![...sizes, ...(boardSize ? [boardSize] : [])].every((s) => /^[1-9]\d*x[1-9]\d*$/.test(s)) || !(tolerance >= 0)) throw new MeasureError("USAGE", "Missing or invalid flags.", USAGE);
+  if (!v.build || (v.map && !v.board) || ![...sizes, ...(boardSize ? [boardSize] : [])].every((s) => /^[1-9]\d*x[1-9]\d*$/.test(s)) || !(tolerance >= 0)) throw usage();
   const entries = v.map === undefined ? undefined : readMap(v.map);
   const scene = await readScene(v.scene);
   const known = [...new Set([AT_REST, ...Object.keys(scene.states ?? {})])];
   const unknown = v.show?.find((s) => !known.includes(s));
   if (unknown !== undefined) throw new MeasureError("STATE_UNKNOWN", `The scene has no state "${unknown}".`, `Use one of: ${known.join(", ")}.`);
   const show = v.show ? [...new Set(v.show)] : entries ? [AT_REST] : known;
-  const out = v.out ?? mkdtempSync(join(tmpdir(), "design-measure-")); // its own: two checks may run at once
-  mkdirSync(out, { recursive: true });
   const browser = await launch(v.project ?? ".");
   try {
+    const out = v.out ?? mkdtempSync(join(tmpdir(), "design-measure-")); // its own: two checks may run at once
+    mkdirSync(out, { recursive: true });
     const same = await run(browser, { board: v.board, build: v.build, entries, sizes, boardSize, scene, show, out, tolerance, state: v.state });
     console.log(entries ? `\nMeasured: ${same ? "PASS, nothing differs" : "FAIL, see DIFFERENT above"} (tolerance ${tolerance} px)` : "\nThis lists what a script can see. Open every picture and look yourself, then use the page.");
     return same ? 0 : 3;
@@ -311,7 +348,7 @@ async function main(): Promise<number> {
 
 function fail(e: unknown): never {
   const known = e instanceof MeasureError;
-  console.error(JSON.stringify({ code: known ? e.code : "MEASURE_FAILED", message: known ? e.message : plain(e), fix: known ? e.fix : `Check that both pages open in a browser. ${USAGE}` }));
+  console.error(JSON.stringify({ code: known ? e.code : "MEASURE_FAILED", message: known ? e.message : `Stopped: ${why(e)}.`, fix: known ? e.fix : `Check that both pages open in a browser. ${USAGE}` }));
   process.exit(1);
 }
 

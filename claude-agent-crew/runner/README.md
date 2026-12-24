@@ -174,18 +174,19 @@ cannot be read is still listed, with the reason. `--json` prints `{target, sha, 
 
 `bun <skill>/runner/measure.ts --build <URL or file> [--board <file or URL>] [--map <json>] [--scene <file.ts>]
 [--show <state> ...] [--size 1280x800 ...] [--board-size 1400x900] [--out <dir>] [--project <dir>] [--state <file>]
-[--tolerance 1]` is a separate script for the design check. It opens the pages in the Chromium of the project's own
+[--tolerance 1] [--show-errors]` is a separate script for the design check. It opens the pages in the Chromium of the project's own
 Playwright (found from `--project`, default the current folder; `--state` is a Playwright storage state, for a signed-in
 page).
 
 **Without `--map` it is for looking:** one picture of the whole page for each size and state (and of the board), and a
 list of controls that are cut off, covered or out of reach, and of what stands in front of a big picture, canvas or
-frame. What a scroll brings into view is not listed. Controls inside a frame or a shadow root are not looked at; it says
-so. It gives no verdict: exit 0. A page that answers with an error (404) is said, not refused.
+frame. It scrolls the page, but not a box inside it, and does not look into a frame or a shadow root: it says where. It gives no verdict: exit 0. A page that answers with an error (404) is said, not refused.
 
-**Where the pictures go:** a new folder for each run, named beside each picture; `--out` chooses one. **A failed step** is
-reported with the first line of its error, without values in quotes and without the login and query of an address, so
-that a password or a token does not end up in a report.
+**Where the pictures go:** a new folder for each run, named beside each picture; `--out` chooses one.
+
+**Passwords and tokens.** Sign in with the scene, never with an address (`https://name:password@...` or `?token=`). A
+failed step is reported by the state's name and what kind of failure it was, never with a word of the error: errors hold
+what was typed. `--show-errors` prints them whole; use it only where nobody else reads the output.
 
 **A scene** mocks an API, signs in, and reaches the states of a page. Both parts may be left out:
 
@@ -199,7 +200,7 @@ export const states = {
 };
 ```
 
-Keep a scene outside the repo, and read a password from the environment in it. Each state starts from a fresh page. Without `--show` all are looked at, and `as opened` too; with `--map` only `as opened`
+Keep a scene outside the repo, and let it read a password from the environment. Each state starts from a fresh page. Without `--show` all are looked at, and `as opened` too; with `--map` only `as opened`
 is measured unless `--show` names others. `--board-size` gives the board a window of its own, for one that shrinks to fit.
 
 **With `--map` it compares** board and build, and prints, for each element and size, a table: width,

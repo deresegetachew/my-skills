@@ -57,6 +57,7 @@ function standIn(): unknown {
     const stage = add(body, "div.stage", [0, 0, 800, 400], cut, "", 406);
     add(stage, "canvas", [0, 0, 800, 400], over);
     add(add(stage, "div.nav", [12, 372, 120, 34], over), "button", [12, 372, 120, 34], {}, "Back");
+    add(stage, "button.half", [200, 394, 120, 34], over, "Half");
     add(stage, "button.under", [500, 150, 120, 34], over, "Turn");
     const window_ = add(stage, "div.window", small ? [670, 300, 130, 100] : [400, 100, 400, 300], over);
     add(window_, "button.next", small ? [670, 348, 120, 34] : [400, 148, 120, 34], {}, "Next");
@@ -82,7 +83,7 @@ function standIn(): unknown {
         documentElement: root,
         body,
         querySelectorAll: (s: string) => root.all().filter((e) => s === "*" || s.split(", ").includes(e.tagName.toLowerCase())),
-        elementFromPoint: (x: number, y: number) => root.all().filter((e) => e.has(x, y)).at(-1) ?? null, // the later one is in front
+        elementFromPoint: (x: number, y: number) => (x < 0 || y < 0 || x >= 1280 || y >= 800 ? null : (root.all().filter((e) => e.has(x, y)).at(-1) ?? null)), // the later one is in front
       },
     });
   };
@@ -92,6 +93,7 @@ function standIn(): unknown {
     return {
       goto: async (url: string) => {
         y = Y[url.split("/").pop() ?? ""] ?? 0;
+        if (url.includes("/refused")) throw new Error(`goto: net::ERR_CONNECTION_REFUSED at ${url}\nCall log:\n  - navigating to "${url}"`);
         return url.includes("/gone") ? { ok: () => false, status: () => 404 } : null;
       },
       route: async (url: string, answer: (r: unknown) => Promise<void>) => {
@@ -179,6 +181,7 @@ describe("measure", () => {
   test("no Playwright, or a map it cannot use, says what to do", () => {
     const none = measure("build-fixed.html", MAP, { playwright: false });
     expect([none.exitCode, (JSON.parse(none.stderr) as { code: string }).code]).toEqual([1, "PLAYWRIGHT_MISSING"]);
+    expect(existsSync(join(none.dir, "out"))).toBe(false); // no empty folder is left
     const map = measure("build-fixed.html", []);
     expect([map.exitCode, (JSON.parse(map.stderr) as { code: string }).code]).toEqual([1, "MAP_INVALID"]);
   });
@@ -199,10 +202,12 @@ describe("measure", () => {
     expect(first).toContain("as opened at 1280x800");
     expect(first.split("\n").filter((l) => l.startsWith("- "))).toEqual([
       '- cut off: "Back" (button), 120x28 of 120x34 px is drawn',
+      '- cut off: "Half" (button.half), 120x6 of 120x34 px is drawn', // once, although its middle is behind the list
       '- covered: "Turn" (button.under) is behind div.window',
       '- out of reach: "Far" (button.far) ends 60 px past the right side, and the page does not scroll there',
       '- covered: "Low" (button) is behind div.lid', // far below the first window
       "- in front of a picture: div.window covers 38% of canvas; is what it is about still in view?",
+      "- not looked at: what is further down in div.list, div.card; scroll there in a state of the scene",
       "- not looked at: the controls inside iframe, a page or component of its own; try them yourself",
     ]);
     // One, Two, Three and the two in the card are in view, or a scroll away; Free stands outside a box that does not cut it.
@@ -222,28 +227,57 @@ describe("measure", () => {
     const mapped = measure("build-fixed.html", MAP, { flags: [...SCENE, "--board-size", "1400x900"] });
     expect([mapped.exitCode, mapped.stdout]).toEqual([0, expect.stringContaining("Measured: PASS")]);
     const failing = sceneOf('export const states = { menu: async () => { throw new Error("no menu"); } };');
-    expect(measure("look.html", null, { flags: failing }).stderr).toContain('"code":"STATE_FAILED","message":"The page did not reach \\"menu\\" at 1280x800: no menu"');
+    expect(measure("look.html", null, { flags: failing }).stderr).toContain('"code":"STATE_FAILED","message":"The page did not reach \\"menu\\" at 1280x800: another error."');
     expect(measure("look.html", null, { flags: sceneOf("export const states = { menu: 5 };") }).stderr).toContain('"code":"SCENE_INVALID"');
   });
 
-  test("a password or a token never comes out, however a step fails", () => {
-    const SECRET = "hunter2-secret";
-    const steps = [
-      `await page.fill("#pw", "${SECRET}", { timeout: 500 });`, // the field is disabled
-      `throw new Error("sign in as '${SECRET}' failed\\n${SECRET}");`,
-      `throw new Error("net::ERR at https://dana:${SECRET}@app.example/x?token=${SECRET}#${SECRET}");`,
-      `void Promise.reject(new Error("no answer for \\"${SECRET}\\"\\n${SECRET}")); await new Promise((done) => setTimeout(done, 200));`,
-    ];
-    for (const step of steps) {
-      const res = measure("look.html", null, { flags: sceneOf(`export const states = { "signed in": async (page: { fill(...o: unknown[]): Promise<void> }) => { ${step} } };`) });
-      expect({ step, code: res.exitCode, error: (JSON.parse(res.stderr) as { code: string }).code }).toMatchObject({ code: 1, error: expect.stringMatching(/^(STATE|MEASURE)_FAILED$/) });
-      expect(res.stdout + res.stderr).not.toContain(SECRET);
-      for (const f of readdirSync(join(res.dir, "out"))) expect(f + readFileSync(join(res.dir, "out", f), "latin1")).not.toContain(SECRET);
+  // Quotes of every kind and a line break: no filter for quoted values holds against this one.
+  const SECRET = 'ab"Hunter2 Sec\'ret`x\nTail9';
+  const LEAK = /Hunter2|ret`x|Tail9|T0k3n/;
+  const STEPS: Array<[kind: string, step: string]> = [
+    ["it took too long", 'await page.fill("#pw", SECRET, { timeout: 500 });'], // the field is disabled
+    ["more than one element matches", 'throw new Error(`locator.click: Error: strict mode violation: getByText(${SECRET}) resolved to 2 elements`);'],
+    ["the address could not be opened", 'throw new Error("goto: net::ERR_FAILED at https://dana:" + encodeURIComponent(SECRET) + "@app.example/invite/T0k3n");'],
+    ["the page was closed", 'throw new Error("Target page, context or browser has been closed " + SECRET);'],
+    ["another error", "throw new Error(JSON.stringify({ password: SECRET }));"],
+    ["another error", "throw SECRET;"],
+    ["another error", "void Promise.reject(new Error(SECRET)); await new Promise((done) => setTimeout(done, 200));"], // left running
+  ];
+  const signIn = (step: string): string[] => sceneOf(`const SECRET = ${JSON.stringify(SECRET)};\nexport const states = { "signed in": async (page: { fill(...o: unknown[]): Promise<void> }) => { ${step} } };`);
+
+  test("no word of an error is printed, only what kind it was: a password or a token never comes out", () => {
+    for (const [kind, step] of STEPS) {
+      const res = measure("look.html", null, { flags: signIn(step) });
+      const { code, message } = JSON.parse(res.stderr) as { code: string; message: string };
+      expect({ step, exit: res.exitCode, said: `${code}: ${message}` }).toEqual({ step, exit: 1, said: step.startsWith("void") ? `MEASURE_FAILED: Stopped: ${kind}.` : `STATE_FAILED: The page did not reach "signed in" at 1280x800: ${kind}.` });
+      expect(res.stdout + res.stderr).not.toMatch(LEAK);
+      for (const f of readdirSync(join(res.dir, "out"))) expect(f + readFileSync(join(res.dir, "out", f), "latin1")).not.toMatch(LEAK);
     }
+    const broken = measure("look.html", null, { flags: sceneOf(`throw new Error(${JSON.stringify(SECRET)});`) });
+    expect(broken.stderr).toContain("is not a scene: it could not be loaded, another error.");
+    const flag = measure("look.html", null, { flags: [`--pasword=${SECRET}`] });
+    expect([broken.stderr, flag.stderr].join()).not.toMatch(LEAK);
+    expect((JSON.parse(flag.stderr) as { code: string }).code).toBe("USAGE");
+  });
+
+  test("an address is printed as its host and the first word of its path", () => {
     if (REAL) return; // nothing answers there
-    const gone = measure(`http://app.example/gone?token=${SECRET}`, null);
-    expect(gone.stdout).toContain("Warning: http://app.example/gone answered 404: this is not the screen.");
-    expect(gone.stdout + gone.stderr).not.toContain(SECRET);
+    const login = `http://dana:${encodeURIComponent(SECRET)}@app.example`;
+    for (const [address, shown] of [[`${login}/invite/T0k3n/gone?token=T0k3n#T0k3n`, "app.example/invite"], [`${login}/T0k3n/gone`, "app.example/..."]] as const) {
+      const gone = measure(address, null);
+      expect(gone.stdout).toContain(`Warning: ${shown} answered 404: this is not the screen.`);
+      expect(gone.stdout + gone.stderr).not.toMatch(LEAK);
+    }
+    const refused = measure(`${login}/invite/refused?token=T0k3n`, null);
+    expect(refused.stderr).toContain('at 1280x800: the address could not be opened.');
+    expect(refused.stdout + refused.stderr).not.toMatch(LEAK);
+  });
+
+  test("--show-errors prints the error itself, and its help says what that can hold", () => {
+    const res = measure("look.html", null, { flags: [...signIn(STEPS[0]?.[1] ?? ""), "--show-errors"] });
+    expect((JSON.parse(res.stderr) as { message: string }).message).toContain("Hunter2");
+    const help = measure("look.html", null, { flags: ["--help"] }).stdout;
+    expect(help).toMatch(/--show-errors .*what was typed, such as a password/);
   });
 
   test("each run has a folder of its own, and two states never share a picture", () => {
