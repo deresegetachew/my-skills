@@ -5,8 +5,8 @@ import { type CrewConfig, CrewCliError, type CrewLimits, type JobRecord, type Jo
 
 const DEFAULT_LINES = 400;
 const DEFAULT_JOBS = 2;
-/** Tests, docs, lockfiles, images and recorded data. A pattern that ends in "/" is a folder. */
-const DEFAULT_IGNORE = ["*.test.*", "*.spec.*", "__tests__/", "tests/", "*.snap", "e2e/", "test-support/", "*.md", "docs/", "design/", "pnpm-lock.yaml", "package-lock.json", "*.lock", "*.{png,jpg,jpeg,gif,webp,avif,ico,svg}", "*.expected.json", "fixtures/"];
+/** Tests, docs, lockfiles, images and recorded data. A pattern that ends in "/" is a folder; "!" in front: it counts. */
+const DEFAULT_IGNORE = ["*.test.*", "*.spec.*", "__tests__/", "tests/", "*.snap", "e2e/", "test-support/", "*.md", "!SKILL.md", "docs/", "design/", "pnpm-lock.yaml", "package-lock.json", "*.lock", "*.{png,jpg,jpeg,gif,webp,avif,ico,svg}", "*.expected.json", "fixtures/"];
 
 const isWhole = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
 
@@ -14,8 +14,8 @@ export function parseLimits(raw: Record<string, unknown>, machines: Record<strin
   const { maxChangedLines = DEFAULT_LINES, sizeIgnore = DEFAULT_IGNORE, maxJobs = {} } = raw;
   const bad = (what: string, fix: string): CrewCliError => new CrewCliError("CONFIG_INVALID", `${cfgPath}: ${what}.`, fix);
   if (!isWhole(maxChangedLines)) throw bad('"maxChangedLines" must be a whole number above 0', `Write "maxChangedLines": ${DEFAULT_LINES}, or remove it.`);
-  if (!Array.isArray(sizeIgnore) || !sizeIgnore.every((g) => typeof g === "string" && g.trim() !== "" && !g.startsWith("!"))) {
-    throw bad('"sizeIgnore" must be a list of globs, none starting with "!"', 'Write "sizeIgnore": ["*.test.*", "docs/"], or remove it for the default list.');
+  if (!Array.isArray(sizeIgnore) || !sizeIgnore.every((g) => typeof g === "string" && g.replace(/^!/, "").trim() !== "")) {
+    throw bad('"sizeIgnore" must be a list of globs', 'Write "sizeIgnore": ["*.test.*", "docs/"], or remove it for the default list.');
   }
   const jobs = typeof maxJobs === "object" && maxJobs !== null && !Array.isArray(maxJobs) ? Object.entries(maxJobs) : null;
   if (!jobs?.every(([name, n]) => isWhole(n) && (name === "local" || name in machines))) {

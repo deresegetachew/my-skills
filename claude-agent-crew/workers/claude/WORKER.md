@@ -14,7 +14,8 @@ claude -p --output-format json --settings <settings.worker.json> --append-system
 - **The brief goes on stdin**, never as an argument, so a brief that starts with `-` is not read as a flag.
 - **Crew rules:** the same file the agy plugin uses (`workers/agy/plugin/rules/AGENTS.md`), added to the system
   prompt.
-- **Read-only roles** (`reviewer`, `*-reviewer`, `*-check`, `auditor`, `researcher`) cannot edit or write files.
+- **Read-only roles** (`reviewer`, `*-reviewer`, `*-check`, `auditor`, `researcher`, by the role's name or its agent, with any
+  suffix) cannot edit or write files.
 - **Skill routes:** when the project has `skillRoutes`, the job's skills are named above the brief as files to read, and
   the `Skill` tool is taken away. That removes the whole listing, whichever way a skill was installed (user, project,
   plugin, synced or bundled); `skillOverrides` would need every name, one by one. Measured on 23 Dec with claude

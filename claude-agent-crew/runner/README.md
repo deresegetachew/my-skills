@@ -338,9 +338,10 @@ the size, the limit and the five largest files.
 
 - **What counts**: added and removed lines since the merge base with the default branch, on origin first. `--base
   <branch>` counts from the open branch this one stands on. A moved file counts for its edits only.
-- **What does not**: files that `sizeIgnore` names. A glob without `/` matches the file name; `docs/` is that folder at
+- **What does not**: files that `sizeIgnore` names, read as `.gitignore` is: the last pattern that matches decides, and with
+  `!` in front the file counts. A glob without `/` matches the file name; `docs/` is that folder at
   any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `__tests__/`, `tests/`,
-  `*.snap`, `e2e/`, `test-support/`, `*.md`, `docs/`, `design/`, lockfiles, images, `*.expected.json`, `fixtures/`.
+  `*.snap`, `e2e/`, `test-support/`, `*.md` but not `SKILL.md`, `docs/`, `design/`, lockfiles, images, `*.expected.json`, `fixtures/`.
 - **`--owner-ok "<the owner's words>"`** lets one review start. The words are kept in the job's record; `results` and
   `merge-when-green` show them.
 - **A builder** is not refused for size: `result` and `run` print the same text as a warning on stderr.
@@ -352,7 +353,7 @@ the size, the limit and the five largest files.
 
 - **`--queue`** waits instead and says so once. It looks every 15 s and makes every other check again; it has no time limit.
 - **Which jobs**: those of every worktree of the repository on the machine that runs them, whoever started them. Jobs of
-  another project or another clone there are not seen. The limit is the one set where the job is started, so the other machine's copy of this skill
+  another project or another clone there are not seen. A worktree whose records cannot be read is named in a warning. The limit is the one set where the job is started, so the other machine's copy of this skill
   must know it (else `REMOTE_SKILL_OLD`).
 - **`--local`** runs the job here also when its role has another machine, and counts and records it here.
 

@@ -64,17 +64,19 @@ export function ensureCrewExcluded(repoRoot: string): void {
   writeFileSync(excludePath, `${existing}${prefix}.crew/\n`, "utf8");
 }
 
-const READ_ONLY_ROLES = new Set([
-  "reviewer",
-  "security-reviewer",
-  "architecture-reviewer",
-  "auditor",
-  "researcher",
-  "design-check",
-]);
+/** What a role is, for the rules below: its own name and the agent it runs. Either may have a suffix, such as `-claude-2`. */
+export function rolesOf(job: Pick<JobRecord, "role" | "agent">): string[] {
+  return [job.role, job.agent ?? job.role];
+}
 
-export function isReadOnlyRole(role: string): boolean {
-  return READ_ONLY_ROLES.has(role) || role.endsWith("-reviewer") || role.endsWith("-check") || /^(design-check|reviewer)-/.test(role);
+/** A review of code or of a screen. */
+export function isReview(roles: string[]): boolean {
+  return roles.some((r) => /(^|-)reviewer(-|$)|^design-check(-|$)/.test(r));
+}
+
+/** A role that judges or reads: it may not edit, and works on a detached copy of the commit it is given. */
+export function isReadOnly(roles: string[]): boolean {
+  return isReview(roles) || roles.some((r) => /^(auditor|researcher)(-|$)|-check(-|$)/.test(r));
 }
 
 export interface WorktreeInfo {
@@ -258,7 +260,7 @@ function findWorktreeHolder(
       j.remotePath === null &&
       (canonicalizePath(j.worktree) === canonTarget ||
         // read-only jobs record the branch they inspect but use their own detached worktree
-        (!isReadOnlyRole(j.role) && j.branch !== null && j.branch === branchName)),
+        (!isReadOnly(rolesOf(j)) && j.branch !== null && j.branch === branchName)),
   );
 }
 
@@ -267,14 +269,15 @@ export function prepareWorktree(
   opts: {
     jobId: string;
     role: string;
+    agent?: string;
     branch?: string;
     continueJob?: JobRecord | null;
     runningJobs?: JobRecord[];
   },
 ): WorktreeAssignment {
-  const readOnly = isReadOnlyRole(opts.role);
+  const readOnly = isReadOnly(rolesOf(opts));
   if (opts.continueJob) {
-    const prevReadOnly = isReadOnlyRole(opts.continueJob.role);
+    const prevReadOnly = isReadOnly(rolesOf(opts.continueJob));
     if (prevReadOnly !== readOnly) {
       throw new CrewCliError(
         "CONTINUE_ROLE_MISMATCH",
@@ -740,7 +743,7 @@ export function cleanFinishedWorktrees(
       continue;
     }
 
-    if (isReadOnlyRole(job.role)) {
+    if (isReadOnly(rolesOf(job))) {
       const rm = removeWorktree(repoRoot, wt);
       if (rm.exitCode === 0) {
         removed.push(wt);

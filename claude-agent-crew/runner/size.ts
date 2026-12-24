@@ -2,7 +2,7 @@
 // refused, and a builder's result over it warns. Counted on the machine the jobs are started from.
 
 import { isBuilder } from "./design_first.ts";
-import { branchName, commitOf, isBranchHere, refreshRef, runGit } from "./git.ts";
+import { branchName, commitOf, isBranchHere, isReview, refreshRef, runGit } from "./git.ts";
 import { describeSize } from "./limits.ts";
 import { globMatches } from "./skills.ts";
 import { CrewCliError, type CrewLimits, type JobRecord, type JobSize } from "./types.ts";
@@ -27,9 +27,15 @@ interface Change {
 }
 
 /** A folder pattern ("docs/") without another "/" is that folder at any depth. */
-function isLeftOut(pattern: string, path: string): boolean {
+function matches(pattern: string, path: string): boolean {
   if (!pattern.endsWith("/")) return globMatches(pattern, path);
   return globMatches(`${pattern.slice(0, -1).includes("/") ? "" : "**/"}${pattern}**`, path);
+}
+
+/** As in .gitignore: the last pattern that matches decides, and a "!" in front of it means that the file counts. */
+function isLeftOut(patterns: string[], path: string): boolean {
+  const last = patterns.findLast((p) => matches(p.replace(/^!/, ""), path));
+  return last !== undefined && !last.startsWith("!");
 }
 
 const refsOf = (branch: string): string[] => [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`];
@@ -71,7 +77,7 @@ function ownChange(o: Asked): Change | string {
     if (!m) continue;
     const path = m[3] || (parts[(i += 2)] ?? ""); // a moved file: its old and its new name follow
     const lines = (Number(m[1]) || 0) + (Number(m[2]) || 0); // "-" is a binary file
-    if (!o.limits.sizeIgnore.some((g) => isLeftOut(g, path))) files.push({ path, lines });
+    if (!isLeftOut(o.limits.sizeIgnore, path)) files.push({ path, lines });
   }
   files.sort((a, b) => b.lines - a.lines);
   return { lines: files.reduce((sum, f) => sum + f.lines, 0), base: ref.replace(/^refs\/(heads|remotes)\//, ""), files };
@@ -86,16 +92,12 @@ function tooBig(o: Asked, change: Change): CrewCliError {
   );
 }
 
-/** A review of code or of a screen, by the role's name or the agent it runs. The check of a brief judges no branch. */
-function isReview(roles: string[]): boolean {
-  return !/^brief-check(-|$)/.test(roles[0] ?? "") && roles.some((r) => /(^|-)reviewer(-|$)|^design-check(-|$)/.test(r));
-}
-
 type ReviewAsked = Omit<Asked, "given"> & { roles: string[]; given?: string; ownerOk?: string };
 
 /** The size of what a new review or design check is of, refused when it is over the limit without the owner's words. */
 export function reviewSize(o: ReviewAsked): { size?: JobSize; line?: string } {
-  if (!isReview(o.roles)) {
+  // The check of a brief judges no branch, also when a reviewer agent does it.
+  if (!isReview(o.roles) || /^brief-check(-|$)/.test(o.roles[0] ?? "")) {
     if (o.ownerOk !== undefined) throw new CrewCliError("OWNER_OK_NOT_USED", "--owner-ok is only for a review or design-check job.", "Leave the flag out.");
     if (o.base !== undefined && !isBuilder(o.roles)) throw new CrewCliError("BASE_NOT_USED", "--base is only for a builder, review or design-check job.", "Leave the flag out.");
     return {};
