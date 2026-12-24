@@ -8,6 +8,7 @@ const MAX_RECURSION_DEPTH = 8;
 const READ_ONLY_JOB = process.env.CREW_READ_ONLY === "1";
 const READ_ONLY_REASON = "this job only reviews: it may not commit, push, approve, change labels, open or close a pull request, start a workflow or write through gh api; put it in your report or a gh pr comment";
 
+const KILLERS = new Set(["kill", "pkill", "killall", "fuser"]);
 const SHELL_BINARIES = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
 const SHELL_KEYWORDS = new Set([
   "if",
@@ -3382,8 +3383,40 @@ function unwrapPrefixChain(
   return { argv, cmdSub, envNames };
 }
 
+const KILL_REASON = "the machine may run other jobs and tests: end only what you started, by its PID (start it with `cmd & echo $! > /tmp/mine.pid`, end it with `kill \"$(cat /tmp/mine.pid)\"`)";
+const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx"]);
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const PORT_KILLER = /^(kill-port|fkill(-cli)?)(@|$)/;
+/** Programs that find processes by name or port: what they find may belong to somebody else. */
+const FINDS_PROCESSES = /(^|[\s;|&(`/])(pgrep|pidof|ps|lsof|fuser|ss|netstat)(\s|$)/;
+
+/** The program a package runner is asked to run: `npx <it>`, `pnpm dlx <it>`; a project's own script or a test filter is not one. */
+function runByPackageRunner(bin: string, args: string[]): string {
+  const words = args.filter((a) => !a.startsWith("-"));
+  if (PACKAGE_RUNNERS.has(bin)) return words[0] ?? "";
+  return PACKAGE_MANAGERS.has(bin) && /^(dlx|exec|x)$/.test(words[0] ?? "") ? (words[1] ?? "") : "";
+}
+
+/** Ending processes by a name, a pattern or a port, or all of them; a PID, a job or the children of a PID are fine. */
+function checkKill(bin: string, args: string[]): GuardDecision | null {
+  if (bin === "fuser") {
+    return args.some((a) => a === "--kill" || /^-[a-zA-Z0-9]*k/.test(a)) ? deny(`fuser -k is not allowed: ${KILL_REASON}`) : null;
+  }
+  if (bin === "pkill" || bin === "killall") {
+    const at = args.findIndex((a) => /^(-P|--parent)/.test(a));
+    const parent = at < 0 ? undefined : args[at].replace(/^(-P|--parent=?)/, "") || args[at + 1];
+    if (bin === "pkill" && parent !== undefined && parent !== "0" && parent !== "1") return null;
+    return deny(`${bin} is not allowed: ${KILL_REASON}`);
+  }
+  if (args.some((a) => /\$\(|`/.test(a) && FINDS_PROCESSES.test(a))) return deny(`kill with a search is not allowed: ${KILL_REASON}`);
+  // `kill -1 <pid>` is a signal, `kill -9 -1` and `kill -- -1` are every process.
+  if (args.length > 1 && args[args.length - 1] === "-1") return deny(`kill of every process is not allowed: ${KILL_REASON}`);
+  return null;
+}
+
 function isDisallowedBatchTarget(bin: string): boolean {
   return (
+    KILLERS.has(bin) ||
     bin === "git" ||
     bin === "gh" ||
     bin === "sudo" ||
@@ -3529,7 +3562,7 @@ function checkXargs(rest: string[], restCmdSub: boolean[], depth: number): Guard
     return deny("running unreadable target command via xargs is not allowed");
   }
   if (isDisallowedBatchTarget(targetBin)) {
-    return deny(`running ${targetBin} via xargs is not allowed`);
+    return deny(`running ${targetBin} via xargs is not allowed${KILLERS.has(targetBin) ? `: ${KILL_REASON}` : ""}`);
   }
   return null;
 }
@@ -3743,6 +3776,13 @@ function checkSimpleCommand(
 
   if (bin === "eval") {
     return deny("using eval is not allowed");
+  }
+
+  if (KILLERS.has(bin)) {
+    return checkKill(bin, rest);
+  }
+  if (PORT_KILLER.test(bin) || PORT_KILLER.test(runByPackageRunner(bin, rest))) {
+    return deny(`ending what holds a port is not allowed: ${KILL_REASON}`);
   }
 
   if (bin === "alias") {
