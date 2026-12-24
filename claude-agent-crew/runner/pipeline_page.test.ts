@@ -156,6 +156,30 @@ describe("the crew's live page", () => {
     }
   });
 
+  test("a run without tests is a quick check in its piece, and in no test number", async () => {
+    const quick = step("check", 210, 208, { ms: { mac: 1 }, busy: 1, active: 1, ln: "Draft", jobs: 1, at: 1, v: "pass" });
+    const page = await Page.open({ data: data([{ ...cart, s: [...cart.s, quick] }]) });
+    expect(page.text("panel")).toContain("34 min usually");
+    expect(page.text("panel")).toContain("of 1 runs thrown away");
+    page.click("r-7");
+    expect(page.text("rows")).toMatch(/Quick check mac .*✓ passed 2 min: longest job 1 min \(Draft\), the rest waiting\. 1 job, 1 min of machine time/);
+    expect(page.text("rows")).toContain("Review 10 min");
+    const only = await Page.open({ data: data([piece(1, { s: [quick] })]) });
+    expect(only.text("steps")).not.toContain("Tests");
+  });
+
+  test("what the data leaves out is said", async () => {
+    const page = await Page.open({ data: data([cart], { left: [{ why: "crew jobs of no known pull request", n: 14 }, { why: "test runs of no known pull request", n: 2 }] }) });
+    expect(page.text("left")).toBe("Not shown: 14 crew jobs of no known pull request, 2 test runs of no known pull request.");
+    expect((await Page.open({ data: data([cart]) })).el("left").hidden).toBe(true);
+  });
+
+  test("a build without a pull request yet stands beside those that have one", async () => {
+    const page = await Page.open({ data: data([cart, piece(null, { t: "feat/new", s: [step("build", 30, 20)], now: { k: "build", s: ago(20), w: "no pull request yet" } })]) });
+    expect(page.text("steps")).toContain("feat/new no pull request yet · 20 min");
+    expect(page.rows()).toEqual(["r-7", "r-feat/new"]);
+  });
+
   test("titles, notes and other work come from the database, matched by the link", async () => {
     const page = await Page.open({
       data: data([cart, merged]),

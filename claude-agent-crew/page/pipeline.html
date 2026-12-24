@@ -66,6 +66,7 @@ svg text{fill:var(--muted);font:12px var(--body)}svg text.v{fill:var(--fg);font-
 .track{display:flex;height:16px;gap:2px}.track i{display:block;height:100%;min-width:2px}.track i:last-child{border-radius:0 4px 4px 0}
 .det{padding:4px 14px 16px;border-top:1px solid var(--grid)}
 .tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;font-weight:600;color:var(--muted);font-size:13px}th,td{padding:6px 14px 6px 0;border-bottom:1px solid var(--grid);white-space:nowrap}td.n{font-variant-numeric:tabular-nums}
+td.took{white-space:normal;min-width:240px}
 .ok{color:var(--good)}.no{color:var(--bad)}
 details{margin-top:12px}summary{cursor:pointer;color:var(--link);min-height:30px}
 .other{margin:12px 0 0;padding:0;list-style:none}.other li{padding:8px 0;border-top:1px solid var(--grid)}.other li:first-child{border:0}
@@ -78,6 +79,7 @@ a{color:var(--link)}
 <h1>Crew right now</h1>
 <p id="fresh" class="muted" role="status">Loading the numbers…</p>
 <p id="stale" class="old" role="status" hidden></p>
+<p id="left" class="muted small" hidden></p>
 <div class="steps" id="steps"></div>
 <section class="panel" id="panel" aria-live="polite" hidden></section>
 <div id="otherbox" hidden><h2>Other work, not a pull request</h2><ul class="other" id="other"></ul></div>
@@ -127,7 +129,8 @@ const STEPS = [
   ["staging", "Staging", "After the merge, the new version is deployed."],
 ];
 const STEP_OF = { build: "build", review: "review", design: "review", ci: "tests", deploy: "staging" };
-const NAME = { build: "Build", review: "Code review", design: "Design check", ci: "Tests", deploy: "Deploy" };
+const NAME = { build: "Build", review: "Code review", design: "Design check", ci: "Tests", check: "Quick check", deploy: "Deploy" };
+const isRun = (x) => x.k === "ci" || x.k === "check"; // a check has none of the project's tests: it is in no test number
 const RESULT = { pass: "✓ passed", fail: "✗ failed" };
 const PARTS = [
   ["Build", "var(--build)"], ["Review", "var(--review)"], ["Tests: the longest job", "var(--tests)"],
@@ -279,7 +282,7 @@ function share(p) {
   const from = ms(p.s[0].s), to = p.g ? ms(p.g) : Date.now(), spans = [];
   for (const x of p.s.filter((s) => s.k !== "deploy")) {
     const s = ms(x.s), e = Math.min(to, x.e ? ms(x.e) : Date.now()), ran = Math.max(s, e - (x.active ?? 0) * 6e4);
-    if (x.k === "ci") spans.push([ran, e, 2], [s, ran, 3]);
+    if (isRun(x)) spans.push([ran, e, 2], [s, ran, 3]);
     else spans.push([s, e, x.k === "build" ? 0 : 1]);
   }
   const cuts = sorted(new Set([from, to, ...spans.flatMap(([s, e]) => [s, e])])).filter((t) => t >= from && t <= to), parts = PARTS.map(() => 0);
@@ -293,18 +296,18 @@ function share(p) {
 /** How long a step took, in words that say what of a test run was waiting. */
 function tookText(x) {
   if (!x.e) return `${dur(minutes(x))}, running`;
-  if (x.k !== "ci" || !x.active) return dur(minutes(x));
+  if (!isRun(x) || !x.active) return dur(minutes(x));
   const again = x.at > 1 ? `, ran ${x.at} times` : "";
-  return `${dur(minutes(x))}: longest job ${dur(x.active)} (${x.ln}), the rest waiting. ${x.jobs} jobs, ${dur(x.busy)} of machine time${again}`;
+  return `${dur(minutes(x))}: longest job ${dur(x.active)} (${x.ln}), the rest waiting. ${x.jobs} job${x.jobs === 1 ? "" : "s"}, ${dur(x.busy)} of machine time${again}`;
 }
 
 function details(p, { parts }) {
   const cell = (cls, text) => el("td", cls, text);
-  const rows = p.s.map((x) => el("tr", "", cell("", NAME[x.k]), cell("", x.m), cell("n", `${day(x.s)} ${clock(x.s)}`), cell("n", tookText(x)),
-    cell({ pass: "ok", fail: "no" }[x.v], x.e ? RESULT[x.v] ?? (x.v || "done") : "running")));
+  const rows = p.s.map((x) => el("tr", "", cell("", NAME[x.k]), cell("", x.m), cell("n", `${day(x.s)} ${clock(x.s)}`),
+    cell({ pass: "ok", fail: "no" }[x.v], x.e ? RESULT[x.v] ?? (x.v || "done") : "running"), cell("n took", tookText(x))));
   return el("div", "det", about(p)?.note ? el("p", "", about(p).note) : null, p.u ? el("p", "small", link(`Pull request ${p.n} on GitHub`, p.u)) : null,
     el("p", "small muted", parts.map((v, i) => (v >= 1 ? `${PARTS[i][0]} ${dur(v)}` : "")).filter(Boolean).join(" · ")),
-    table(["Step", "Machine", "Started", "Took", "Result"], rows));
+    table(["Step", "Machine", "Started", "Result", "Took"], rows));
 }
 
 function drawRows() {
@@ -342,6 +345,9 @@ function drawRest() {
   $("fresh").className = age > 45 ? "old" : "muted";
   $("stale").hidden = !old;
   if (old) $("stale").textContent = old.at ? `GitHub could not be read (${old.why}). Pull requests and tests are as they were at ${day(old.at)} ${clock(old.at)}.` : `GitHub was never read (${old.why}). Only the crew's own sessions are shown, by branch.`;
+  const left = data.left ?? [];
+  $("left").hidden = left.length === 0;
+  $("left").textContent = `Not shown: ${left.map(({ why, n }) => `${n} ${why}`).join(", ")}.`;
   const machines = info?.machines ?? [];
   $("machbox").hidden = machines.length === 0;
   $("mach").replaceChildren(...machines.map((m) => el("div", "", el("h3", "", m.name), el("p", "muted small", m.doing))));
