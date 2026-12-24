@@ -34,6 +34,7 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
 1. **Pick** the next task, after open pull requests are merged or closed. Where the project has journeys, it is
    the first journey step that needs work (see `hats/product-owner.md`); otherwise the project's issue order or
    build plan. Stay in the requested scope and stage: discussing a proposal does not authorize building it.
+   While four reviewed pull requests wait for their tests, pick nothing new: finish what is there (`improve.md`).
 2. **Brief** it from `roles/<role>.md`. A brief is all the worker knows: the outcome and how it is checked, the
    human's constraints copied word for word, settled decisions (check the facts they rest on), and where to stop.
    Point at files; don't paste them. A brief for a screen names the design file's path in the repo. A worker cannot
@@ -117,7 +118,7 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    the screen on staging after it deploys. Keep changes to one screen at a time, built from shared components that
    mirror the design.
 9. **Merge** when review is clean, audits find nothing and CI is green, through the rule on main; you are the only
-   one who merges. Rerun an unrelated flaky test once; a second failure is a task. If CI stays red for a reason
+   one who merges. At most two pull requests are in test at a time, the one nearest to merged first (`improve.md`). Rerun an unrelated flaky test once; a second failure is a task. If CI stays red for a reason
    outside the change (runner, quota, infrastructure), tell the human; never merge red.
    Do not type the wait-and-merge loop by hand; one command does it:
    `crew merge-when-green <pr> --require "<workflow / check name>" [--require ...] --match-head <sha you reviewed> --rerun-once`.
@@ -139,6 +140,9 @@ agent sessions does the work, one role per run. Only you decide scope, merge, an
    (`crew results add <pr> --round build --model <model> --start <time>`), and each mistake found after merging
    (`crew results add <pr> --mistake "<what>" --found-by "<who>"`).
 12. **Learn.** Read the `Lesson candidate:` lines in the jobs' reports. See "Lessons" below.
+13. **Review yourself**, after every merge and at least every three hours: what cost the most time, why (a measured
+    cause), ideas with for and against, one chosen, its effect measured afterwards. The human sees the list and never
+    has to ask first. How: `improve.md`.
 
 ## Lessons
 
@@ -188,6 +192,7 @@ reviewer on another machine never sees them.
 
 - `hats/`: the dev manager and the product owner.
 - `roles/`: brief templates per crew role, and `brief-check.md` for checking a brief before it is used.
+- `improve.md`: how much runs at once, and the self-review loop.
 - `handoff.md`, `project-setup.md`, `machines.md`.
 - `workers/<name>/WORKER.md`: how to run each worker CLI; `workers/agy/plugin/` is the agy plugin.
 - `runner/`: the job runner (`crew run | start | wait | status | result | cancel | list | clean | results`, and for pull
