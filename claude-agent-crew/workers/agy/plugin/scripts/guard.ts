@@ -3384,10 +3384,18 @@ function unwrapPrefixChain(
 }
 
 const KILL_REASON = "the machine may run other jobs and tests: end only what you started, by its PID (start it with `cmd & echo $! > /tmp/mine.pid`, end it with `kill \"$(cat /tmp/mine.pid)\"`)";
-const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun"]);
+const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx"]);
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const PORT_KILLER = /^(kill-port|fkill(-cli)?)(@|$)/;
 /** Programs that find processes by name or port: what they find may belong to somebody else. */
 const FINDS_PROCESSES = /(^|[\s;|&(`/])(pgrep|pidof|ps|lsof|fuser|ss|netstat)(\s|$)/;
+
+/** The program a package runner is asked to run: `npx <it>`, `pnpm dlx <it>`; a project's own script or a test filter is not one. */
+function runByPackageRunner(bin: string, args: string[]): string {
+  const words = args.filter((a) => !a.startsWith("-"));
+  if (PACKAGE_RUNNERS.has(bin)) return words[0] ?? "";
+  return PACKAGE_MANAGERS.has(bin) && /^(dlx|exec|x)$/.test(words[0] ?? "") ? (words[1] ?? "") : "";
+}
 
 /** Ending processes by a name, a pattern or a port, or all of them; a PID, a job or the children of a PID are fine. */
 function checkKill(bin: string, args: string[]): GuardDecision | null {
@@ -3773,7 +3781,7 @@ function checkSimpleCommand(
   if (KILLERS.has(bin)) {
     return checkKill(bin, rest);
   }
-  if (PORT_KILLER.test(bin) || (PACKAGE_RUNNERS.has(bin) && !rest.includes("run") && rest.some((a) => PORT_KILLER.test(a)))) {
+  if (PORT_KILLER.test(bin) || PORT_KILLER.test(runByPackageRunner(bin, rest))) {
     return deny(`ending what holds a port is not allowed: ${KILL_REASON}`);
   }
 
