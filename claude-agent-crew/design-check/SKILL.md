@@ -42,13 +42,14 @@ part it was asking about.
 
 A board says things in words: under a frame, in a list of parts, in a note. Read them all. Take each sentence that promises
 something about this screen, and each promise of the change itself: its title (from the brief, else
-`gh pr view <branch>`) and its commits (`git log origin/<main branch>..HEAD`). Answer each:
+`gh pr list --state all --search <full sha>`) and its commits (`git log origin/<main branch>..HEAD`). Answer each:
 
 | The words | Held? | What you saw, where |
 | --- | --- | --- |
-| "<quoted>" | yes, no, accepted or not reached | <size, state, picture> |
+| "<quoted>" | yes, no, known, accepted or not reached | <size, state, picture> |
 
-*Accepted* is only for a rule the human let go in the brief, with a link and a date: say what you see all the same.
+*Known* is a rule the brief lists as broken before this change, and *accepted* one the human let go there, with a link and a
+date. Say what you see all the same.
 
 Try to break the rule at every size and at more than one item. "Yes" from the code alone is "not reached".
 
