@@ -80,6 +80,23 @@ export interface JobDesign {
   unknown?: true;
 }
 
+/** The limits the runner keeps by itself; `crew.json` may leave each of them out. */
+export interface CrewLimits {
+  maxChangedLines: number;
+  sizeIgnore: string[];
+  maxJobs: Record<string, number>;
+}
+
+export interface JobSize {
+  /** Added and removed lines that count, or null when they could not be counted. */
+  lines: number | null;
+  limit: number;
+  /** The branch it was counted from. */
+  base: string | null;
+  /** The owner's words from --owner-ok, kept only when the change needed them. */
+  ownerOk?: string;
+}
+
 export interface CrewConfig {
   roles: Record<string, RoleConfig>;
   machines?: Record<string, string>;
@@ -87,6 +104,7 @@ export interface CrewConfig {
   /** Absent: the skill router is off. */
   skillRoutes?: SkillRoute[];
   design?: DesignSettings;
+  limits: CrewLimits;
 }
 
 export interface UsageMetrics {
@@ -151,6 +169,10 @@ export interface JobRecord {
   costUsd?: number;
   /** A code review or design check: the branch it is of, written down when it started; absent when that was not known. */
   reviewOf?: string;
+  /** From --base: the open branch this one stands on. */
+  base?: string;
+  /** A code review or design check: how big the change was when it started. */
+  size?: JobSize;
   /** A review on another machine: the first line of its report, kept once this machine has seen it. */
   verdict?: string;
   resultText: string | null;

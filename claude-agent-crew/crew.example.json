@@ -12,6 +12,8 @@
     "researcher":            { "worker": "agy",    "model": "gemini-3.8-flash-medium",  "machine": "mac" }
   },
   "machines": { "mac": "local", "dev-pc": "ssh factory@dev-pc" },
+  "maxJobs": { "mac": 2, "dev-pc": 2 },
+  "maxChangedLines": 400,
   "skillRoutes": [
     { "roles": ["design-check"], "skills": ["<the skill for checking screens>"] },
     { "roles": ["builder", "*reviewer"], "paths": ["apps/api/**"], "skills": ["<the API style skill>"] }

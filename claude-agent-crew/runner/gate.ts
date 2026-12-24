@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { CREW_TS, RUNNER_CMD } from "./cli.ts";
 import { type GhFn, type Sleep, asRecord, asString, ghJson, sameCommit } from "./gh.ts";
 import { getRepoRoot } from "./git.ts";
+import { describeSize } from "./limits.ts";
 import { isValidJobId, jobsDir, listJobs, readJob } from "./store.ts";
 import { CrewCliError, type JobRecord } from "./types.ts";
 
@@ -45,6 +46,7 @@ export interface GateDeps {
 export interface GateOutcome {
   /** One line for the output: what the gate decided and why. */
   note: string;
+  /** Something went through on the human's word: said with the result. */
   waived?: boolean;
 }
 
@@ -195,7 +197,7 @@ export function readVerdict(report: string): { pass: boolean; sha: string } | nu
 }
 
 /** The job whose PASS lets `head` merge: the newest one of the gate's role that finished. Throws when there is none. */
-function passingJob(gate: GateName, root: string, i: GateInput, need: string, brief: string): string {
+function passingJob(gate: GateName, root: string, i: GateInput, need: string, brief: string): JobRecord {
   const rule = GATES[gate];
   const again = `Write a brief from roles/${rule.role}.md${brief}, fetch the commit on the machine that runs the role (\`git fetch origin pull/${i.pr}/head\`), then run \`${RUNNER_CMD} run --role ${rule.role} --brief <brief> --branch ${i.head}\` and this command again.`;
   assertRecordsReadable(root, gate);
@@ -216,7 +218,7 @@ function passingJob(gate: GateName, root: string, i: GateInput, need: string, br
     if (!verdict?.pass) {
       throw refuse(`${rule.code}_FAILED`, `The ${rule.what} ${job.id} says FAIL for ${i.head}.`, `Read \`${RUNNER_CMD} result ${job.id}\`, have the findings fixed, push, then run a ${rule.what} of the new head.`);
     }
-    return job.id;
+    return job;
   }
   const last = all.find((j) => j.head);
   const stale = last?.head ? ` The latest ${rule.what} (${last.id}) was of ${last.head.slice(0, 12)}; a new push needs a new one.` : "";
@@ -231,7 +233,9 @@ export async function passOrWaiver(gate: GateName, root: string, i: GateInput, d
   const { what } = GATES[gate];
   let refusal: CrewCliError;
   try {
-    return { note: `The ${what} ${passingJob(gate, root, i, need, brief)} says PASS for ${i.head}.` };
+    const { id, size } = passingJob(gate, root, i, need, brief);
+    const waived = size?.ownerOk !== undefined;
+    return { waived, note: `The ${what} ${id} says PASS for ${i.head}.${size && waived ? ` It was over the size limit: ${describeSize(size)}.` : ""}` };
   } catch (err) {
     if (!(err instanceof CrewCliError)) throw err;
     refusal = err;

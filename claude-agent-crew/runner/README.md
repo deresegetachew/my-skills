@@ -14,7 +14,7 @@ and Ponytail prompt ideas.
 
 | Command | What it does |
 | --- | --- |
-| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
+| `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--base <branch>] [--owner-ok "<the owner's words>"] [--queue]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). |
@@ -22,7 +22,7 @@ and Ponytail prompt ideas.
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
 | `clean` | Removes worktrees that are safe to remove (see below). |
-| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
+| `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--base <branch>] [--owner-ok "<the owner's words>"] [--queue] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
 | `ci <pr-number \| commit sha \| branch> [--repo owner/name] [--json]` | One screen that says why CI is red (see below). |
@@ -42,7 +42,7 @@ design gate; `cli.ts` has the flag parsing they share and
 Starts the job exactly as `start` does (it calls `start`). The output, in order:
 
 1. `Job: <id>`, printed as soon as the job has started and before the wait, so a `run` that is killed has already
-   told its caller which job to wait on; then the `Skills:` and `Design:` lines, where the
+   told its caller which job to wait on; then the `Skills:`, `Design:` and `Size:` lines, where the
    job has them
 2. the report's `Status:` line
 3. the `Conflicts with the brief` section, when the report has one (from its heading to the next blank line)
@@ -324,6 +324,37 @@ is stored with the job, and `status` and `result` show it.
   for. When that fails, the start is refused (`REVIEWS_UNREADABLE`); with `--new-approach` nothing needs to be read.
   The other machine's copy of this skill must be as new.
 
+## Two limits
+
+```json
+"maxChangedLines": 400,
+"sizeIgnore": ["*.test.*", "docs/"],
+"maxJobs": { "mac": 2, "dev-pc": 2 }
+```
+
+**A review takes a small pull request.** `start` refuses a code review or design check of a branch whose own change is
+over `maxChangedLines` (default 400): `PR_TOO_BIG`, with the size, the limit and the five largest files.
+
+- **What counts**: added and removed lines since the merge base with the default branch, on origin first. `--base
+  <branch>` counts from the open branch this one stands on. A moved file counts for its edits only.
+- **What does not**: files that `sizeIgnore` names. A glob without `/` matches the file name; `docs/` is that folder at
+  any depth. A list replaces the default one: `*.test.*`, `*.spec.*`, `e2e/`, `test-support/`, `docs/`, `design/`,
+  lockfiles, images, `*.expected.json`, `fixtures/`.
+- **`--owner-ok "<the owner's words>"`** lets one review start. The words are kept in the job's record; `results` and
+  `merge-when-green` show them.
+- **A builder** is not refused for size: `result` and `run` print the same text as a warning on stderr.
+- **Where**: the folder the jobs are started from counts, after fetching the base (and, for a job on another machine, the
+  branch). When origin does not answer, what was last fetched counts. A size that cannot be counted is refused
+  (`SIZE_UNKNOWN`). A job on another machine without `--branch` or `--of` is not measured.
+
+**A machine takes `maxJobs` jobs at once** (default 2). One more is refused: `MACHINE_FULL`, naming those that run.
+
+- **`--queue`** waits instead and says so once. It looks every 15 s and makes every other check again; it has no time limit.
+- **Which jobs**: those of the project's folder on the machine that runs them, whoever started them. Another project's
+  jobs there are not seen. The limit is the one set where the job is started, so the other machine's copy of this skill
+  must know it (else `REMOTE_SKILL_OLD`).
+- **`--local`** runs the job here also when its role has another machine, and counts and records it here.
+
 ## Results per pull request
 
 `results` compares setups on numbers: remote jobs, local jobs and subagents, each with its model.
@@ -374,7 +405,7 @@ never removed under it.
   `.crew/briefs/` in the remote repo first.
   Every ssh call has a timeout (`CREW_SSH_TIMEOUT_MS`, default 60 s; `wait` adds its own `--timeout`).
 - Environment knobs, mainly for tests: `CREW_LOCK_WAIT_MS` (default 5000), `CREW_PID_GRACE_MS`,
-  `CREW_SSH_TIMEOUT_MS`; for `merge-when-green` and `ci`: `CREW_POLL_MS` (time between looks, default 30000),
+  `CREW_SSH_TIMEOUT_MS`, `CREW_QUEUE_POLL_MS`; for `merge-when-green` and `ci`: `CREW_POLL_MS` (time between looks, default 30000),
   `CREW_GH_RETRY_MS` (time between tries of a failed `gh` call, default 10000), `CREW_GH_TIMEOUT_MS` (one `gh`
   call, default 60000; 0 or anything that is not a positive number also gives the default, never "no timeout"),
   `CREW_MISSING_GRACE_MS` (how long a required check may be absent after the start,
@@ -384,7 +415,7 @@ never removed under it.
 
 `bun test claude-agent-crew/runner` runs every test file: `crew.test.ts` (fake `agy`, `claude` and `ssh` on `PATH`,
 real git repositories in temp dirs), `run.test.ts` (the same, for `run`), `skills.test.ts` (the same, for skill routes),
-`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `results.test.ts` (results per pull request),
+`design_first.test.ts` (the same, for the design rule), `rounds.test.ts` (the same, for two failed reviews), `limits.test.ts` (the same, for the two limits), `results.test.ts` (results per pull request),
 `skills_cmd.test.ts` (the `skills` commands), `merge.test.ts` and `ci.test.ts` (a fake
 `gh` on `PATH` from `gh_fake.ts`, which records what it was asked; `ci.test.ts` also holds the made-up job logs the
 classifier is tested with), `gate.test.ts` (the merge gates and `waive`, with real job records from a fake worker) and

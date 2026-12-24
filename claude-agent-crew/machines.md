@@ -15,7 +15,7 @@ The orchestrator runs on one always-on machine; crew runs go wherever `crew.json
 6. A clock kept in sync (NTP), so tokens and logs line up.
 
 **Remote machines** are reached over ssh (`machines` in `crew.json`). Several machines on one subscription share
-its quota: spreading runs does not add room. Check usage before big batches (for agy: `agy -p /usage`).
+its quota: spreading runs does not add room. Each takes two jobs at once (`maxJobs`); `--queue` waits for a place. Check usage before big batches (for agy: `agy -p /usage`).
 
 **The orchestrator's machine** holds the crew apps' keys, readable only by the orchestrator's OS user (the Mac
 keychain, or a mode-600 file), and the token helper that mints each job's token. Running local crew jobs as a

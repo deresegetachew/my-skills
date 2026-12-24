@@ -44,7 +44,7 @@ function toldBranch(repoRoot: string, of: string): string {
 }
 
 /** The branch a new code review or design check is of, and the line `start` prints about it. */
-export function reviewedBranch(o: { repoRoot: string; role: string; given?: string; of?: string; continued?: string }): { branch?: string; line?: string } {
+export function reviewedBranch(o: { repoRoot: string; role: string; given?: string; of?: string; continued?: string }): { branch?: string; line?: string; offline?: boolean } {
   if (!gateOf(o.role)) {
     if (o.of === undefined) return {};
     throw new CrewCliError("OF_NOT_USED", "--of is only for a reviewer or design-check job.", "Leave the flag out.");
@@ -54,7 +54,7 @@ export function reviewedBranch(o: { repoRoot: string; role: string; given?: stri
   const found = told === undefined ? branchesAt(o.repoRoot, o.given ?? "") : [told];
   if (found?.length === 1 && found[0]) return { branch: found[0], line: `Review of: ${found[0]}` };
   const why = found === null ? "origin did not answer" : found.length > 1 ? `it is the tip of ${found.join(" and ")}` : `no branch on origin has ${o.given} as its tip`;
-  return { line: `Review of: not known (${why}), so a FAIL will not count for any branch. To count it, start it with --of <branch>.` };
+  return { offline: found === null, line: `Review of: not known (${why}), so a FAIL will not count for any branch. To count it, start it with --of <branch>.` };
 }
 
 /** The verdict of a finished review as recorded here; undefined when its report is on another machine and unseen. */

@@ -432,7 +432,7 @@ function hasRef(repoRoot: string, ref: string): boolean {
   return runGit(repoRoot, ["show-ref", "--verify", "--quiet", ref]).exitCode === 0;
 }
 
-function commitOf(repoRoot: string, ref: string): string {
+export function commitOf(repoRoot: string, ref: string): string {
   return runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).stdout.trim();
 }
 
@@ -460,6 +460,18 @@ function fetchRemote(repoRoot: string, remote: string): void {
 
 const ASK_TIMEOUT_MS = 10_000;
 
+/** Fetches one branch or commit, best effort: when origin does not answer in time, what is already here counts. */
+export function refreshRef(repoRoot: string, ref: string): void {
+  Bun.spawnSync(["git", "fetch", "--quiet", "--", CREW_REMOTE, ref], {
+    cwd: repoRoot,
+    stdout: "ignore",
+    stderr: "ignore",
+    timeout: ASK_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+}
+
 /** A branch as a person names it: without refs/heads/ or origin/ in front. */
 export function branchName(given: string): string {
   return given.trim().replace(/^refs\/heads\/|^(refs\/remotes\/)?origin\//, "");
@@ -482,7 +494,7 @@ function originBranches(repoRoot: string): Array<{ name: string; tip: string }> 
   });
 }
 
-function isBranchHere(repoRoot: string, name: string): boolean {
+export function isBranchHere(repoRoot: string, name: string): boolean {
   return name !== "HEAD" && (hasRef(repoRoot, `refs/heads/${name}`) || hasRef(repoRoot, `refs/remotes/${CREW_REMOTE}/${name}`));
 }
 

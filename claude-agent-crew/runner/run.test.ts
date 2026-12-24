@@ -242,10 +242,12 @@ describe("crew run", () => {
       const decoder = new TextDecoder();
       let seen = "";
       const giveUp = Date.now() + 15_000;
+      let next = reader.read(); // kept until it answers: a second read would leave the line to the first
       while (!seen.includes("\n") && Date.now() < giveUp) {
-        const chunk = await Promise.race([reader.read(), Bun.sleep(500).then(() => null)]);
+        const chunk = await Promise.race([next, Bun.sleep(500).then(() => null)]);
         if (chunk === null) continue;
         if (chunk.done) break;
+        next = reader.read();
         seen += decoder.decode(chunk.value);
       }
       const id = jobIds(t)[0] ?? "";

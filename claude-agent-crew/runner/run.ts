@@ -6,7 +6,7 @@ import { parseDurationMs } from "./store.ts";
 import { CrewCliError } from "./types.ts";
 
 export const RUN_USAGE =
-  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design \"<reason>\"] [--new-approach \"<what changed>\"] [--of <branch>] [--full] [--json]";
+  "run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design \"<reason>\"] [--new-approach \"<what changed>\"] [--of <branch>] [--base <branch>] [--owner-ok \"<the owner's words>\"] [--queue] [--full] [--json]";
 
 /** Lines of the report printed after the Status line and the conflicts, unless --full. */
 export const REPORT_CAP = 60;
@@ -22,18 +22,18 @@ interface Step {
 
 let activeStep: Bun.Subprocess | null = null;
 
-/** Runs one runner command and waits for it to exit: nothing of it is left behind. */
-async function crew(args: string[]): Promise<Step> {
+/** Runs one runner command and waits for it to exit: nothing of it is left behind. `live` shows its stderr as it comes. */
+async function crew(args: string[], live = false): Promise<Step> {
   const proc = Bun.spawn([process.execPath, CREW_TS, ...args], {
     cwd: process.cwd(),
     stdin: "ignore",
     stdout: "pipe",
-    stderr: "pipe",
+    stderr: live ? "inherit" : "pipe",
   });
   activeStep = proc;
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
+    proc.stderr ? new Response(proc.stderr).text() : "",
     proc.exited,
   ]);
   activeStep = null;
@@ -128,8 +128,8 @@ function positiveDuration(raw: string): number {
 function readOptions(args: string[]): RunOptions | null {
   const usage = `Run: ${RUNNER_CMD} ${RUN_USAGE}`;
   const { flags, help } = parseFlags(args, {
-    booleanFlags: ["local", "full", "json"],
-    valueFlags: ["role", "brief", "branch", "timeout", "job-timeout", "no-design", "new-approach", "of"],
+    booleanFlags: ["local", "queue", "full", "json"],
+    valueFlags: ["role", "brief", "branch", "timeout", "job-timeout", "no-design", "new-approach", "of", "base", "owner-ok"],
     listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
     usage,
@@ -142,12 +142,12 @@ function readOptions(args: string[]): RunOptions | null {
   const waitMs = waitLabel === undefined ? jobTimeoutMs + WAIT_MARGIN_MS : positiveDuration(waitLabel);
 
   const startArgs = ["start"];
-  for (const [flag, startFlag] of [["role", "role"], ["brief", "brief"], ["branch", "branch"], ["job-timeout", "timeout"], ["no-design", "no-design"], ["new-approach", "new-approach"], ["of", "of"]] as const) {
+  for (const [flag, startFlag] of [["role", "role"], ["brief", "brief"], ["branch", "branch"], ["job-timeout", "timeout"], ["no-design", "no-design"], ["new-approach", "new-approach"], ["of", "of"], ["base", "base"], ["owner-ok", "owner-ok"]] as const) {
     const value = stringFlag(flags, flag);
     if (value !== undefined) startArgs.push(`--${startFlag}`, value);
   }
   for (const flag of ["paths", "without-skill", "design"]) startArgs.push(...listFlag(flags, flag).flatMap((v) => [`--${flag}`, v]));
-  if (flags.get("local") === true) startArgs.push("--local");
+  for (const flag of ["local", "queue"]) if (flags.get(flag) === true) startArgs.push(`--${flag}`);
   return {
     startArgs,
     waitMs,
@@ -197,12 +197,12 @@ export async function cmdRun(args: string[]): Promise<number | "help"> {
   if (!o) return "help";
   stopStepOnSignal();
 
-  const start = await crew(o.startArgs);
+  const start = await crew(o.startArgs, true); // with --queue it may say that it waits
   const id = /Started job (\S+)/.exec(start.stdout)?.[1];
   if (start.code !== 0 || !id) return passOn(start);
   // Said at once, before the wait: a `run` that is killed has already told its caller which job to wait on.
   // With --json stdout stays one object, so the line goes to stderr.
-  const given = (start.stdout.match(/^(?:Skills|Design|Review of): .*\n/gm) ?? []).join("");
+  const given = (start.stdout.match(/^(?:Skills|Design|Review of|Size): .*\n/gm) ?? []).join("");
   (o.json ? process.stderr : process.stdout).write(`Job: ${id}\n${given}`);
 
   const wait = await crew(["wait", id, "--timeout", `${o.waitMs}ms`]);
@@ -211,6 +211,7 @@ export async function cmdRun(args: string[]): Promise<number | "help"> {
 
   const result = await crew(["result", id]);
   if (result.code !== wait.code) return passOn(result);
+  process.stderr.write(/^Warning: .*\n/m.exec(result.stderr)?.[0] ?? "");
   // A failed job's log path is in what `wait` printed; keep it with the report.
   const log = wait.code === 3 ? (/^Log: .+$/m.exec(wait.stdout)?.[0] ?? "") : "";
   const report = [result.stdout.trimEnd(), log].filter(Boolean).join("\n");
