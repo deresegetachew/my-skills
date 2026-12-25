@@ -104,6 +104,11 @@ jobs:
           git config --global user.email ci@example.com
           git config --global user.name ci
           bun tools/run_tests.ts
+      - name: The agent-design example, its types and tests
+        working-directory: agent-design/example
+        run: |
+          ../../software-factory/node_modules/.bin/tsc -p tsconfig.json --typeRoots ../../software-factory/node_modules/@types,../../software-factory/node_modules
+          bun test
       - name: Crew runner tests
         working-directory: claude-agent-crew/runner
         run: bun test

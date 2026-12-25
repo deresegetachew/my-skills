@@ -10,6 +10,7 @@ My reusable skills for Claude Code, kept in one place so every project can use t
 |---|---|
 | [**software-factory**](software-factory/README.md) | Turns a repo into a software factory. Coding agents build it task by task, and a dev manager reviews and merges. |
 | **nestjs-clean-code-ddd-hexagonal** | The backend architecture: hexagonal layers, a pure domain, strictly one class per file. Comes with a CI checker. |
+| **agent-design** | How we design, build and evaluate AI agents: workflow or agent, state machines, tools, limits, evaluation. With a running reference example. |
 | **nestjs-best-practices** | 40 NestJS rules in 10 categories, each with a wrong and a right example. |
 | **study-notes** | Builds and fills an Astro site for study notes. |
 | **saas-launch-playbook** | What worked taking a SaaS to staging and toward its first payment: hosting, Cloudflare, Terraform, secrets, email, Stripe and tax, CI, costs. |

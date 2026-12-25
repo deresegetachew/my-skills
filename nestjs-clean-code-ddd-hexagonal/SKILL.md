@@ -16,6 +16,9 @@ This skill exists to ensure that:
 
 This is **pragmatic DDD**, not ceremony-driven DDD.
 
+Code that calls a language model also follows the `agent-design` skill: which design to choose, the state machine, tools,
+limits and evaluation, with a running example in these layers.
+
 ---
 
 ## 1. Architectural Dependency Rules (CRITICAL)
