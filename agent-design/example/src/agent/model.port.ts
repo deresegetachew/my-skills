@@ -27,6 +27,8 @@ export interface ModelRequest {
 export interface ModelReply {
   readonly text: string;
   readonly toolCalls: readonly ToolCall[];
+  /** False when the answer was cut off at its longest: a tool call in it may be half a call, so nothing of it is used. */
+  readonly complete: boolean;
   readonly usage: Usage;
 }
 

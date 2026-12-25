@@ -24,7 +24,7 @@ export class ScriptedModel implements Model {
     signal.throwIfAborted();
     const line = this.script(request, this.requests.length);
     this.requests.push(request);
-    if (typeof line === "string") return { text: line, toolCalls: [], usage: USAGE };
-    return { text: "", toolCalls: [{ id: `call-${this.requests.length}`, ...line }], usage: USAGE };
+    if (typeof line === "string") return { text: line, toolCalls: [], complete: true, usage: USAGE };
+    return { text: "", toolCalls: [{ id: `call-${this.requests.length}`, ...line }], complete: true, usage: USAGE };
   }
 }

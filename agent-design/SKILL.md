@@ -40,6 +40,7 @@ stateDiagram-v2
   [*] --> read
   read --> decide
   read --> find
+  read --> person
   find --> decide
   find --> person
   decide --> refund
@@ -65,42 +66,47 @@ stateDiagram-v2
 - `arch-rules-in-code` (CRITICAL) Whatever must always be true (who may see what, how much may be paid, what happens
   first) is domain code. A prompt may repeat a rule to help the model; it never is the rule.
 - `arch-answer-becomes-a-value` (CRITICAL) What a model says enters through a **gate** that turns it into a domain value
-  or refuses it (`RefundRequest.fromReading`). No raw model text goes further in.
+  or refuses it (`RefundRequest.fromReading`). No raw model text goes further in, and nothing of an answer that was cut
+  off (`complete`) is used.
 - `arch-long-work-is-a-job` A step waits for a model, so a workflow runs in a worker, never inside a web request
   (`rel-no-long-work-in-requests`), and no transaction is open during a call.
 
 ## 3. The state machine
 
-- `state-one-typed-state` One read-only object holds everything the run knows. A step returns only the fields it adds.
-  A value nobody measured is left out, never a guessed 0 or `true`.
+- `state-one-typed-state` One read-only object holds everything the run knows, as **plain data**: it is stored as JSON,
+  and an object of a class comes back without its methods. A step returns only the fields it adds. A value nobody
+  measured is left out, never a guessed 0 or `true`.
 - `state-code-picks-the-next-step` The next step is fixed, or read from the state by code. A step that can go several
   ways names them all (`oneOf`); one it did not name stops the run.
 - `state-saved-after-each-step` (CRITICAL) The state is saved after every step, with the step to go on with. A worker
-  that dies goes on there and pays for no model call twice.
+  that dies goes on there; no finished step runs again. The store refuses a state that is not further than its own
+  (`CaseMovedOn`), so of two workers on one case one stops.
 - `state-effects-once` (CRITICAL) A step can run twice: it may die after its effect and before the save. So every effect
   is safe to repeat, with a key of the business (`refundOnce`: one refund an order), checked and written in one step.
-- `state-every-way-ends` Failure is a way out with a next step: retry, another way, undo, a person, a clear message. In
-  the example, too many turns, two orders that fit and an amount too high all end at `person`.
+- `state-every-way-ends` (CRITICAL) A model that can't do its step is an outcome (`LimitReached`), not a crash that a
+  queue tries again for ever. Each model step says what comes then: `read` and `find` go to a person, `reply` sends the
+  plain outcome, because the money may be paid already.
 
 ## 4. Agents and tools
 
 - `agent-one-role` The instructions say who it is, what it does, **what it does not do**, and what to do when unsure.
 - `agent-few-tools` A handful of tools, only those of the role. `order-finder` can look up; it has no tool that pays.
 - `agent-hands-in-an-answer` It answers through a `submit` tool with a gate, not in words that code must read.
-- `agent-limits` (CRITICAL) Every agent has a limit on turns, on tokens and on the same call again, plus its caller's
-  stop signal. None has a default: whoever builds it chooses.
+- `agent-limits` (CRITICAL) Every agent has a limit on turns, tokens, calls in one turn and the same call again; the
+  whole run has one on steps and on time. None has a default: whoever builds it chooses. The stop signal ends every
+  wait for a model or a lookup, never an effect that is under way.
 - `tool-is-a-use-case` A tool is a use case with a description. It checks its input, **and it checks for itself whether
   the thing is allowed**, whatever the model says.
 - `tool-scoped-by-code` (CRITICAL) Whose data a tool may touch comes from the sign-in, never from the model.
   `list_orders` takes no customer, so no message can ask for another's.
-- `tool-errors-go-back` A wrong tool, a wrong input or a refused answer goes back to the model in words it can act on.
-  A stop from the caller does not: it ends the run.
+- `tool-errors-go-back` A wrong tool, a wrong input or a `Refusal` goes back to the model in words it can act on. A
+  fault of ours (a database that is down) does not: it ends the step, and the model never reads its text.
 - `tool-description-is-the-prompt` Say what it gives, when to use it and when not. Wrong tool picked? Mend this first.
 
 ## 5. Prompts and what the model sees
 
-- `prompt-outside-text-is-data` (CRITICAL) Text from a customer, a file or the web stands marked as data (`asData`). That
-  lowers the risk; `arch-rules-in-code` and `tool-scoped-by-code` are what stop the harm.
+- `prompt-outside-text-is-data` (CRITICAL) Text from a customer, a file, the web **or a tool's result** stands marked as
+  data (`asData`). That lowers the risk; `arch-rules-in-code` and `tool-scoped-by-code` are what stop the harm.
 - `prompt-only-what-it-needs` Each step gets what it needs, filtered by code. `write-reply` sees the outcome in words,
   not the order or the limits, so it can't give them away.
 - `prompt-grounded` Where it can be checked, the gate checks that an answer comes from the source: an order number the
@@ -121,22 +127,25 @@ Four things to measure, three places to look. Details, the ladder of checks and 
 | **System** | time and tokens in all | of one call | which step used them? |
 
 - `eval-before-prompt-changes` (CRITICAL) No prompt, tool, model or limit changes without a run before and after.
-- `eval-end-state-decides` Check what happened in the world (money moved, a row written), not what the agent says it did.
+- `eval-end-state-decides` Check what happened in the world, whole: which order, **how much**, how often. Not what the
+  agent says it did. Code limits what a model may touch; whether it picked the right one only this shows.
 - `eval-code-first` The cheapest check that can catch it: a rule in code, then a match, then a judge. A judge answers
   **yes, no or unknown** to one question, and is measured against people before it is trusted.
+- `eval-nothing-unchecked-passes` (CRITICAL) A question the judge can't answer, a case without a check and a suite without
+  cases are not a pass. The first waits for a person, the others are refused.
 - `eval-both-sides` As many cases where it must *not* act as where it must, and some that are written to do harm.
 - `eval-many-runs` Each case runs several times on a fresh subject. Report how often **all** runs pass where every
   customer must get it right.
 - `eval-blind-means-empty` A level leaves out what it can't see.
-- `eval-regressions-block` Two suites: regression (stays at 100 %, blocks the merge) and capability (what it can't do yet,
-  never blocks). A failure from real use becomes a new case.
+- `eval-regressions-block` Two suites: regression (stays at 100 %; a test in CI expects `EvaluationSuite.broken` to name
+  none) and capability (what it can't do yet, never blocks). A failure from real use becomes a new case.
 - `eval-the-evaluators` Test the evaluators on a good and a bad run first, with scripted models.
 
 ## 7. What every run leaves behind
 
 - `run-record` (CRITICAL) Each run gives a record: steps, tool calls with input and result, model calls, tokens, time.
-  Evaluation, cost and finding a fault all read this one record. Mask secrets and personal data before
-  it is kept (the example has none to mask).
+  Evaluation, cost and finding a fault all read this one record. It holds what customers wrote: mask or drop personal
+  data before it is kept, and give it an end date. The example does not: it keeps nothing.
 
 ## Reviewing agent code
 

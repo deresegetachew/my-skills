@@ -21,6 +21,7 @@ const run = (workflow: Workflow<Count, Name>, more: Partial<Parameters<WorkflowR
     start: "add",
     state: { n: 0 },
     maxSteps: 10,
+    maxMs: 1_000,
     signal: new AbortController().signal,
     ...(more as object),
   });
@@ -38,12 +39,12 @@ describe("a workflow", () => {
     await run(upTo(1), { state: given });
     expect(given).toEqual({ n: 0 });
     const cheat: Workflow<{ n: number }, "only"> = { only: { run: (s) => { (s as { n: number }).n = 9; return {}; }, next: END } };
-    const cheating = new WorkflowRunner().run({ workflow: cheat, start: "only", state: { n: 0 }, maxSteps: 1, signal: new AbortController().signal });
+    const cheating = new WorkflowRunner().run({ workflow: cheat, start: "only", state: { n: 0 }, maxSteps: 1, maxMs: 100, signal: new AbortController().signal });
     await expect(cheating).rejects.toThrow(TypeError);
   });
 
   test("stops at its limit, whatever its steps say", async () => {
-    await expect(run(upTo(1_000))).rejects.toThrow(new LimitReached("steps", 10, "Workflow"));
+    await expect(run(upTo(1_000))).rejects.toThrow(new LimitReached("steps", "Workflow", 10));
   });
 
   test("refuses a step that was not declared, so the drawing is always true", async () => {
@@ -58,9 +59,19 @@ describe("a workflow", () => {
     const first = run(upTo(3), { signal: stop.signal, onStep: (s: Snapshot<Count, Name>) => { saved.push(s); if (saved.length === 3) stop.abort(); } } as never);
     await expect(first).rejects.toThrow();
     const last = saved.at(-1);
-    expect(last).toEqual({ step: "add", next: "check", state: { n: 2, seen: "yes" } });
-    const rest = await run(upTo(3), { start: last?.next, state: last?.state } as never);
+    expect(last).toEqual({ done: 3, step: "add", next: "check", state: { n: 2, seen: "yes" } });
+    const rest = await run(upTo(3), { start: last?.next, state: last?.state, done: last?.done } as never);
     expect(rest.state.n).toBe(3);
     expect(rest.record.steps.map(({ step }) => step)).toEqual(["check", "add", "check"]);
+    const spent = run(upTo(3), { start: "check", state: { n: 2 }, done: 10 } as never);
+    await expect(spent).rejects.toThrow(LimitReached); // the limit is the run's, not each process's
+  });
+
+  test("is stopped by its time, in the middle of a step that waits", async () => {
+    const slow: Workflow<Count, "wait"> = {
+      wait: { run: (_state, { signal }) => new Promise((_, no) => signal.addEventListener("abort", () => no(signal.reason))), next: END },
+    };
+    const options = { workflow: slow, start: "wait" as const, state: { n: 0 }, maxSteps: 1, maxMs: 20, signal: new AbortController().signal };
+    await expect(new WorkflowRunner().run(options)).rejects.toThrow("timed out");
   });
 });

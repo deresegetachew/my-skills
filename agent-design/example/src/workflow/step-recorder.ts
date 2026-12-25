@@ -1,6 +1,7 @@
-import { addUsage, type Usage } from "./usage.ts";
+import { addUsage } from "./add-usage.ts";
 import type { StepRecord } from "./run-record.ts";
 import type { StepContext, ToolCallRecord } from "./step-context.ts";
+import type { Usage } from "./usage.ts";
 
 /** Writes down what one step does while it runs. */
 export class StepRecorder implements StepContext {

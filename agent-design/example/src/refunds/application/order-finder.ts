@@ -1,4 +1,5 @@
 import type { AgentSpec } from "../../agent/agent-spec.ts";
+import { Refusal } from "../../agent/refusal.ts";
 import { defineTool } from "../../agent/tool.ts";
 import type { OrderBook } from "../domain/order-book.port.ts";
 
@@ -26,20 +27,21 @@ If two orders fit, or none, hand in null: a person will ask.`,
       description: "All orders of this customer: number and item. Start here.",
       input: { type: "object", properties: {} },
       parse: () => undefined,
-      run: async () => (await orders.ordersOf(customer)).map(({ id, item }) => ({ orderId: id, item })),
+      run: async (_input, signal) =>
+        (await orders.ordersOf(customer, signal)).map(({ id, item }) => ({ orderId: id, item })),
     }),
     defineTool({
       name: "order_status",
       description: "Whether one order was delivered or refunded. Use it when two orders have the same item.",
       input: ID_INPUT,
       parse: orderIdOf,
-      run: async (orderId) => {
-        const order = orderId === null ? undefined : await orders.find(customer, orderId);
-        if (!order) throw new Error(`This customer has no order ${orderId}`);
+      run: async (orderId, signal) => {
+        const order = orderId === null ? undefined : await orders.find(customer, orderId, signal);
+        if (!order) throw new Refusal(`This customer has no order ${orderId}`);
         return { orderId, delivered: order.isDelivered, refunded: order.isRefunded };
       },
     }),
   ],
   submit: { name: "submit", description: "Hand in the order number, or null when unsure.", input: ID_INPUT, parse: orderIdOf },
-  limits: { turns: 6, tokens: 20_000, sameCall: 2 },
+  limits: { turns: 6, tokens: 20_000, callsPerTurn: 3, sameCall: 2 },
 });

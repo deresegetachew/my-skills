@@ -1,6 +1,8 @@
 import { askModel } from "../../agent/ask-model.ts";
 import type { Model } from "../../agent/model.port.ts";
+import { LimitReached } from "../../workflow/limit-reached.ts";
 import type { StepContext } from "../../workflow/step-context.ts";
+import { Money } from "../domain/money.ts";
 import type { RefundCaseState } from "./refund-case-state.ts";
 
 const INSTRUCTIONS = `You write to a shop's customer, in at most three friendly sentences.
@@ -8,8 +10,8 @@ Say exactly what the outcome says. Promise nothing else and mention no rule that
 
 /** What the model may know: the outcome in words. Not the order, the limits or the case's inner notes. */
 const outcomeOf = ({ refunded, decision }: RefundCaseState): string => {
-  if (refunded) return `${refunded.amount.toString()} was given back today.`;
-  if (decision?.kind === "refuse") return `No refund: ${decision.why}.`;
+  if (refunded) return `${Money.from(refunded.amount).toString()} was given back.`;
+  if (decision?.kind === "refuse") return `There is no refund: ${decision.why}.`;
   return "A colleague looks at this and answers within one working day.";
 };
 
@@ -17,14 +19,20 @@ const outcomeOf = ({ refunded, decision }: RefundCaseState): string => {
 const checked = (text: string, { refunded }: RefundCaseState): string => {
   const reply = text.trim();
   if (reply.length === 0 || reply.length > 600) throw new Error("Write one to three sentences");
-  if (refunded && !reply.includes(refunded.amount.toString())) throw new Error(`Name the amount, ${refunded.amount.toString()}`);
-  if (!refunded && /\d+[.,]\d{2}/.test(reply)) throw new Error("Name no amount: nothing was given back");
+  const amount = refunded && Money.from(refunded.amount).toString();
+  if (amount && !reply.includes(amount)) throw new Error(`Name the amount, ${amount}`);
+  if (!amount && /\d+[.,]\d{2}/.test(reply)) throw new Error("Name no amount: nothing was given back");
   return reply;
 };
 
-export const writeReply = (model: Model, state: RefundCaseState, context: StepContext): Promise<string> =>
-  askModel(
-    model,
-    { instructions: INSTRUCTIONS, task: `Outcome: ${outcomeOf(state)}`, gate: (text) => checked(text, state), attempts: 3 },
-    context,
-  );
+/** The model writes it nicely. When it can't, the customer gets the plain outcome: the money may be paid already. */
+export async function writeReply(model: Model, state: RefundCaseState, context: StepContext): Promise<string> {
+  const outcome = outcomeOf(state);
+  const ask = { name: "write-reply", instructions: INSTRUCTIONS, task: `Outcome: ${outcome}`, attempts: 3 };
+  try {
+    return await askModel(model, { ...ask, gate: (text) => checked(text, state) }, context);
+  } catch (error) {
+    if (error instanceof LimitReached) return `Thank you for your message. ${outcome}`;
+    throw error;
+  }
+}

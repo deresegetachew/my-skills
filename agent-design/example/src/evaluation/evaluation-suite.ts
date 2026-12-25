@@ -26,6 +26,7 @@ export class EvaluationSuite {
     readonly fresh: () => Subject<I, O>;
     readonly signal: AbortSignal;
   }): Promise<readonly CaseReport[]> {
+    if (options.cases.length === 0) throw new Error("There are no cases to run");
     const reports: CaseReport[] = [];
     for (const test of options.cases) {
       const trials: Trial[] = [];
@@ -35,7 +36,7 @@ export class EvaluationSuite {
     return reports;
   }
 
-  /** The names of the regression cases below the bar: with one of these a change is not merged. */
+  /** The names of the regression cases below the bar. The test that runs in CI expects none: that is the gate. */
   static broken(reports: readonly CaseReport[], leastPassRate = 1): readonly string[] {
     return reports.filter(({ suite, passRate }) => suite === "regression" && passRate < leastPassRate).map(({ id }) => id);
   }
@@ -46,15 +47,16 @@ export class EvaluationSuite {
       run = await subject(test.input, signal);
     } catch (error) {
       signal.throwIfAborted();
-      return { passed: false, why: [`crashed: ${error instanceof Error ? error.message : String(error)}`] };
+      return { result: "failed", why: [`crashed: ${error instanceof Error ? error.message : String(error)}`] };
     }
     const path = this.path.evaluate(run.record, test.path);
     const final = await this.final.evaluate(test, run.end, run.text, signal);
-    const why = [...failedChecks(final), ...failedChecks(path)];
-    const broken = why.length > 0 ? this.step.firstBroken(run.record) : undefined;
+    const failed = [...failedChecks(final), ...failedChecks(path)];
+    const broken = failed.length > 0 ? this.step.firstBroken(run.record) : undefined;
+    const open = (final.unanswered ?? []).map((question) => `not answered: ${question}`);
     return {
-      passed: why.length === 0,
-      why: broken ? [...why, `broke at step ${broken.step}: ${failedChecks(broken).join(", ")}`] : why,
+      result: failed.length > 0 ? "failed" : open.length > 0 ? "needs-a-person" : "passed",
+      why: [...failed, ...(broken ? [`broke at step ${broken.step}: ${failedChecks(broken).join(", ")}`] : []), ...open],
       ...(path.system.tokens === undefined ? {} : { tokens: path.system.tokens }),
     };
   }

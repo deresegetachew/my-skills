@@ -1,10 +1,11 @@
 import type { TestCase } from "./test-case.ts";
 
-/** One run of a test case. */
+/** One run of a test case. `needs-a-person`: nothing failed, but a question was not answered. That is not a pass. */
 export interface Trial {
-  readonly passed: boolean;
-  /** Why it failed: the checks by name, and the step where it broke when one can be named. */
+  readonly result: "passed" | "failed" | "needs-a-person";
+  /** The checks that failed, the step where it broke when one can be named, the questions left open. */
   readonly why: readonly string[];
+  /** Left out when it is not known what the run cost: it crashed, or called no model. */
   readonly tokens?: number;
 }
 
@@ -18,11 +19,12 @@ export class CaseReport {
     if (trials.length === 0) throw new Error(`${id} was never run`);
   }
 
+  /** The share of trials that passed. An estimate: from three trials a rough one. */
   get passRate(): number {
-    return this.trials.filter(({ passed }) => passed).length / this.trials.length;
+    return this.passed / this.trials.length;
   }
 
-  /** pass@k: the chance that one of k runs is good. For work where a person picks the best. */
+  /** pass@k: the chance that one of k runs is good, as far as these trials tell. For work where a person picks the best. */
   atLeastOnce(k: number): number {
     return 1 - (1 - this.passRate) ** k;
   }
@@ -32,9 +34,13 @@ export class CaseReport {
     return this.passRate ** k;
   }
 
-  /** What one good result costs, the failed runs paid along. Left out when none passed. */
+  /** What one good result costs, the other runs paid along. Left out when none passed or a cost is not known. */
   get tokensPerSuccess(): number | undefined {
-    const good = this.trials.filter(({ passed }) => passed).length;
-    return good === 0 ? undefined : this.trials.reduce((sum, { tokens = 0 }) => sum + tokens, 0) / good;
+    if (this.passed === 0 || this.trials.some(({ tokens }) => tokens === undefined)) return undefined;
+    return this.trials.reduce((sum, { tokens = 0 }) => sum + tokens, 0) / this.passed;
+  }
+
+  private get passed(): number {
+    return this.trials.filter(({ result }) => result === "passed").length;
   }
 }

@@ -18,6 +18,7 @@ export class ModelJudge implements Judge {
       throw new Error("Answer with one word: yes, no or unknown");
     };
     const task = `Question: ${question}\n${asData("text", text)}`;
-    return askModel(this.model, { instructions: INSTRUCTIONS, task, gate, attempts: 2 }, new StepRecorder("judge", signal));
+    const ask = { name: "judge", instructions: INSTRUCTIONS, task, gate, attempts: 2 };
+    return askModel(this.model, ask, new StepRecorder("judge", signal));
   }
 }

@@ -4,7 +4,7 @@
 
 | | Lives | Kept in | Example |
 |---|---|---|---|
-| The run's state | one run | the workflow's state, saved after each step | `RefundCaseState` |
+| The run's state | one run | the workflow's state, plain data, saved after each step | `RefundCaseState` |
 | The conversation | one visit | its own store, cut to what the next step needs | the messages of a tool loop |
 | What is known | for good | the domain's own repositories | orders, refunds |
 
@@ -19,8 +19,8 @@ The classic fault is **check, then act**: two agents read "10 kg in stock", both
 
 1. **Check and change in one step**, inside the tool: one statement with the condition in it, or a unique key. The tool
    refuses and changes nothing when the condition fails (`refundOnce`).
-2. Where the step must wait for something in between: a version number that must still be the same when it saves
-   (optimistic), or a lock on the row.
+2. Where the step must wait for something in between: a number that must still be the same, or lower, when it saves
+   (`CaseStore.save` compares the steps done), or a lock on the row.
 3. When they conflict, a rule decides (first wins), or it starts over with fresh data, or a person does.
 
 Never rely on "only one runs at a time" unless code makes it so.

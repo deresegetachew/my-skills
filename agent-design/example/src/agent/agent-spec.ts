@@ -5,8 +5,10 @@ import type { Tool } from "./tool.ts";
 export interface AgentLimits {
   /** Model calls. */
   readonly turns: number;
-  /** Input and output together, over the whole run. */
+  /** Input and output together. Looked at before each call, so a run can pass it by one call. */
   readonly tokens: number;
+  /** Tool calls in one turn. Those past it are answered, not run. */
+  readonly callsPerTurn: number;
   /** The same tool with the same input: the sign of an agent going round in circles. */
   readonly sameCall: number;
 }

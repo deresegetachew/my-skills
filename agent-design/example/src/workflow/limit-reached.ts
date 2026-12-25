@@ -1,11 +1,14 @@
-/** A run was stopped by one of its limits. It is a result to handle (ask a person), not a crash. */
+/** Which limit stopped a run. `answer-length`: the model's answer was cut off, so nothing in it can be trusted. */
+export type Limit = "steps" | "turns" | "tokens" | "same-call" | "attempts" | "answer-length";
+
+/** A run was stopped by one of its limits. It is an outcome with a next step (ask a person), not a crash. */
 export class LimitReached extends Error {
   constructor(
-    readonly limit: "steps" | "turns" | "tokens" | "same-call",
-    readonly max: number,
+    readonly limit: Limit,
     readonly where: string,
+    max?: number,
   ) {
-    super(`${where} stopped: more than ${max} ${limit}`);
+    super(`${where} stopped at its limit of ${limit}${max === undefined ? "" : ` (${max})`}`);
     this.name = "LimitReached";
   }
 }

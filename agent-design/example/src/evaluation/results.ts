@@ -7,9 +7,9 @@ import type { Checks } from "./test-case.ts";
 export interface FinalResponseResult {
   readonly level: "final-response";
   readonly taskCompletion: Checks;
-  /** Left out when the case has no questions or no judge was given. */
+  /** Left out when no question was answered. */
   readonly quality?: Checks;
-  /** Questions the judge could not answer: neither passed nor failed, a person reads them. */
+  /** Questions nobody answered (the judge did not know, or there was none): the run is not passed until a person has looked. */
   readonly unanswered?: readonly string[];
 }
 

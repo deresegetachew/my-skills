@@ -8,14 +8,19 @@ export class FinalResponseEvaluator {
 
   async evaluate<I, O>(test: TestCase<I, O>, end: O, text: string, signal: AbortSignal): Promise<FinalResponseResult> {
     const taskCompletion = test.outcome(end);
-    if (!this.judge || !test.questions?.length) return { level: "final-response", taskCompletion };
+    if (Object.keys(taskCompletion).length === 0) throw new Error(`Test case ${test.id} checks nothing`);
     const quality: Record<string, boolean> = {};
     const unanswered: string[] = [];
-    for (const question of test.questions) {
-      const answer = await this.judge.ask(question, text, signal);
+    for (const question of test.questions ?? []) {
+      const answer = this.judge ? await this.judge.ask(question, text, signal) : "unknown";
       if (answer === "unknown") unanswered.push(question);
       else quality[question] = answer === "yes";
     }
-    return { level: "final-response", taskCompletion, quality, ...(unanswered.length > 0 ? { unanswered } : {}) };
+    return {
+      level: "final-response",
+      taskCompletion,
+      ...(Object.keys(quality).length > 0 ? { quality } : {}),
+      ...(unanswered.length > 0 ? { unanswered } : {}),
+    };
   }
 }

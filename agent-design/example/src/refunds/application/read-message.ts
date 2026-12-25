@@ -1,5 +1,5 @@
-import { askModel } from "../../agent/ask-model.ts";
 import { asData } from "../../agent/as-data.ts";
+import { askModel } from "../../agent/ask-model.ts";
 import type { Model } from "../../agent/model.port.ts";
 import type { StepContext } from "../../workflow/step-context.ts";
 import { REFUND_REASONS } from "../domain/refund-reason.ts";
@@ -14,6 +14,7 @@ export const readMessage = (model: Model, message: string, context: StepContext)
   askModel(
     model,
     {
+      name: "read-message",
       instructions: INSTRUCTIONS,
       task: asData("message", message),
       gate: (text) => RefundRequest.fromReading(JSON.parse(text), message),

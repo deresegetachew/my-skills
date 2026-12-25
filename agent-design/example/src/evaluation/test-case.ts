@@ -17,7 +17,7 @@ export interface TestCase<I, O> {
   /** `regression`: works today and must go on working. `capability`: what the agent can't do reliably yet. */
   readonly suite: "regression" | "capability";
   readonly input: I;
-  /** Checks of the END STATE (was the money given back?), never of what the agent says it did. */
+  /** Checks of the END STATE (was the money given back?), never of what the agent says it did. At least one. */
   readonly outcome: (end: O) => Checks;
   readonly path?: PathRules;
   /** Yes-or-no questions for a judge about the text, for what code can't check. */

@@ -1,15 +1,29 @@
 import type { ToolOffer } from "./model.port.ts";
 
-/**
- * Something the model may ask for. `parse` turns what the model wrote into a checked input or throws with words the
- * model can act on; `run` is one use case of the application. The rules live behind `run`, never in the prompt.
- */
-export interface Tool<I = unknown> extends ToolOffer {
-  readonly parse: (raw: unknown) => I;
-  readonly run: (input: I, signal: AbortSignal) => Promise<unknown>;
+/** Something the model may ask for, ready to run once what the model wrote has been checked. */
+export interface Tool extends ToolOffer {
+  /** Checks the input. What it throws goes back to the model. */
+  readonly prepare: (raw: unknown) => (signal: AbortSignal) => Promise<unknown>;
 }
 
-/** Keeps a tool's input type while it is written, and hides it where tools of many kinds stand in one list. */
-export function defineTool<I>(tool: Tool<I>): Tool {
-  return { ...tool, run: (input, signal) => tool.run(tool.parse(input), signal) };
+/**
+ * A tool from a check and one use case. `parse` gives the input a type or throws with words the model can act on. `run`
+ * is the use case: the rules live behind it, never in the prompt. It throws a `Refusal` to say no to the model.
+ */
+export function defineTool<I>(
+  tool: ToolOffer & {
+    readonly parse: (raw: unknown) => I;
+    readonly run: (input: I, signal: AbortSignal) => Promise<unknown>;
+  },
+): Tool {
+  const { name, description, input, parse, run } = tool;
+  return {
+    name,
+    description,
+    input,
+    prepare: (raw) => {
+      const checked = parse(raw);
+      return (signal) => run(checked, signal);
+    },
+  };
 }

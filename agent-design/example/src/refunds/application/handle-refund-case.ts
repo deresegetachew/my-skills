@@ -1,18 +1,15 @@
 import type { RunRecord } from "../../workflow/run-record.ts";
 import type { End } from "../../workflow/step.ts";
-import { WorkflowRunner, type Snapshot } from "../../workflow/workflow-runner.ts";
+import { WorkflowRunner } from "../../workflow/workflow-runner.ts";
+import type { CaseStore } from "./case-store.port.ts";
 import type { RefundCasePorts } from "./ports.ts";
 import { refundCase, type RefundStep } from "./refund-case.workflow.ts";
 import type { RefundCaseState } from "./refund-case-state.ts";
 
-/** The path from message to reply is at most five steps long; one more is a fault in the machine. */
-const MAX_STEPS = 6;
-
-/** Where a case's state is kept between steps, so a restarted worker goes on instead of starting over. */
-export interface CaseStore {
-  last(caseId: string): Promise<Snapshot<RefundCaseState, RefundStep> | undefined>;
-  save(caseId: string, snapshot: Snapshot<RefundCaseState, RefundStep>): Promise<void>;
-}
+/** The longest way from message to reply is read, find, decide, refund, reply. One more is a fault in the machine. */
+const MAX_STEPS = 5;
+/** A customer's case never holds a worker longer than this. */
+const MAX_MS = 120_000;
 
 /** The use case: runs one refund case to its end. It belongs in a job, not in a web request: it waits for a model. */
 export class HandleRefundCase {
@@ -34,7 +31,9 @@ export class HandleRefundCase {
       workflow: refundCase(this.ports),
       start: next as RefundStep,
       state: saved?.state ?? { ...input },
+      done: saved?.done ?? 0,
       maxSteps: MAX_STEPS,
+      maxMs: MAX_MS,
       signal,
       onStep: (snapshot) => this.store.save(input.caseId, snapshot),
     });

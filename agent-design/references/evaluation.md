@@ -60,10 +60,12 @@ protects nothing.
 ### Judges
 
 - One question at a time, answered **yes, no or unknown**. "Does it name the amount?" gives the same answer twice;
-  "how good is it from 1 to 10?" does not. `unknown` is neither a pass nor a fail: a person reads it.
+  "how good is it from 1 to 10?" does not. `unknown` is neither a pass nor a fail: the run is `needs-a-person`, and a
+  regression case in that state holds the change back like a failed one.
 - Another model than the one it judges, as repeatable as it can be set.
-- **Measure it first** (`judgeAgreement`): 20 to 50 answers a person has graded, with both yes and no. Read where they
-  differ, mend the question, measure again. Do it again when the judge's model changes.
+- **Measure it first** (`judgeAgreement`): 20 to 50 answers a person has graded, with both yes and no, and look at the two
+  apart: a judge that always says yes agrees on every good answer and on no bad one. Read where they differ, mend the
+  question, measure again. Do it again when the judge's model changes.
 
 ## Runs differ, so run more than once
 
@@ -72,8 +74,10 @@ protects nothing.
 | pass@k (`atLeastOnce`) | one of k is good | a person picks the best | 98 % |
 | pass^k (`everyTime`) | all k are good | every customer must get it right | 42 % |
 
+Both are estimates from the runs you made: three good runs of three do not mean 100 %.
+
 Count the cost of a **success**, failed runs included (`tokensPerSuccess`): a run that is right a little less often at a
-third of the price can be the better one.
+third of the price can be the better one. A run that crashed has an unknown cost, so no number is given.
 
 ## Two suites
 
@@ -81,8 +85,9 @@ third of the price can be the better one.
 - **Capability**: what it can't do reliably yet. Starts low on purpose and shows the way. Never blocks. A case that
   passes every time moves over to regression.
 
-Paid runs: replay recorded answers in CI (no key, no cost), and run against the real model when a prompt, tool, model
-or limit changes. Say in the pull request which it was.
+Paid runs: in CI a project replays answers recorded from the real model (no key, no cost); the example, which has no real
+model, uses scripted ones. When a prompt, tool, model or limit changes, run against the real model and record again. Say
+in the pull request which it was.
 
 ## How to start
 

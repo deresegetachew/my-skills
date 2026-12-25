@@ -1,5 +1,14 @@
+/** The shop's currencies. All have two decimals; one that has not needs another way to write amounts. */
+const CURRENCIES = ["EUR", "USD", "GBP"] as const;
+
+/** An amount as it is stored: plain data. */
+export interface MoneyData {
+  readonly cents: number;
+  readonly currency: string;
+}
+
 /** An amount in whole cents of one currency. It can't be negative, broken or mixed with another currency. */
-export class Money {
+export class Money implements MoneyData {
   private constructor(
     readonly cents: number,
     readonly currency: string,
@@ -7,8 +16,16 @@ export class Money {
 
   static of(cents: number, currency: string): Money {
     if (!Number.isSafeInteger(cents) || cents < 0) throw new Error(`Not an amount in cents: ${cents}`);
-    if (!/^[A-Z]{3}$/.test(currency)) throw new Error(`Not a currency: ${currency}`);
+    if (!(CURRENCIES as readonly string[]).includes(currency)) throw new Error(`Not a currency of this shop: ${currency}`);
     return new Money(cents, currency);
+  }
+
+  static from({ cents, currency }: MoneyData): Money {
+    return Money.of(cents, currency);
+  }
+
+  toData(): MoneyData {
+    return { cents: this.cents, currency: this.currency };
   }
 
   isMoreThan(other: Money): boolean {

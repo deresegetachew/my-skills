@@ -1,5 +1,5 @@
 import type { RunRecord } from "../workflow/run-record.ts";
-import { tokensOf } from "../workflow/usage.ts";
+import { tokensOf } from "../workflow/tokens-of.ts";
 import type { TrajectoryResult } from "./results.ts";
 import type { Checks, PathRules } from "./test-case.ts";
 

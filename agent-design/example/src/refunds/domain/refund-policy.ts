@@ -14,14 +14,10 @@ export class RefundPolicy {
   decide(order: Order, reason: RefundReason, today: Date): RefundDecision {
     if (order.isRefunded) return { kind: "refuse", why: "this order was refunded before" };
     if (reason === "other") return { kind: "ask-a-person", why: "the reason is not one of ours" };
-    if (reason === "never-arrived" && order.isDelivered) {
-      return { kind: "ask-a-person", why: "the carrier says the parcel was delivered" };
-    }
+    if (reason === "never-arrived") return { kind: "ask-a-person", why: "someone has to ask the carrier for the parcel" };
     const days = order.daysSinceDelivery(today);
-    if (reason !== "never-arrived" && days === undefined) {
-      return { kind: "ask-a-person", why: "the parcel is still on its way" };
-    }
-    if (days !== undefined && days > this.daysToAsk) {
+    if (days === undefined) return { kind: "ask-a-person", why: "the parcel is still on its way" };
+    if (days > this.daysToAsk) {
       return { kind: "refuse", why: `more than ${this.daysToAsk} days have passed since delivery` };
     }
     if (order.paid.isMoreThan(this.mostWithoutAPerson)) {
