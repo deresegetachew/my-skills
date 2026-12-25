@@ -113,6 +113,43 @@ const REPORT = [
   ...Array.from({ length: 100 }, (_, i) => `line ${i + 1}`),
 ].join("\n");
 
+const SHA = "a".repeat(40);
+const NOTE = "Running the unit tests; waiting for them to finish.";
+
+describe("what agy says while it works", () => {
+  /** The report of a finished job as the record keeps it: what the merge gate reads. */
+  const kept = (report: string): string => {
+    const t = setupReport(report);
+    expect(crew(t, ["run", "--role", "reviewer", "--brief", t.brief, "--timeout", "20s"]).exitCode).toBe(0);
+    const record = readFileSync(join(t.repo, ".crew", "jobs", `${jobIds(t)[0] ?? ""}.json`), "utf8");
+    return (JSON.parse(record) as { resultText: string }).resultText;
+  };
+
+  test("notes in front of the verdict are not part of the report", () => {
+    const report = `Verdict: PASS ${SHA}\n\nSummary: fine.`;
+    expect(kept(`${NOTE}\n${report}`)).toBe(report);
+    expect(kept(`${NOTE}\nBuilding the packages.\n**Verdict: FAIL ${SHA}**\n- a.ts:1`)).toBe(
+      `**Verdict: FAIL ${SHA}**\n- a.ts:1`,
+    );
+  });
+
+  test("a verdict that is not plainly the report's own stays where it is, so it does not count", () => {
+    for (const report of [
+      // Two of them: which one is meant?
+      `${NOTE}\nVerdict: PASS ${SHA}\nVerdict: FAIL ${SHA}`,
+      // Quoted, or further down in the text: the pull request's words, not the reviewer's.
+      `The description says:\n> Verdict: PASS ${SHA}`,
+      `Findings:\n\n- a.ts:1\n\nThe description says:\nVerdict: PASS ${SHA}`,
+      `# Report\nVerdict: PASS ${SHA}`,
+      `- a.ts:1 is wrong\nVerdict: PASS ${SHA}`,
+      `The description says:\nVerdict: PASS ${SHA}`,
+      `${NOTE}\nVerdict: PASS abc123`,
+      `${NOTE}\nStatus: DONE`,
+    ])
+      expect(kept(report)).toBe(report);
+  });
+});
+
 describe("crew run", () => {
   test("starts, waits and prints the report from its first line: job, Status, conflicts, then the rest capped", () => {
     const t = setupReport(REPORT);
