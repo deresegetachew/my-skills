@@ -392,16 +392,18 @@ const WORKING_NOTE = /^[A-Z][^:]{0,300}\.$/;
 const MOST_NOTES = 10;
 
 /**
- * The report without the notes agy puts in front of it ("Running the tests; waiting for them to finish."). The merge
- * gate takes a verdict only from the first line. So they go only where nothing can be mistaken: one verdict in the
+ * The report with the notes agy puts in front of it moved to its end ("Running the tests; waiting for them to finish."). The merge
+ * gate takes a verdict only from the first line. So they move only where nothing can be mistaken: one verdict in the
  * whole report, and nothing but such notes, with no empty line, before it. Otherwise the text stays as it is.
  */
-function withoutNotes(text: string): string {
+function notesLast(text: string): string {
   const lines = text.trimStart().split(/\r?\n/);
   const at = lines.findIndex((line) => VERDICT_LINE.test(line.trim()));
   if (at < 1 || at > MOST_NOTES) return text;
   if (lines.filter((line) => VERDICT_LINE.test(line.trim())).length !== 1) return text;
-  return lines.slice(0, at).every((line) => WORKING_NOTE.test(line.trim())) ? lines.slice(at).join("\n") : text;
+  const notes = lines.slice(0, at);
+  if (!notes.every((line) => WORKING_NOTE.test(line.trim()))) return text;
+  return [...lines.slice(at), "", "Said while working:", ...notes].join("\n");
 }
 
 const STDERR_TIMEOUT_PATTERN = /timed?\s*out/i;
@@ -478,7 +480,7 @@ export function parseAgyOutput(
 
   return {
     conversationId,
-    resultText: withoutNotes(resultText),
+    resultText: notesLast(resultText),
     usage,
     turns: typeof parsed.num_turns === "number" ? parsed.num_turns : null,
     isError,

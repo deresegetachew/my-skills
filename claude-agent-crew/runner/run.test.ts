@@ -125,11 +125,12 @@ describe("what agy says while it works", () => {
     return (JSON.parse(record) as { resultText: string }).resultText;
   };
 
-  test("notes in front of the verdict are not part of the report", () => {
+  test("notes in front of the verdict go to the end of the report", () => {
     const report = `Verdict: PASS ${SHA}\n\nSummary: fine.`;
-    expect(kept(`${NOTE}\n${report}`)).toBe(report);
+    expect(kept(`${NOTE}\n${report}`)).toBe(`${report}\n\nSaid while working:\n${NOTE}`);
+    expect(kept(`${NOTE}\r\n${report}`).split("\n")[0]).toBe(`Verdict: PASS ${SHA}`);
     expect(kept(`${NOTE}\nBuilding the packages.\n**Verdict: FAIL ${SHA}**\n- a.ts:1`)).toBe(
-      `**Verdict: FAIL ${SHA}**\n- a.ts:1`,
+      `**Verdict: FAIL ${SHA}**\n- a.ts:1\n\nSaid while working:\n${NOTE}\nBuilding the packages.`,
     );
   });
 
@@ -144,6 +145,8 @@ describe("what agy says while it works", () => {
       `- a.ts:1 is wrong\nVerdict: PASS ${SHA}`,
       `The description says:\nVerdict: PASS ${SHA}`,
       `${NOTE}\nVerdict: PASS abc123`,
+      // More than a few notes are no notes.
+      `${Array.from({ length: 11 }, () => NOTE).join("\n")}\nVerdict: PASS ${SHA}`,
       `${NOTE}\nStatus: DONE`,
     ])
       expect(kept(report)).toBe(report);
