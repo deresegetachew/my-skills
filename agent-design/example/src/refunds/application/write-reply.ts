@@ -1,6 +1,5 @@
 import { askModel } from "../../agent/ask-model.ts";
 import type { Model } from "../../agent/model.port.ts";
-import { LimitReached } from "../../workflow/limit-reached.ts";
 import type { StepContext } from "../../workflow/step-context.ts";
 import { Money } from "../domain/money.ts";
 import type { RefundCaseState } from "./refund-case-state.ts";
@@ -25,14 +24,17 @@ const checked = (text: string, { refunded }: RefundCaseState): string => {
   return reply;
 };
 
-/** The model writes it nicely. When it can't, the customer gets the plain outcome: the money may be paid already. */
+/**
+ * The model writes it nicely. When it can't, for whatever reason (it is down, it makes nothing of it), the customer gets
+ * the plain outcome: the money may be paid already. Only a stop goes on up; the next try comes back to this step.
+ */
 export async function writeReply(model: Model, state: RefundCaseState, context: StepContext): Promise<string> {
   const outcome = outcomeOf(state);
   const ask = { name: "write-reply", instructions: INSTRUCTIONS, task: `Outcome: ${outcome}`, attempts: 3 };
   try {
     return await askModel(model, { ...ask, gate: (text) => checked(text, state) }, context);
-  } catch (error) {
-    if (error instanceof LimitReached) return `Thank you for your message. ${outcome}`;
-    throw error;
+  } catch {
+    context.signal.throwIfAborted();
+    return `Thank you for your message. ${outcome}`;
   }
 }

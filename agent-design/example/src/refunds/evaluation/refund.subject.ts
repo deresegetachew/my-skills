@@ -14,7 +14,9 @@ export const refundSubject = (model: Model): Subject<RefundInput, RefundEnd> => 
   const today = (): Date => new Date("2027-01-20T12:00:00Z");
   const handler = new HandleRefundCase({ model, orders: shop, refunds: shop, people: shop, policy, today }, shop);
   return async (input, signal) => {
-    const { state, record } = await handler.execute({ caseId: "case-1", ...input }, signal);
+    const result = await handler.execute({ caseId: "case-1", ...input }, signal);
+    if (result.outcome !== "done") throw new Error(`The case was ${result.outcome}`);
+    const { state, record } = result;
     const paid = shop.payments.map(({ orderId, amount }) => `${orderId}: ${amount.toString()}`);
     return { end: { paid, handedOver: shop.handedOver.length > 0 }, text: state.reply ?? "", record };
   };

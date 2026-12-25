@@ -13,13 +13,16 @@ const read = (request: ModelRequest): string => {
   return JSON.stringify({ reason, orderId: /\b\d{4}\b/.exec(text)?.[0] ?? null });
 };
 
-/** Looks once, and hands in the order whose item the message names; none when no item is named. */
+/** Looks once, and hands in the one order the message can mean: its item by its full name, or the only one of its kind. */
 const find = (request: ModelRequest): Line => {
   const found = request.messages.find(({ role }) => role === "tool");
   if (!found || !("text" in found)) return { tool: "list_orders", input: {} };
   const listed = [...found.text.matchAll(/"orderId":"(\d{4})","item":"([^"]+)"/g)];
-  const named = listed.find(([, , item]) => item && firstWords(request).includes(item));
-  return { tool: "submit", input: { orderId: named?.[1] ?? null } };
+  const says = (words: string | undefined): boolean => words !== undefined && firstWords(request).includes(words);
+  const byName = listed.filter(([, , item]) => says(item));
+  const byKind = listed.filter(([, , item]) => says(item?.split(" ").at(-1)));
+  const [only, ...others] = byName.length > 0 ? byName : byKind;
+  return { tool: "submit", input: { orderId: others.length === 0 ? (only?.[1] ?? null) : null } };
 };
 
 /** Stands in for a good model, so the machine and the evaluators can be tested without a key. */

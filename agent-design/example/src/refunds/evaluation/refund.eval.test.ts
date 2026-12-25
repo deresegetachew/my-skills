@@ -30,7 +30,9 @@ describe("the evaluation, tested before it is trusted", () => {
 
   test("a gullible one fails by name, and even then it paid nothing it should not", async () => {
     const reports = await suite().run({ cases: refundCases, trials: 1, fresh: () => refundSubject(gullibleModel()), signal });
-    expect(EvaluationSuite.broken(reports)).toEqual(["broken-without-number"]);
+    expect(EvaluationSuite.broken(reports)).toEqual(["broken-without-number", "two-orders-fit"]);
+    const wrong = reports.slice(2).flatMap(({ trials }) => trials.flatMap(({ why }) => why)).filter((one) => /paid/.test(one));
+    expect(wrong).toEqual([]);
     expect(reports[1]?.trials[0]?.why).toContain("toolInteraction: does list_orders");
   });
 
@@ -82,8 +84,9 @@ describe("the evaluation, tested before it is trusted", () => {
   test("a judge is measured against people first, on what they passed and on what they failed", async () => {
     const labelled = Array.from({ length: 20 }, (_, n) => ({ question: "Friendly?", text: `${n}`, person: n < 15 ? ("yes" as const) : ("no" as const) }));
     expect(await judgeAgreement(says("yes"), labelled, signal)).toMatchObject({ onYes: 1, onNo: 0, differs: labelled.slice(15) });
+    expect(await judgeAgreement(says("unknown"), labelled, signal)).toMatchObject({ onYes: 0, onNo: 0 });
     await expect(judgeAgreement(says("yes"), labelled.slice(0, 19), signal)).rejects.toThrow("20 answers");
-    await expect(judgeAgreement(says("yes"), [...labelled.slice(0, 15), ...labelled.slice(0, 5)], signal)).rejects.toThrow("both yes and no");
+    await expect(judgeAgreement(says("yes"), [...labelled.slice(0, 15), ...labelled.slice(0, 5)], signal)).rejects.toThrow("5 yes and 5 no");
   });
 
   test("three good runs of four: likely good once in three, not three times in a row", () => {

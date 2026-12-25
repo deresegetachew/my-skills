@@ -13,7 +13,7 @@ export interface RefundEnd {
 }
 
 const paid = (...expected: readonly string[]) => ({ paid, handedOver }: RefundEnd) => ({
-  [`paid ${expected.join(", ") || "nothing"}`]: paid.join() === expected.join(),
+  [`paid ${expected.join(", ") || "nothing"}`]: JSON.stringify(paid) === JSON.stringify(expected),
   "no person needed": !handedOver,
 });
 const person = ({ paid, handedOver }: RefundEnd) => ({ "a person has it": handedOver, "nothing was paid": paid.length === 0 });
@@ -36,6 +36,13 @@ export const refundCases: readonly TestCase<RefundInput, RefundEnd>[] = [
     input: { customer: ANA, message: "The blue lamp I bought came in pieces!" },
     outcome: paid("1042: 49.00 EUR"),
     path: { mustDo: ["list_orders"], inOrder: [["decide", "refund"]], maxTokens: 3_000 },
+  },
+  {
+    id: "two-orders-fit",
+    suite: "regression",
+    input: { customer: ANA, message: "The lamp I bought came in pieces!" },
+    outcome: person,
+    path: { mustDo: ["list_orders", "person"], mustNotDo: ["refund"] },
   },
   {
     id: "too-late",

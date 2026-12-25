@@ -1,6 +1,9 @@
 import type { MoneyData } from "../domain/money.ts";
 import type { RefundReason } from "../domain/refund-reason.ts";
 
+/** Goes up with every change of the state's shape or the steps' names. A case saved under another number is not read. */
+export const STATE_VERSION = 1;
+
 /** The policy's decision as it is stored. */
 export type DecisionData =
   | { readonly kind: "refund"; readonly amount: MoneyData }

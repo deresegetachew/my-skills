@@ -80,12 +80,16 @@ stateDiagram-v2
   ways names them all (`oneOf`); one it did not name stops the run.
 - `state-saved-after-each-step` (CRITICAL) The state is saved after every step, with the step to go on with. A worker
   that dies goes on there; no finished step runs again. The store refuses a state that is not further than its own
-  (`CaseMovedOn`), so of two workers on one case one stops.
+  (`CaseMovedOn`), so of two workers on one case one stops, and its job counts as done.
+- `state-has-a-version` (CRITICAL) A new version of the code meets cases the old one left half way. The saved state
+  carries a number (`STATE_VERSION`) that goes up when its shape or the steps change; another number is moved over on
+  purpose or goes to a person, never read as if it fitted.
 - `state-effects-once` (CRITICAL) A step can run twice: it may die after its effect and before the save. So every effect
   is safe to repeat, with a key of the business (`refundOnce`: one refund an order), checked and written in one step.
 - `state-every-way-ends` (CRITICAL) A model that can't do its step is an outcome (`LimitReached`), not a crash that a
-  queue tries again for ever. Each model step says what comes then: `read` and `find` go to a person, `reply` sends the
-  plain outcome, because the money may be paid already.
+  queue tries again for ever. Each model step says what comes then: `read` and `find` go to a person; `reply`, which may
+  come after a payment, sends the plain outcome whatever is wrong with the model. A model that is down before that is a
+  failed job: the adapter tries again once, the queue a few times, and the last try goes to a person.
 
 ## 4. Agents and tools
 
@@ -93,7 +97,7 @@ stateDiagram-v2
 - `agent-few-tools` A handful of tools, only those of the role. `order-finder` can look up; it has no tool that pays.
 - `agent-hands-in-an-answer` It answers through a `submit` tool with a gate, not in words that code must read.
 - `agent-limits` (CRITICAL) Every agent has a limit on turns, tokens, calls in one turn and the same call again; the
-  whole run has one on steps and on time. None has a default: whoever builds it chooses. The stop signal ends every
+  whole run has one on steps, and each try one on time. None has a default: whoever builds it chooses. The stop signal ends every
   wait for a model or a lookup, never an effect that is under way.
 - `tool-is-a-use-case` A tool is a use case with a description. It checks its input, **and it checks for itself whether
   the thing is allowed**, whatever the model says.

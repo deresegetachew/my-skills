@@ -14,8 +14,9 @@ export interface Agreement {
   readonly differs: readonly Labelled[];
 }
 
-/** Fewer say too little. */
+/** Fewer say too little: in all, and of each kind. */
 const LEAST = 20;
+const LEAST_OF_EACH = 5;
 
 /**
  * How often a judge says what a person said, before it is trusted. Read the ones where they differ, mend the question,
@@ -23,8 +24,8 @@ const LEAST = 20;
  */
 export async function judgeAgreement(judge: Judge, labelled: readonly Labelled[], signal: AbortSignal): Promise<Agreement> {
   const count = (person: "yes" | "no"): number => labelled.filter((item) => item.person === person).length;
-  if (labelled.length < LEAST || count("yes") === 0 || count("no") === 0) {
-    throw new Error(`Measure a judge on ${LEAST} answers or more, with both yes and no among them`);
+  if (labelled.length < LEAST || count("yes") < LEAST_OF_EACH || count("no") < LEAST_OF_EACH) {
+    throw new Error(`Measure a judge on ${LEAST} answers or more, with at least ${LEAST_OF_EACH} yes and ${LEAST_OF_EACH} no`);
   }
   const differs: Labelled[] = [];
   for (const item of labelled) {

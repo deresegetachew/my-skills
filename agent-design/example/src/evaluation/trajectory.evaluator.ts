@@ -8,6 +8,7 @@ export class TrajectoryEvaluator {
   evaluate(record: RunRecord, rules: PathRules = {}): TrajectoryResult {
     const did = record.steps.flatMap(({ step, toolCalls }) => [step, ...toolCalls.map(({ tool }) => tool)]);
     const usages = record.steps.flatMap(({ usage }) => (usage ? [tokensOf(usage)] : []));
+    // No usage at all means no model was called: every call writes its own down.
     const tokens = usages.length > 0 ? usages.reduce((sum, used) => sum + used, 0) : undefined;
     const { mustDo = [], mustNotDo = [], inOrder = [], maxSteps, maxTokens } = rules;
     const taskCompletion: Checks = {
