@@ -119,6 +119,8 @@ export interface CrewConfig {
   limits: CrewLimits;
   pipeline: PipelineSettings;
   queue?: QueueSettings;
+  /** Ignored folders and files of this project that a build makes again, on top of the usual ones: `clean` may delete them. */
+  rebuilt: string[];
 }
 
 export interface UsageMetrics {

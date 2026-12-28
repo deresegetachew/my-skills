@@ -232,7 +232,7 @@ export function readCrewConfig(repoRoot: string): CrewConfig {
     }
   }
 
-  return { roles, machines, paths, skillRoutes: parseSkillRoutes(parsed.skillRoutes, cfgPath), design: parseDesign(parsed.design, cfgPath), limits: parseLimits(parsed, machines, cfgPath), pipeline: parsePipeline(parsed.pipeline, cfgPath), queue: parseQueue(parsed.queue, cfgPath) };
+  return { roles, machines, paths, skillRoutes: parseSkillRoutes(parsed.skillRoutes, cfgPath), design: parseDesign(parsed.design, cfgPath), limits: parseLimits(parsed, machines, cfgPath), pipeline: parsePipeline(parsed.pipeline, cfgPath), queue: parseQueue(parsed.queue, cfgPath), rebuilt: parseRebuilt(parsed.rebuilt, cfgPath) };
 }
 
 function parsePipeline(raw: unknown, cfgPath: string): PipelineSettings {
@@ -242,6 +242,13 @@ function parsePipeline(raw: unknown, cfgPath: string): PipelineSettings {
   const words = testJobs === null || (Array.isArray(testJobs) && testJobs.length > 0 && testJobs.every((w) => typeof w === "string" && w.trim() !== ""));
   if (isFile(tests) && isFile(deploy) && words && typeof days === "number" && Number.isInteger(days) && days > 0) return { tests, deploy, testJobs, days };
   throw new CrewCliError("CONFIG_INVALID", `${cfgPath}: "pipeline" is not usable.`, 'Write "pipeline": { "tests": "ci.yml", "deploy": "deploy.yml", "testJobs": ["test"], "days": 7 }, with null for a workflow the project does not have, or remove it.');
+}
+
+function parseRebuilt(raw: unknown, cfgPath: string): string[] {
+  if (raw === undefined) return [];
+  const ok = (p: unknown): p is string => typeof p === "string" && /^[^/*][^*]*$/.test(p) && !p.split("/").some((n) => n === "." || n === "..");
+  if (Array.isArray(raw) && raw.every(ok)) return raw.map((p) => p.replace(/\/+$/, ""));
+  throw new CrewCliError("CONFIG_INVALID", `${cfgPath}: "rebuilt" is not usable.`, 'Write "rebuilt": ["packages/ui/src/generated"], paths from the top of the repository without wildcards, or remove it.');
 }
 
 function parseQueue(raw: unknown, cfgPath: string): QueueSettings | undefined {
