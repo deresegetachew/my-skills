@@ -2202,6 +2202,48 @@ bash -c "$rewritten"
     expect(existsSync(wt)).toBe(false);
   }, 60_000);
 
+  test("clean removes a finished copy that holds only installed packages and build output, and names what keeps another", () => {
+    const t = setupRepo({
+      roles: { reviewer: { worker: "agy", model: "m", machine: "local" } },
+      machines: { local: "local" },
+      rebuilt: ["packages/ui/src/generated"],
+    });
+    writeFileSync(join(t.repo, ".gitignore"), "node_modules/\ndist/\ngenerated/\n*.log\n", "utf8");
+    gitIn(t, ["add", ".gitignore"]);
+    expect(gitIn(t, ["commit", "-m", "ignore output"]).exitCode).toBe(0);
+    const briefPath = join(t.repo, "brief.md");
+    writeFileSync(briefPath, "Look.\n", "utf8");
+    const copyAfter = (writes: string): string => {
+      installFakeAgy(t.binDir, `${writes}\necho '{"conversation_id":"c","result":"Status: DONE\\\\nok"}'`);
+      const start = runCrew(t, ["start", "--role", "reviewer", "--brief", briefPath, "--branch", "main"]);
+      expect(start.exitCode).toBe(0);
+      const id = extractJobId(start.stdout);
+      expect(runCrew(t, ["wait", id, "--timeout", "10s"]).exitCode).toBe(0);
+      return (JSON.parse(readFileSync(join(t.repo, ".crew", "jobs", `${id}.json`), "utf8")) as { worktree: string }).worktree;
+    };
+    const built = "mkdir -p node_modules/a 'apps/my app/dist' packages/ui/src/generated; echo x | tee node_modules/a/i.js 'apps/my app/dist/i.js' packages/ui/src/generated/i.ts >/dev/null";
+    const onlyBuilt = copyAfter(built);
+    const withNotes = copyAfter(`${built}; echo found > notes.log`);
+    const elsewhere = copyAfter("mkdir -p other/generated; echo x > other/generated/i.ts");
+
+    const clean = runCrew(t, ["clean"]);
+
+    expect(clean.exitCode).toBe(0);
+    expect(existsSync(onlyBuilt)).toBe(false);
+    expect(existsSync(join(withNotes, "notes.log"))).toBe(true);
+    expect(clean.stdout).toContain("would delete: notes.log)");
+    expect(existsSync(join(elsewhere, "other", "generated", "i.ts"))).toBe(true);
+  }, 60_000);
+
+  test("a `rebuilt` path outside the repository, the whole of it or a wildcard is refused", () => {
+    for (const path of ["../x", "/tmp", "*", "packages/*/dist", ".", ""]) {
+      const t = setupRepo({ roles: { reviewer: { worker: "agy" } }, rebuilt: [path] });
+      const clean = runCrew(t, ["clean"]);
+      expect(clean.exitCode).toBe(1);
+      expect(errorCode(clean.stderr)).toBe("CONFIG_INVALID");
+    }
+  }, 60_000);
+
   test("start lock: a live owner is never stolen (start and clean time out), a dead owner is reclaimed at once", () => {
     const t = setupRepo();
     t.env.CREW_LOCK_WAIT_MS = "400";

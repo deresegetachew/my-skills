@@ -1753,6 +1753,7 @@ function cmdClean(repoRoot: string, args: string[]): number {
     return 0;
   }
 
+  const { rebuilt } = readCrewConfig(repoRoot);
   // Same lock as `start`: a worktree that start just handed out must not be removed under its new job,
   // and job statuses are read inside the lock so liveness is current when clean decides.
   const runClean = (): CleanResult =>
@@ -1760,6 +1761,7 @@ function cmdClean(repoRoot: string, args: string[]): number {
       repoRoot,
       listJobs(repoRoot).map((j) => syncJobLiveness(repoRoot, j)),
       (job) => job.status === "running",
+      rebuilt,
     );
   let crewDirsSafe = true;
   try {
