@@ -130,17 +130,34 @@ const REBUILT = new Set(["node_modules", "dist", ".turbo", ".next", ".astro", ".
 
 /**
  * The ignored files (.env, notes, ...) that `git worktree remove` would delete and nothing makes again. Installed packages
- * and build output don't count, nor do the project's own `rebuilt` paths. Null when git cannot tell.
+ * and build output don't count, nor do the project's own `rebuilt` paths; a folder that holds a committed file is source,
+ * whatever its name. Null when git cannot tell.
  */
 export function ignoredFilesToKeep(worktreePath: string, rebuilt: readonly string[]): string[] | null {
   if (!existsSync(worktreePath)) return [];
-  const res = runGit(worktreePath, ["status", "--porcelain", "-z", "--ignored=matching"]);
+  const res = runGit(worktreePath, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal"]);
   if (res.exitCode !== 0) return null;
+  const sourceless = new Map<string, boolean>();
+  const isOutput = (folder: string): boolean => {
+    const known = sourceless.get(folder);
+    if (known !== undefined) return known;
+    const committed = runGit(worktreePath, ["--literal-pathspecs", "ls-files", "-z", "--", folder]);
+    const output = committed.exitCode === 0 && committed.stdout === "";
+    sourceless.set(folder, output);
+    return output;
+  };
   return res.stdout
     .split("\0")
     .filter((line) => line.trim() !== "")
-    .map((line) => line.slice(3).replace(/\/$/, ""))
-    .filter((path) => !path.split("/").some((name) => REBUILT.has(name)) && !rebuilt.some((r) => path === r || path.startsWith(`${r}/`)));
+    .map((line) => line.slice(3))
+    .filter((path) => {
+      // The last name is a file's, or empty after a folder's slash.
+      const folders = path.split("/").slice(0, -1);
+      const named = folders.findIndex((name) => REBUILT.has(name));
+      if (named >= 0 && isOutput(folders.slice(0, named + 1).join("/"))) return false;
+      return !rebuilt.some((r) => (path === r || path.startsWith(`${r}/`)) && isOutput(r));
+    })
+    .map((path) => path.replace(/\/$/, ""));
 }
 
 /**

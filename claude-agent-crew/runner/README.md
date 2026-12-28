@@ -523,7 +523,8 @@ no commit its remote lacks). It keeps a worktree, saying why in its output, when
 - it has uncommitted changes, or ignored files that removal would delete and nothing makes again (`.env`, notes): it names
   the first three. What an install, a build or a test run makes again doesn't count: `node_modules`, `dist`, `coverage`, test
   reports and the caches of common tools, wherever they stand, and the project's own paths in
-  `"rebuilt": ["packages/ui/src/generated"]` (from the top of the repository, no wildcards);
+  `"rebuilt": ["packages/ui/src/generated"]` in `crew.json` (from the top of the repository, no wildcards). A folder that holds
+  a committed file is source, whatever its name: what is ignored in it still keeps the copy;
 - it is outside `.crew/worktrees/`;
 - its HEAD is detached or branchless and **no branch, remote-tracking branch or tag contains HEAD** (the commits
   would be lost). When unsure, for example HEAD cannot be read, it keeps the worktree;
@@ -532,7 +533,7 @@ no commit its remote lacks). It keeps a worktree, saying why in its output, when
 `start` and `clean` share one lock and `clean` reads job statuses inside it, so a worktree handed to a new job is
 never removed under it.
 
-`clean` looks at this machine's own jobs. Run it on each machine that runs crew jobs, or its disk fills up with their copies.
+`clean` reads `crew.json` and deletes nothing when that file is missing or broken. It looks at this machine's own jobs. Run it on each machine that runs crew jobs, or its disk fills up with their copies.
 
 ## Other behavior worth knowing
 

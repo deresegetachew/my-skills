@@ -2235,6 +2235,37 @@ bash -c "$rewritten"
     expect(existsSync(join(elsewhere, "other", "generated", "i.ts"))).toBe(true);
   }, 60_000);
 
+  test("clean keeps what is ignored in a source folder with the name of build output, and a file with such a name", () => {
+    const t = setupRepo({
+      roles: { reviewer: { worker: "agy", model: "m", machine: "local" } },
+      machines: { local: "local" },
+      rebuilt: ["made"],
+    });
+    for (const folder of ["src/coverage", "made"]) {
+      mkdirSync(join(t.repo, folder), { recursive: true });
+      writeFileSync(join(t.repo, folder, "code.ts"), "export {};\n", "utf8");
+    }
+    writeFileSync(join(t.repo, ".gitignore"), ".env\n/dist\n", "utf8");
+    gitIn(t, ["add", "."]);
+    expect(gitIn(t, ["commit", "-m", "source"]).exitCode).toBe(0);
+    // Git refuses to list ignored files with this setting unless it is asked for untracked ones too.
+    gitIn(t, ["config", "status.showUntrackedFiles", "no"]);
+    const briefPath = join(t.root, "brief.md");
+    writeFileSync(briefPath, "Look.\n", "utf8");
+    installFakeAgy(t.binDir, `echo A=1 | tee src/coverage/.env made/.env > dist\necho '{"conversation_id":"c","result":"Status: DONE\\\\nok"}'`);
+    const id = extractJobId(runCrew(t, ["start", "--role", "reviewer", "--brief", briefPath, "--branch", "main"]).stdout);
+    expect(runCrew(t, ["wait", id, "--timeout", "10s"]).exitCode).toBe(0);
+    const wt = (JSON.parse(readFileSync(join(t.repo, ".crew", "jobs", `${id}.json`), "utf8")) as { worktree: string }).worktree;
+
+    const clean = runCrew(t, ["clean"]);
+
+    expect(clean.exitCode).toBe(0);
+    for (const file of ["src/coverage/.env", "made/.env", "dist"]) {
+      expect(clean.stdout).toContain(file);
+      expect(existsSync(join(wt, file))).toBe(true);
+    }
+  }, 60_000);
+
   test("a `rebuilt` path outside the repository, the whole of it or a wildcard is refused", () => {
     for (const path of ["../x", "/tmp", "*", "packages/*/dist", ".", ""]) {
       const t = setupRepo({ roles: { reviewer: { worker: "agy" } }, rebuilt: [path] });
