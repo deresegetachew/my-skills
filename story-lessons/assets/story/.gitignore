@@ -1,0 +1,8 @@
+dist/
+code.js
+node_modules/
+code/dist/
+__pycache__/
+.env
+.DS_Store
+*.raw.wav

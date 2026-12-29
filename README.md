@@ -13,6 +13,7 @@ My reusable skills for Claude Code, kept in one place so every project can use t
 | **agent-design** | How we design, build and evaluate AI agents: workflow or agent, state machines, tools, limits, evaluation. With a running reference example. |
 | **nestjs-best-practices** | 40 NestJS rules in 10 categories, each with a wrong and a right example. |
 | **study-notes** | Builds and fills an Astro site for study notes. |
+| **story-lessons** | Turns notes or a topic into an audio storybook with choices, sketches and optional voices, pictures and code. Starts from a template that plays with no keys. |
 | **saas-launch-playbook** | What worked taking a SaaS to staging and toward its first payment: hosting, Cloudflare, Terraform, secrets, email, Stripe and tax, CI, costs. |
 | **requirements-flows** | Requirements as flows: interview for every case and edge case, then one commentable page with sequence diagrams, decision flows and a cases table per step. |
 | **skill-router** | Finds which of the skills already installed fits a task, with one local command, so a session reads that one and ignores the rest. Needs claude-agent-crew installed. |

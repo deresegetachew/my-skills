@@ -1,0 +1,13 @@
+{
+  "name": "story",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node check-story.mjs",
+    "build": "python3 pack.py",
+    "start": "python3 pack.py && python3 -m http.server ${PORT:-8000} -d dist"
+  },
+  "devDependencies": {
+    "inkjs": "2.3.0"
+  }
+}

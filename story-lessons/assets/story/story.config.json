@@ -1,0 +1,63 @@
+{
+  "title": "THE BUSY BENCH",
+  "subtitle": "A STORY TO LISTEN TO",
+  "coverLine": "Turn your sound on.",
+  "ending": ["THE END", "Retrace it from memory: open the notes."],
+  "narrator": "SAM",
+  "laptopTitle": "bike_shop · helper",
+  "notesTitle": "Sam's notes",
+  "mapHub": "Answering the customers",
+  "sounds": ["door", "phone", "keys", "pencil", "blip"],
+  "music": "music",
+  "soundType": "wav",
+  "speakers": {
+    "SAM":    { "label": "SAM", "role": "the friend who codes", "gemini": ["Despina", "calm and clear, telling a friend what happened"] },
+    "ROSA":   { "label": "ROSA", "role": "runs the bike shop", "color": "#9a5b14", "gemini": ["Sulafat", "warm, quick and natural"] },
+    "KIT":    { "label": "KIT", "role": "a customer", "color": "#1f6468", "gemini": ["Achird", "friendly and polite"] },
+    "ROBIN":  { "label": "ROBIN", "role": "has built these before", "color": "#6b3f7a", "gemini": ["Algieba", "unhurried, a little amused"] },
+    "HELPER": { "label": "THE HELPER", "role": "what they are building", "color": "#8a3b2a", "gemini": ["Charon", "even, cheerful assistant"] },
+    "NOTE":   { "label": "", "gemini": ["Despina", "thoughtful and unhurried, reading while writing it down"] },
+    "TYPE":   { "label": "SAM", "role": "typing", "gemini": ["Despina", "quietly, while typing"] }
+  },
+  "chat": { "them": "Customer, typed in", "bot": "Helper", "draft": "Draft, not sent" },
+  "arrivals": { "CALL IN": { "icon": "☎", "title": "On the telephone", "color": "#2d6f73", "sfx": "phone" } },
+  "remote": { "title": "Robin" },
+  "ready": { "title": "Before we start", "text": "Headphones on, pour something warm. You listen, and now and then it asks what you would do.", "testSound": "phone" },
+  "bookCards": [
+    { "n": "I", "start": null, "first": "prologue", "title": "One Helper", "tag": "Teaching it the job", "builds": "Instructions, a tool that reads the job board, and a second look." },
+    { "n": "II", "start": "book_two_start", "first": "trust", "title": "Can She Trust It?", "tag": "When it is wrong", "builds": "Memory, records and tests.", "locked": true }
+  ],
+  "builds": { "prologue": "why: greasy hands and a telephone", "note": "writing down the problem", "first_try": "one model, told its job", "the_board": "tools and the agent loop", "checking": "one writes, one checks, and tests", "look_back_one": "all of it from memory" },
+  "map": [
+    { "after": "note", "title": "The problem", "color": "#b8462f", "leaves": ["a true answer", "never guess"] },
+    { "after": "first_try", "title": "Tell it the job", "color": "#1f6468", "leaves": ["role", "task", "must never"] },
+    { "after": "the_board", "title": "Let it look", "color": "#8a5a14", "leaves": ["model asks", "code looks", "round again"] },
+    { "after": "checking", "title": "Check it", "color": "#6b3f7a", "leaves": ["a second look", "same test cases"] }
+  ],
+  "agentMapTitle": "The agent",
+  "agentMap": [ ["Thinking", [["first_try", "Instructions"], ["the_board", "Loop + tool"]]], ["Proof", [["checking", "Checker + tests"]]] ],
+  "artMood": {},
+  "covers": [],
+  "links": {},
+  "code": { "first_try": "1-one-call", "the_board": "2-agent-loop", "checking": "2-agent-loop" },
+  "codeReadme": "src/README.md",
+  "peekCode": "the_board",
+  "recaps": { "one": { "code": "the_board", "title": "End of Book One: what we built", "next": "ON TO BOOK TWO", "can": ["Answer in the shop's words", "Look a job up on the board"], "never": ["Say a bike is ready without looking", "Take money"] } },
+  "flows": { "loop": { "nodes": [["q", 1, 0, "question"], ["m", 1, 1, "model"], ["t", 2, 2, "your code|reads the board"], ["a", 0, 2, "answer"]], "edges": ["q>m", "m>t:ask", "t>m:row", "m>a:done"] } },
+  "sketches": { "ask": { "title": "One call, then a tool", "w": 540, "h": 300, "items": [
+    [1, "text", 20, 36, "one call", "title"], [1, "box", 20, 60, 150, 50, "question"],
+    [2, "arrow", 172, 86, 214, 86], [2, "box", 216, 60, 130, 50, "model"], [2, "arrow", 348, 86, 390, 86], [2, "box", 392, 60, 130, 50, "words"],
+    [3, "box", 216, 190, 130, 56, "job|board"], [3, "arrow", 262, 112, 262, 188], [3, "arrow", 300, 188, 300, 112], [3, "tick", 372, 216], [3, "text", 392, 224, "a tool", "note"]
+  ] } },
+  "tables": { "jobs": { "title": "The job board", "columns": ["Who", "Bike", "State"], "rows": [["Kit", "Blue tourer", "waiting for a cable"], ["Ana", "Red road bike", "ready"], ["Lou", "Cargo bike", "on the stand"]], "more": "… 9 more jobs", "marks": { "waiting": 2, "kit": 0 }, "totals": { "waiting": "State: only one of these is ready", "kit": "Kit: one row" } } },
+  "boards": { "build": { "title": "The loop, drawn", "file": "sketch.ts", "real": "src/2-agent-loop.ts has the real one",
+    "nodes": [[1, "model", 1, 1, "model"], [1, "tool", 2, 1, "look at|the board"], [2, "code", 1, 2, "code runs|the loop"]],
+    "edges": [[1, "model>tool"], [2, "code>model"]], "notes": [],
+    "code": [[1, "const tools = { jobFor }"], [2, "for (let round = 0; round < 5; round++) {"], [2, "  const reply = await model(messages)"], [2, "  if (!reply.tool) return reply.text"], [2, "}"]] } },
+  "agents": { "writer": { "name": "Writer", "job": "writes the reply", "color": "#e2a431" }, "checker": { "name": "Checker", "job": "holds it against the rules", "color": "#8fd0c6", "checks": true } },
+  "pins": { "measure": { "title": "Measure", "items": [["answer", "Right answer", "true for this shop?"], ["tools", "Right tool", "did it look?"]], "foot": "look at the answer and the steps" } },
+  "tests": { "pin": "measure", "cases": ["Ready?", "Price", "Opening hours"], "runs": {
+    "start": { "dots": ["pass", "pass", "pass"], "note": "Three real questions, before the change." },
+    "ready": { "case": 0, "asked": "Is the blue one ready?", "saw": "the instructions", "did": "did not look", "said": "\"Should be!\"", "verdict": "FAILED", "why": "it guessed", "by": "code", "dots": ["fail", "pass", "pass"], "dim": "answer" },
+    "ready2": { "case": 0, "asked": "Is the blue one ready?", "saw": "the instructions and the board", "did": "looked the job up", "said": "\"Not yet. It needs a cable.\"", "verdict": "PASSED", "why": "matches the board", "by": "code", "dots": ["pass", "pass", "pass"] } } }
+}

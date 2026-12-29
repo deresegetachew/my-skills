@@ -1,0 +1,116 @@
+// THE STARTER STORY. It shows each thing the player can do, once. Replace it with yours.
+// A line:      SAM: Hello.              Speakers and their colours are in story.config.json
+// A note:      NOTE The heading: what gets written in the notebook
+// The screen:  TYPE: (the reader presses Send)   PROMPT: an instruction   SET: LABEL: what happens behind
+//              HELPER: the machine's reply        # screen  /  # screen: off
+// Tags after #: every one is listed in the skill's REFERENCE.md
+
+-> prologue
+
+=== prologue ===
+# part: · / PROLOGUE / CLOSING TIME
+SAM: I only went in about a flat tyre. # place: THE BIKE SHOP # mood: arrive # sfx: door
+ROSA: Sam! Wheel it in. Sorry about the hands. # place: THE BIKE SHOP
+KIT: Hello, it's Kit. Is my bike ready? # place: ON THE TELEPHONE # sfx: phone
+ROSA: Give me one second, Kit. I've got a chain in one hand.
+SAM: She picked that phone up with her elbow.
+-> note
+
+=== note ===
+# part: I / PART ONE / THE NOTE
+SAM: Before I touch a computer, I write down what is wrong. # place: MY NOTEBOOK # mood: build
+NOTE The problem: Rosa can't answer customers while she is mending. Each one should get a true answer. Never promise a bike that isn't ready.
+SAM: I text Robin, who taught me most of what I know. # place: MY NOTEBOOK # mood: city
+ROBIN: A shop, a phone and a model. What must it never do? # think # place: TEXTING ROBIN # via: text
+SAM: Say a bike is ready when it isn't. # place: TEXTING ROBIN # via: text
+ROBIN: Good. Write that down, and ring me when it breaks. # place: TEXTING ROBIN # via: text
+-> first_try
+
+=== first_try ===
+# part: II / PART TWO / THE FIRST TRY
+SAM: Under all the clever ones there is a language model. So that is where I start. # place: MY LAPTOP # mood: night
+TYPE: Is my bike ready? # screen
+HELPER: Great question! Repair times often depend on the shop and the type of repair.
+SAM: That is about some other shop. # screen: off
+-> pick
+
+= pick
+SAM: So what do I try? # screen: off
+* [Pay for a much bigger model] -> bigger
+* [Ask it again until it gets it right] -> again
+* [Tell it the job, as you would a new starter] -> job
+
+= bigger
+SET: DOES: Now using a bigger model, at a higher price. # screen
+HELPER: What a lovely question! Many bicycles are ready within a few days. # screen
+SAM: Longer and warmer, and still not this shop. # screen: off
+-> pick
+
+= again
+HELPER: I suggest you contact the shop directly. # screen
+SAM: A different answer, and no more use. # screen: off
+-> pick
+
+= job
+PROMPT: Role: you answer messages for Rosa's bike shop. # screen
+PROMPT: Task: find out whose bike it is. Never guess whether it is ready. # screen
+TYPE: It's Kit. Is my bike ready? # screen
+HELPER: Hello Kit. I can't see the job board from here, so I'll ask Rosa. # screen
+NOTE Learnings: A model knows nothing about this shop until you tell it. Give it the job, and say what it must never do.
+SAM: Robin drew it for me. # screen: off # place: ROBIN DRAWS # mood: city # sketch: ask 1
+ROBIN: What goes in, and what comes out? # screen: off # place: ROBIN DRAWS # sketch: ask 2 # think
+ROBIN: And where is the job board in this picture? # screen: off # place: ROBIN DRAWS # sketch: ask 3
+-> the_board
+
+=== the_board ===
+# part: III / PART THREE / THE JOB BOARD
+SAM: The answer is on the wall. Rosa keeps a board of every job. # place: THE BIKE SHOP # mood: arrive
+SAM: Today it looks like this. # table: jobs waiting
+ROBIN: Then let it ask for the board. Your code looks, hands back the row, and asks again. # flow: loop # mood: city
+SAM: I added that. Robin calls it a tool. # board: build 1 # place: AT THE DRAWING BOARD
+ROBIN: And code that goes round until there is an answer. # board: build 2 # place: AT THE DRAWING BOARD
+SET: CALL IN: It's Kit again. Is the blue one ready? # screen # mood: night
+SET: DOES: Code looks up Kit on the job board. # table: jobs kit
+SET: FINDS: Blue tourer, waiting for a brake cable.
+HELPER: Not yet, Kit. It's waiting for a brake cable. # screen
+NOTE Learnings: A model that asks, code that looks, and the answer handed back. That loop is an agent. # screen: off
+-> checking
+
+=== checking ===
+# part: IV / PART FOUR / A SECOND LOOK
+SAM: One model writes the reply, and a second one checks it against the rules. # place: MY LAPTOP # mood: night
+SET: DOES: The writer drafts a reply. # screen # agent: writer # got: Is it ready? The board says: waiting for a cable. # wrote: Nearly there! Pop in tonight.
+SET: NO GOOD: It tells Kit to come in, and the bike is not ready. # screen # agent: checker # pass: the draft # got: Nearly there! Pop in tonight. # wrote: FAIL. It is not ready.
+HELPER: Nearly there! Pop in tonight. # screen # draft
+SET: DOES: The writer tries again, with the note. # screen # agent: writer # pass: the note # got: FAIL. It is not ready. # wrote: Not ready yet. We'll message you.
+HELPER: It isn't ready yet, Kit. We'll message you when it is. # screen
+SAM: I tried three real questions, and kept watch on two things. # screen: off # pin: measure 2 # test: start
+SAM: This one failed. It said ready, and it was not. # screen: off # test: ready
+SAM: After the fix, the same question passes. # screen: off # test: ready2
+NOTE Learnings: Test with the same questions after every change. Mark what failed, and why.
+-> look_back_one
+
+=== look_back_one ===
+# part: ✎ / BOOK ONE / LOOKING BACK
+SAM: Before I went home I rang Robin, to see if I could tell it without looking. # place: VIDEO CALL # mood: dawn # via: video
+ROBIN: What was wrong with your first try? # place: GOING THROUGH MY NOTES # sketch: ask 1 # think
+SAM: It knew nothing about the shop. So I told it the job. # place: GOING THROUGH MY NOTES # sketch: ask 2
+ROBIN: And why were better words not enough? # place: GOING THROUGH MY NOTES # sketch: ask 2 # think
+SAM: The board changes all day. So it got a tool. # place: GOING THROUGH MY NOTES # sketch: ask 3
+ROSA: Then put it on one page for the till. # place: THE BIKE SHOP # mood: arrive # recap: one
+-> book_two_start
+
+=== book_two_start ===
+SAM: A month later, Rosa rang me. # card: BOOK TWO / CAN SHE TRUST IT? # place: MY KITCHEN # mood: night
+-> trust
+
+=== trust ===
+# part: V / PART FIVE / THE NEW PROBLEM
+ROSA: It told a man his bike was sold. # place: ON THE TELEPHONE
+-> END
+
+// Delete this whole chapter if the author should not appear. The buttons for it go away with it.
+=== about ===
+# part: ★ / BUILT BY / THE AUTHOR
+SAM: This page is for whoever made the story. Write it in their own words, and only what they want public. # place: HELLO # mood: arrive
+-> END

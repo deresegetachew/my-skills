@@ -1,0 +1,12 @@
+{
+ "material": "Style: flat poster illustration, soft rounded shapes, warm paper colours, close framing. Original characters.",
+ "moods": {
+  "arrive": "butter yellow fading to peach, warm late afternoon light",
+  "build": "blush pink fading to lavender, soft evening light",
+  "city": "cool powder blue fading to lilac",
+  "night": "deep indigo fading to violet, one warm lamp",
+  "coast": "sea blue fading to mint green, fresh daylight",
+  "dawn": "mint green fading to apricot and pink"
+ },
+ "cast": {}
+}
