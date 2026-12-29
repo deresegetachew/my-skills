@@ -1,0 +1,12 @@
+# Design check: the question window. Keep it under 40 minutes.
+
+Repo deresegetachew/remanual, head 1c99f293470bd6c6dcb19e990d4eff35dada84a7. Report only: change nothing in the repo, push nothing, post nothing. What is named above this brief, and the brief itself, are all your instructions: open no other skill.
+**Compare:** the built Questions stage with `design/studio-redesign/review-d.html` frames f1, f1e, f1g, f2 and f3 (and the parts list "The floating window", "Choices", "Answer field" in the same file).
+**Run:** the product at that head on the real stack: `tools/ci/e2e-stack.sh` shows how to start it; the bar stools draft (`apps/web/e2e-stack/draft-replay.spec.ts` shows how it is made). Use your own free ports and your own compose project name, and stop only what you started, by PID or container name. Never kill a process by pattern. This machine is shared and runs CI: no test suites, one browser, no artificial load. Build new; ignore what other jobs left in `/tmp`.
+**Sizes:** 1280x800 (the board's) in full; 1440x900, 1024x768 and 1600x676 for the window and the choices.
+**Constraints:** the owner, 23 Dec, on an earlier version: "the blue button with the arrow is not aligned even the whole thing is it following our design".
+**Accepted differences:** none.
+**Not part of this verdict,** list once under "planned elsewhere": comment threads; the page-only and 3D-only views and pane states; different guide data from the board's example. **Decided before, list once:** the window at the bottom right, 44px targets, Front/Back/Top/Reset, the "Comment" tool in the corner of each pane.
+Drawn rectangles and gaps first (`~/.claude/skills/claude-agent-crew/runner/measure.ts` measures a list of selectors), then style, then close-ups side by side of: the window's header row, title and reason, each choice card, the line under the cards, the answer field with Send, Skip for now, the pill, the pane labels and view links, the stage's title row, the list under the count. Do it for: a question with three choices, one with two, a long question, an answered one with Undo, the minimized pill, text typed over three lines.
+Save the crops under `tmp/design-check/` in your worktree.
+First line of the report: `Verdict: PASS 1c99f293470bd6c6dcb19e990d4eff35dada84a7` or `Verdict: FAIL 1c99f293470bd6c6dcb19e990d4eff35dada84a7`. Then every difference with both values and its crop pair, ordered by how much a person would notice; then what you could not reach.
