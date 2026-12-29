@@ -739,14 +739,21 @@ function applyConfig() {
   mapBtn.textContent = `◈ ${mapLabel().toUpperCase()}`; mapBtn.hidden = !CONFIG.agentMap;
   if (CONFIG.festive) festive();
 }
+// a small local server can drop one of the many first requests, so ask again before giving up
+async function get(url) {
+  for (let tries = 1; ; tries++) {
+    try { const reply = await fetch(url); if (!reply.ok) throw new Error(`${url}: ${reply.status}`); return reply; }
+    catch (e) { if (tries === 4) throw e; await new Promise((r) => setTimeout(r, 300 * tries)); }
+  }
+}
 async function boot() {
   const loading = document.getElementById('loading'), meter = (part) => loading?.style.setProperty('--done', Math.round(part * 100) + '%');
   try {
-    CONFIG = await (await fetch('story.config.json')).json();
+    CONFIG = await (await get('story.config.json')).json();
     for (const [k, v] of Object.entries(CONFIG.speakers)) NAMES[k] = v.label;
     (CONFIG.sounds || []).forEach(n => sfx[n] = howl(soundSrc(n)));
     applyConfig();
-    const text = script = await (await fetch(CONFIG.script || 'story.txt')).text();
+    const text = script = await (await get(CONFIG.script || 'story.txt')).text();
     const errors = [];
     try { story = new inkjs.Compiler(text, { errorHandler: (m) => errors.push(m) }).Compile(); } catch (e) { throw new Error(errors[0] || e.message); }
     /* the dial is built from the "# part:" lines in the script */
