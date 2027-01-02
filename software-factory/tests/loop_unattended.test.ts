@@ -307,8 +307,16 @@ test("idle but holding a task, a screen that changed in between, or loop.idleNex
 test("the interactive loop runs the watch beside its session in tmux, and stops it when the session ends", async () => {
   const { runOnATerminal } = await import("./loop_support.ts");
   const w = loopWith((work) => work);
+  // The session stays open until it sees the watch at work. Which of the two writes its first line first is chance.
+  writeExe(join(w.env.PATH?.split(":")[0] ?? "", "claude"), `#!/usr/bin/env bash
+echo "claude $*" >> "$LOOP_LOG"
+for _ in $(seq 200); do
+  grep -q "factory_loop_watch.ts watch" "$LOOP_LOG" && { echo "the session saw the watch" >> "$LOOP_LOG"; exit 0; }
+  sleep 0.1
+done
+`);
   const [, out] = await runOnATerminal(w.work, { ...w.env, TMUX_PANE: "%9", LOOP_WT: undefined }, 45, ["-i", "1"]);
   const log = read(w.log);
   expect(log, out).toMatch(/factory_loop_watch\.ts watch --agent haile --pid \d+ --pane %9/);
-  expect(log.indexOf("factory_loop_watch.ts watch")).toBeLessThan(log.indexOf("claude "));
+  expect(log, out).toContain("the session saw the watch");
 }, T);
