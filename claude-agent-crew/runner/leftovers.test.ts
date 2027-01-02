@@ -1,19 +1,22 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const CREW_TS = resolve(import.meta.dir, "crew.ts");
 const roots: string[] = [];
-const pids: number[] = [];
 
 afterEach(() => {
-  for (const pid of pids.splice(0)) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch { /* gone */ }
+  for (const root of roots.splice(0)) {
+    // Every server wrote its pid there, so a failed test leaves none running either.
+    const pids = join(root, "pids");
+    for (const name of readdirSync(pids)) {
+      try {
+        process.kill(Number(readFileSync(join(pids, name), "utf8")), "SIGKILL");
+      } catch { /* gone */ }
+    }
+    rmSync(root, { recursive: true, force: true });
   }
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 class Project {
@@ -27,7 +30,7 @@ class Project {
 
   constructor() {
     roots.push(this.root);
-    for (const dir of [this.bin, join(this.root, "home"), join(this.repo, ".claude")]) mkdirSync(dir, { recursive: true });
+    for (const dir of [this.bin, join(this.root, "pids"), join(this.root, "home"), join(this.repo, ".claude")]) mkdirSync(dir, { recursive: true });
     writeFileSync(join(this.repo, ".claude", "crew.json"), JSON.stringify({ machines: {}, roles: { builder: { worker: "agy", machine: "local" } } }));
     writeFileSync(join(this.repo, "brief.md"), "Build it.\n");
     // A server as agents start them: in a group of its own, so it outlives the worker. It ignores TERM when told to.
@@ -49,7 +52,7 @@ class Project {
   }
 
   server(name: string, ...how: string[]): string {
-    const file = join(this.root, name);
+    const file = join(this.root, "pids", name);
     return `"${process.execPath}" "${join(this.root, "detach.ts")}" "${how[0] ?? "plain"}" "${file}" "${how[1] ?? ""}"\nwhile [ ! -s "${file}" ]; do sleep 0.05; done`;
   }
 
@@ -58,7 +61,8 @@ class Project {
     return { code: done.exitCode, out: `${done.stdout}${done.stderr}` };
   }
 
-  start(branch: string): string {
+  start(branch: string, insideJob?: string): string {
+    this.env.CREW_JOB = insideJob;
     const { out } = this.crew("start", "--role", "builder", "--brief", "brief.md", "--branch", branch);
     const id = /Started job (\S+)/.exec(out)?.[1];
     if (!id) throw new Error(out);
@@ -66,11 +70,9 @@ class Project {
   }
 
   async pid(name: string): Promise<number> {
-    const file = join(this.root, name);
+    const file = join(this.root, "pids", name);
     for (let i = 0; i < 200 && !(existsSync(file) && readFileSync(file, "utf8")); i += 1) await Bun.sleep(50);
-    const pid = Number(readFileSync(file, "utf8"));
-    pids.push(pid);
-    return pid;
+    return Number(readFileSync(file, "utf8"));
   }
 
   /** Starts a server as if a job had left it: outside any job, with that job's id in its environment. */
@@ -115,6 +117,30 @@ test("cancel stops what the job started in a group of its own", async () => {
   expect(runs(own)).toBe(false);
 }, 40_000);
 
+test("cancel keeps what the worker said, also when its server is slow to stop", async () => {
+  const p = new Project();
+  p.worker(`echo half-way\n${p.server("slow", "stubborn")}\nsleep 60`);
+  const id = p.start("feat/f");
+  const slow = await p.pid("slow");
+  expect(p.crew("cancel", id).code).toBe(0);
+  expect(runs(slow)).toBe(false);
+  expect(readFileSync(join(p.repo, ".crew", "logs", `${id}.log`), "utf8")).toContain("half-way");
+}, 40_000);
+
+test("a job started from inside another job goes on when that one's leftovers are stopped", async () => {
+  const p = new Project();
+  p.worker(DONE);
+  const outer = p.start("feat/g");
+  expect(p.crew("wait", outer, "--timeout", "20s").code).toBe(0);
+  p.worker(`${p.server("inner")}\nsleep 60`);
+  const inner = p.start("feat/h", outer);
+  const server = await p.pid("inner");
+  p.crew("clean");
+  expect(p.crew("status", inner).out).toContain("Status: running");
+  expect(runs(server)).toBe(true);
+  p.crew("cancel", inner);
+}, 40_000);
+
 test("clean stops what ended jobs left and says how many; a running job and a job it doesn't know keep theirs", async () => {
   const p = new Project();
   p.worker(DONE);
@@ -126,7 +152,7 @@ test("clean stops what ended jobs left and says how many; a running job and a jo
   const running = p.start("feat/e");
   const [left, unknown, busy] = [await p.pid("left"), await p.pid("unknown"), await p.pid("busy")];
   // Only the words in this command name the ended job; it is not one of its processes.
-  const talker = Bun.spawn([process.execPath, join(p.root, "server.ts"), "plain", join(p.root, "talk"), `CREW_JOB=${ended}`], { env: { ...process.env, CREW_JOB: undefined } });
+  const talker = Bun.spawn([process.execPath, join(p.root, "server.ts"), "plain", join(p.root, "pids", "talk"), `CREW_JOB=${ended}`], { env: { ...process.env, CREW_JOB: undefined } });
   const talk = await p.pid("talk");
 
   expect(p.crew("clean").out).toContain("Stopped 1 process(es) that finished jobs had left running.");

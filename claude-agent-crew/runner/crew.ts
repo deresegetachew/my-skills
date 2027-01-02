@@ -862,6 +862,7 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
       cwd: repoRoot,
       detached: true,
       stdio: "ignore",
+      env: { ...process.env, CREW_JOB: undefined }, // started from inside a job, it is still a job of its own
     },
   );
   child.on("exit", (code) => {
@@ -1680,7 +1681,8 @@ async function signalAndRecordCancel(repoRoot: string, job: JobRecord, pid: numb
     }
   }
 
-  const killDeadline = Date.now() + 1500;
+  // Longer than the supervisor needs to stop what its worker left and write the log (leftovers.ts).
+  const killDeadline = Date.now() + 4000;
   while (Date.now() < killDeadline && hasLiveProcessInPgid(pid)) {
     await Bun.sleep(50);
   }
