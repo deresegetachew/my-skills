@@ -21,7 +21,7 @@ and Ponytail prompt ideas.
 | `cancel <job-id>` | SIGTERM, then SIGKILL, to the job's whole process group. |
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
-| `clean` | Removes worktrees that are safe to remove (see below). |
+| `clean` | Stops what finished jobs left running, and removes worktrees that are safe to remove (see below). |
 | `run --role <role> --brief <file> [--branch <name>] [--timeout <dur>] [--job-timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--base <branch>] [--owner-ok "<the owner's words>"] [--queue] [--full] [--json]` | `start`, `wait` and `result` in one call (see below). |
 | `merge-when-green <pr> --require "<check name>" [--require ...] [--timeout 60m] [--rerun-once] [--match-head <sha>] [--squash\|--merge\|--rebase] [--repo owner/name] [--dry-run]` | Waits for a pull request's checks and merges only when every required check passed (see below). |
 | `waive <design\|review> <pr> --quote "<the human's words>" [--date YYYY-MM-DD] [--repo owner/name]` | Records the human's instruction to skip a merge gate for one head (see below). |
@@ -532,6 +532,11 @@ no commit its remote lacks). It keeps a worktree, saying why in its output, when
 
 `start` and `clean` share one lock and `clean` reads job statuses inside it, so a worktree handed to a new job is
 never removed under it.
+
+A server an agent started in the background is stopped when its job ends or is canceled, and `clean` does the same for
+jobs that ended earlier: first TERM, after two seconds KILL, by process id, and only processes that carry `CREW_JOB` of a
+finished job in this repository. macOS hides the environment of its own programs (such as `/usr/bin/python3`), so there
+those are not found.
 
 `clean` reads `crew.json` and deletes nothing when that file is missing or broken. It looks at this machine's own jobs. Run it on each machine that runs crew jobs, or its disk fills up with their copies.
 

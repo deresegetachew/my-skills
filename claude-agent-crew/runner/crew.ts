@@ -16,6 +16,7 @@ import { QUEUE_USAGE, cmdQueue } from "./queue.ts";
 import { RESULTS_USAGE, cmdResults } from "./results.ts";
 import { RUN_USAGE, cmdRun } from "./run.ts";
 import { assignDesign, briefWithDesign, describeDesign } from "./design_first.ts";
+import { stopLeftovers } from "./leftovers.ts";
 import { assertFreePlace, jobLimit, thisMachine } from "./limits.ts";
 import { assertRoundsLeft, reviewedBranch } from "./rounds.ts";
 import { reviewSize, sizeWarning } from "./size.ts";
@@ -1110,6 +1111,8 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     const stderrPromise = new Response(proc.stderr).text();
     const exitCode = await proc.exited;
     if (timer) clearTimeout(timer);
+    // Before the output is read: a server left in the background can hold the pipe open and keep the job waiting.
+    await stopLeftovers(new Set([job.id]));
     const pipes = Promise.all([stdoutPromise, stderrPromise]);
     const [stdoutText, stderrText] = workerTimedOut
       ? await Promise.race([pipes, Bun.sleep(3000).then((): [string, string] => ["", ""])])
@@ -1658,7 +1661,9 @@ async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
   const cancelMarker = cancelMarkerPath(repoRoot, job.id);
   writeFileSync(cancelMarker, `${new Date().toISOString()}\n`, "utf8");
   try {
-    return await signalAndRecordCancel(repoRoot, job, pid);
+    const code = await signalAndRecordCancel(repoRoot, job, pid);
+    await stopLeftovers(new Set([job.id])); // what left the job's process group is not reached by the signal above
+    return code;
   } finally {
     rmSync(cancelMarker, { force: true });
   }
@@ -1743,7 +1748,7 @@ function cmdList(repoRoot: string, args: string[]): number {
   return 0;
 }
 
-function cmdClean(repoRoot: string, args: string[]): number {
+async function cmdClean(repoRoot: string, args: string[]): Promise<number> {
   const { help } = parseFlags(args, {
     maxPositionals: 0,
     usage: `Run: ${RUNNER_CMD} clean`,
@@ -1772,6 +1777,9 @@ function cmdClean(repoRoot: string, args: string[]): number {
     if (!(err instanceof CrewCliError && err.code === "WORKTREE_OUTSIDE_CREW")) throw err;
     crewDirsSafe = false;
   }
+  const ended = listJobs(repoRoot).filter((j) => j.remotePath === null && syncJobLiveness(repoRoot, j).status !== "running");
+  const stopped = await stopLeftovers(new Set(ended.map((j) => j.id)));
+  if (stopped > 0) console.log(`Stopped ${stopped} process(es) that finished jobs had left running.`);
   const result = crewDirsSafe ? withStartLock(repoRoot, runClean) : runClean();
   console.log(`Removed ${result.removed.length} worktree(s); kept ${result.kept.length}.`);
   for (const wt of result.removed) {
