@@ -38,6 +38,7 @@ import {
 } from "./git.ts";
 import {
   appendUsage,
+  assertValidJobId,
   cancelMarkerPath,
   crewDir,
   ensureCrewDirs,
@@ -515,7 +516,7 @@ async function cmdStart(repoRoot: string, args: string[]): Promise<number> {
 async function startJob(repoRoot: string, args: string[]): Promise<number> {
   const { flags, help } = parseFlags(args, {
     booleanFlags: ["local", "queue"],
-    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design", "new-approach", "of", "base", "owner-ok", "max-jobs"],
+    valueFlags: ["role", "brief", "branch", "continue", "timeout", "no-design", "new-approach", "of", "base", "owner-ok", "max-jobs", "job-id"],
     listFlags: ["paths", "without-skill", "design"],
     maxPositionals: 0,
     usage: `Run: ${RUNNER_CMD} start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--base <branch>] [--owner-ok "<the owner's words>"] [--queue]`,
@@ -615,6 +616,10 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
 
   const maxJobs = stringFlag(flags, "max-jobs");
   if (maxJobs !== undefined && !counted) throw new CrewCliError("UNKNOWN_FLAG", 'Unknown flag "--max-jobs".', 'Set "maxJobs" in .claude/crew.json.');
+  // Given by the machine that asked, so that it can call the job off when this start's answer never reaches it.
+  const givenId = stringFlag(flags, "job-id");
+  if (givenId !== undefined && !counted) throw new CrewCliError("UNKNOWN_FLAG", 'Unknown flag "--job-id".', "Leave it out: the runner numbers its jobs itself.");
+  if (givenId !== undefined) assertValidJobId(givenId);
   const limit = Number(maxJobs) || jobLimit(config, machineName);
   const remote = !forceLocal && machineTarget !== "local";
   const base = stringFlag(flags, "base") ?? (continued?.role === role ? continued.base : undefined);
@@ -656,6 +661,7 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
         );
       }
     }
+    const askedId = generateJobId(role);
     const sshCmd = buildSshStartCommand({
       sshCommand: machineTarget,
       remotePath,
@@ -667,6 +673,8 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
       extraArgs: [
         "--max-jobs",
         String(limit),
+        "--job-id",
+        askedId,
         ...paths.flatMap((p) => ["--paths", p]),
         ...withoutSkills.flatMap((s) => ["--without-skill", s]),
         ...designs.flatMap((d) => ["--design", d]),
@@ -674,7 +682,16 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
         ...(newApproach === undefined ? [] : ["--new-approach", newApproach]),
       ],
     });
-    const res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget });
+    const remoteJob = { id: askedId, machineName, machineTarget, remotePath };
+    let res: SshResult;
+    try {
+      // A start fetches the branch and makes a worktree, which takes a busy machine longer than any other call.
+      res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget }, { extraMs: 2 * envMs("CREW_SSH_TIMEOUT_MS", 60_000) });
+    } catch (err) {
+      if (err instanceof CrewCliError) throw callOff(remoteJob, err.message);
+      throw err;
+    }
+    if (res.exitCode === SSH_LOST) throw callOff(remoteJob, `Failed to start remote job on "${machineName}": ${res.stderr.toString().trim() || "the connection was lost"}`);
     if (/"code":"UNKNOWN_FLAG"/.test(res.stderr.toString())) {
       throw new CrewCliError("REMOTE_SKILL_OLD", `The claude-agent-crew skill on "${machineName}" is older than this one: ${res.stderr.toString().trim()}`, `Update the skill on ${machineName}: \`${machineTarget} 'git -C ~/.claude/skills/claude-agent-crew pull --ff-only'\`. Then start the job again.`);
     }
@@ -789,7 +806,10 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
     const held = !isReadOnly(roles) && runningJobs.some((j) => j.remotePath === null && j.branch === branch && !isReadOnly(rolesOf(j)));
     if (!held) assertFreePlace([...runningJobs.map((job) => ({ job })), ...jobsElsewhere(repoRoot)], machineName, limit);
 
-    let id = generateJobId(role);
+    if (givenId !== undefined && existsSync(cancelMarkerPath(repoRoot, givenId))) {
+      throw new CrewCliError("CALLED_OFF", `Job "${givenId}" was called off before it started.`, "Start the job again.");
+    }
+    let id = givenId ?? generateJobId(role);
     for (let n = 0; n < 20 && existsSync(jobFilePath(repoRoot, id)); n++) id = generateJobId(role);
     const wtAssignment = prepareWorktree(repoRoot, {
       jobId: id,
@@ -1531,8 +1551,30 @@ function cmdResult(repoRoot: string, args: string[]): number {
   return 0;
 }
 
+/** What ssh itself exits with when it cannot connect or loses the connection. */
+const SSH_LOST = 255;
+
+/**
+ * A start whose answer never came may have started the job all the same, and nobody here would know its number. So it
+ * is called off by the number it was given, and the error says whether that worked.
+ */
+function callOff(job: { id: string; machineName: string; machineTarget: string; remotePath: string }, why: string): CrewCliError {
+  const cmd = buildSshCrewCommand({ sshCommand: job.machineTarget, remotePath: job.remotePath, crewArgs: ["cancel", "--not-started", job.id] });
+  let done = false;
+  try {
+    const res = runSsh(cmd, { code: "SSH_START_FAILED", what: `calling off job "${job.id}"`, target: job.machineTarget });
+    done = res.exitCode === 0 || /"code":"JOB_NOT_RUNNING"/.test(res.stderr.toString());
+  } catch {
+    // said below
+  }
+  return done
+    ? new CrewCliError("SSH_START_FAILED", `${why} The job was called off on "${job.machineName}", so nothing of it runs there.`, `Look at how busy ${job.machineName} is, then start the job again.`)
+    : new CrewCliError("SSH_START_FAILED", `${why} It could not be called off either: it may be running on "${job.machineName}" as ${job.id}.`, `Verify SSH connectivity (${job.machineTarget}) and that ${job.remotePath} exists on ${job.machineName}. When it answers, run this before you start the job again: ${[...cmd.slice(0, -1), shellQuote(cmd.at(-1) ?? "")].join(" ")}`);
+}
+
 async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
-  const { positionals, help } = parseFlags(args, {
+  const { positionals, flags, help } = parseFlags(args, {
+    booleanFlags: ["not-started"],
     maxPositionals: 1,
     usage: `Run: ${RUNNER_CMD} cancel <job-id>`,
   });
@@ -1548,6 +1590,17 @@ async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
       "Missing required <job-id> argument.",
       `Run: ${RUNNER_CMD} cancel <job-id>`,
     );
+  }
+
+  if (flags.has("not-started")) {
+    // For a job whose start may still be on its way: the mark stays, so a start or a supervisor that comes later stops at it.
+    ensureCrewDirs(repoRoot);
+    writeFileSync(cancelMarkerPath(repoRoot, jobId), `${new Date().toISOString()}\n`, "utf8");
+    const started = readJob(repoRoot, jobId);
+    if (!started || (started.status === "running" && started.pid === null)) {
+      console.log(`Called off job ${jobId}: it does not start.`);
+      return 0;
+    }
   }
 
   let raw = readJob(repoRoot, jobId);

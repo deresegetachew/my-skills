@@ -552,7 +552,9 @@ those are not found.
 - Remote roles (`machine` with an ssh target): a brief inside the repository is passed by its path, so it must
   already be on the remote. A brief anywhere else (such as the orchestrator's scratch folder) is copied over ssh to
   `.crew/briefs/` in the remote repo first.
-  Every ssh call has a timeout (`CREW_SSH_TIMEOUT_MS`, default 60 s; `wait` adds its own `--timeout`).
+  Every ssh call has a timeout (`CREW_SSH_TIMEOUT_MS`, default 60 s; `wait` adds its own `--timeout`, and
+  a remote `start` gets three times as long). When a remote start gives no answer, its job is called off on that machine by
+  the number this one gave it, and the error says so; if that fails too, it names the job and the command to run later.
 - Environment knobs, mainly for tests: `CREW_LOCK_WAIT_MS` (default 5000), `CREW_PID_GRACE_MS`,
   `CREW_SSH_TIMEOUT_MS`, `CREW_QUEUE_POLL_MS`; for `merge-when-green` and `ci`: `CREW_POLL_MS` (time between looks, default 30000),
   `CREW_GH_RETRY_MS` (time between tries of a failed `gh` call, default 10000), `CREW_GH_TIMEOUT_MS` (one `gh`
