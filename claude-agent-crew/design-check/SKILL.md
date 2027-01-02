@@ -76,6 +76,8 @@ Every other `different` is FAIL, and so is a rule that is not held. A screen, st
 
 ## The report
 
+Wait for or stop everything you started in the background first: the report is your last message.
+
 1. The first line is exactly `Verdict: PASS <full sha>` or `Verdict: FAIL <full sha>`, the sha from `git rev-parse HEAD`: the
    merge gate reads it. Then `Conflicts with the brief`, if any.
 2. **What I saw**, before any number: what you clicked, and the four lists of part 1, worst for a person first.

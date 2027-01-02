@@ -52,6 +52,7 @@ import {
   readJob,
   writeJob,
 } from "./store.ts";
+import { reportWithVerdict } from "./report.ts";
 import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefusal } from "./skills.ts";
 import { SKILLS_USAGE, cmdSkills } from "./skills_cmd.ts";
 import { CrewCliError, type CrewErrorPayload, type JobRecord, type JobStatus } from "./types.ts";
@@ -1086,6 +1087,7 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     // `crew skills find`, run by the worker, must not bring back a skill this job goes without.
     process.env.CREW_WITHOUT_SKILLS = job.skills?.without.join(",") ?? "";
     const forGuard = { CREW_JOB: job.id, CREW_READ_ONLY: isReadOnly(rolesOf(job)) ? "1" : "" };
+    const startedAt = new Date().toISOString();
     const proc = Bun.spawn([isClaude ? "claude" : "agy", ...workerArgs], {
       cwd: job.worktree,
       stdin: isClaude ? new Blob([briefText]) : "ignore",
@@ -1146,6 +1148,9 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     const parsed = isClaude
       ? parseClaudeOutput(stdoutText, stderrText, exitCode, workerTimedOut, sessionId)
       : parseAgyOutput(stdoutText, stderrText, exitCode);
+    if (isClaude && exitCode === 0 && !parsed.isError && !parsed.timedOut) {
+      parsed.resultText = reportWithVerdict(job.role, parsed.resultText, parsed.conversationId, startedAt);
+    }
     const endTime = new Date().toISOString();
     const effectiveConversationId = parsed.conversationId ?? job.conversationId;
     let status: JobStatus;
