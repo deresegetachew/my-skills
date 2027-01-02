@@ -7,6 +7,7 @@
 marked not applicable. Check the `Tests:` line of the pull request's description against the diff: a risk area it leaves
 out, or a path that does not exist, is a finding. Post the verdict on the PR as `crew-reviewer` when your tools allow it;
 otherwise return it.
+**Before the report:** wait for or stop everything you started in the background. The report is your last message.
 **Report:** the first line is exactly `Verdict: PASS <full sha>` or `Verdict: FAIL <full sha>`, the merge gate reads it: PASS means no open
 critical or high finding. Then `Conflicts with the brief` if any; findings ranked critical/high/medium/low/nit, each with file:line and the concrete failure;
 `What I could not verify` (mandatory); `Lesson candidate:` when a finding looks like a pattern.
