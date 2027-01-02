@@ -104,7 +104,7 @@ while [ $# -gt 0 ]; do [ "$1" = --session-id ] && sid=$2; shift; done
 if [ -s "${t.root}/transcript" ]; then
   mkdir -p "$HOME/.claude/projects/p" && sed "s#WT#$PWD#g" "${t.root}/transcript" > "$HOME/.claude/projects/p/$sid.jsonl"
 fi
-echo '{"type":"result","is_error":false,"result":"Status: DONE","session_id":"'$sid'","num_turns":7,"total_cost_usd":0.5,"usage":{"input_tokens":3}}'
+echo '{"type":"result","is_error":false,"result":"Verdict: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","session_id":"'$sid'","num_turns":7,"total_cost_usd":0.5,"usage":{"input_tokens":3}}'
 `,
   );
   chmodSync(join(t.root, "bin", "claude"), 0o755);

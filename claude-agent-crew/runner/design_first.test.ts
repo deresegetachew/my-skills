@@ -52,7 +52,7 @@ function setup(design: unknown = DESIGN): Env {
     const r = Bun.spawnSync(["git", ...args], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   }
-  put(join(root, "bin", "claude"), `#!/usr/bin/env bash\ncat > "${root}/stdin"\necho '{"type":"result","is_error":false,"result":"Status: DONE"}'\n`);
+  put(join(root, "bin", "claude"), `#!/usr/bin/env bash\ncat > "${root}/stdin"\necho '{"type":"result","is_error":false,"result":"Verdict: PASS aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'\n`);
   put(join(root, "bin", "ssh"), `#!/usr/bin/env bash\ncat > /dev/null\nprintf '%s\\n' "$@" >> "${root}/ssh"\necho "Started job far-1 (role: far, machine: local)"\n`);
   for (const name of ["claude", "ssh"]) chmodSync(join(root, "bin", name), 0o755);
   return { root, repo, env };
