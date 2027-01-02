@@ -11,8 +11,10 @@ afterEach(() => {
     // Every server wrote its pid there, so a failed test leaves none running either.
     const pids = join(root, "pids");
     for (const name of readdirSync(pids)) {
+      const pid = Number(readFileSync(join(pids, name), "utf8"));
+      if (!(pid > 1)) continue; // an empty file reads as 0, and 0 means this test's own group
       try {
-        process.kill(Number(readFileSync(join(pids, name), "utf8")), "SIGKILL");
+        process.kill(pid, "SIGKILL");
       } catch { /* gone */ }
     }
     rmSync(root, { recursive: true, force: true });
