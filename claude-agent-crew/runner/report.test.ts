@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -11,78 +11,92 @@ afterEach(() => {
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-interface Said {
-  text: string;
-  /** Said in an earlier run of the same session. */
-  before?: boolean;
-  /** Said by a subagent of the session. */
-  subagent?: boolean;
+interface Ran {
+  /** The first line `result` prints, which the merge gate reads. */
+  first: string;
+  out: string;
+  status: string;
+  costUsd: number | undefined;
+  /** What the second run was asked, and its arguments; null when there was none. */
+  asked: { prompt: string; args: string[] } | null;
+  session: string;
 }
 
-/** Runs one job whose session said all of `said`, the last of them last, and gives what `result` prints first and in all. */
-function resultOf(role: string, said: Said[]): { first: string; out: string } {
+/** Runs one job whose worker says `last`, and `again` when its session is resumed (null: that run fails). */
+function run(role: string, last: string, again: string | null = "", lastFails = false): Ran {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "crew-report-")));
   roots.push(root);
   const repo = join(root, "repo");
-  const home = join(root, "home");
-  for (const dir of [repo, join(repo, ".claude"), join(root, "bin"), join(home, ".claude", "projects", "p")]) mkdirSync(dir, { recursive: true });
-  const env: Record<string, string | undefined> = { ...process.env, HOME: home, PATH: `${join(root, "bin")}:${process.env.PATH ?? ""}`, CLAUDE_CONFIG_DIR: undefined };
+  for (const dir of [join(repo, ".claude"), join(root, "bin"), join(root, "home")]) mkdirSync(dir, { recursive: true });
+  const env: Record<string, string | undefined> = { ...process.env, HOME: join(root, "home"), PATH: `${join(root, "bin")}:${process.env.PATH ?? ""}`, CLAUDE_CONFIG_DIR: undefined };
   const claude = { worker: "claude", machine: "local" };
   writeFileSync(join(repo, ".claude", "crew.json"), JSON.stringify({ roles: { "reviewer-claude": claude, "design-check": claude, builder: claude } }));
   for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x"]]) {
     if (Bun.spawnSync(["git", ...args], { cwd: repo, env }).exitCode !== 0) throw new Error(`git ${args.join(" ")}`);
   }
-  const lines = said.map((s) =>
-    JSON.stringify({ type: "assistant", isSidechain: s.subagent === true, timestamp: s.before ? "2020-01-01T00:00:00.000Z" : "NOW", message: { content: [{ type: "text", text: s.text }] } }));
-  writeFileSync(join(root, "transcript"), `${lines.join("\n")}\n`);
-  writeFileSync(join(root, "answer"), JSON.stringify({ type: "result", is_error: false, result: said.at(-1)?.text, session_id: "SID" }));
+  const answer = (text: string | null, fails: boolean): string => JSON.stringify({ type: "result", is_error: fails, result: text ?? "no", session_id: "SID", total_cost_usd: 0.5 });
+  writeFileSync(join(root, "first"), answer(last, lastFails));
+  writeFileSync(join(root, "again"), answer(again, again === null));
   writeFileSync(join(root, "bin", "claude"), `#!/usr/bin/env bash
-cat > /dev/null
-while [ $# -gt 0 ]; do [ "$1" = --session-id ] && sid=$2; shift; done
-sleep 1.1
-sed "s/NOW/$(date -u +%Y-%m-%dT%H:%M:%S.000Z)/" "${root}/transcript" > "$HOME/.claude/projects/p/$sid.jsonl"
-sed "s/SID/$sid/" "${root}/answer"
+n=first
+for a in "$@"; do [ "$a" = --resume ] && n=again; done
+printf '%s\\0' "$@" > "${root}/args-$n"
+cat > "${root}/stdin-$n"
+while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid=$2;; esac; shift; done
+echo "$sid" > "${root}/sid-$n"
+sed "s/SID/$sid/" "${root}/$n"
 `);
   chmodSync(join(root, "bin", "claude"), 0o755);
   writeFileSync(join(root, "brief.md"), "Look.\n");
-  const crew = (args: string[]): string => {
-    const p = Bun.spawnSync([process.execPath, CREW_TS, ...args], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
-    if (p.exitCode !== 0) throw new Error(`crew ${args[0]}: ${p.stdout.toString()}${p.stderr.toString()}`);
-    return p.stdout.toString();
-  };
-  const id = /^Job: (\S+)/m.exec(crew(["run", "--role", role, "--brief", join(root, "brief.md")]))?.[1] ?? "";
-  const out = crew(["result", id]).trim();
-  return { first: out.split("\n", 1)[0] ?? "", out };
+  const crew = (args: string[]) => Bun.spawnSync([process.execPath, CREW_TS, ...args], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
+  const ran = crew(["run", "--role", role, "--brief", join(root, "brief.md")]);
+  const id = /^Job: (\S+)/m.exec(ran.stdout.toString())?.[1] ?? "";
+  if (!id) throw new Error(`crew run: ${ran.stdout.toString()}${ran.stderr.toString()}`);
+  const out = crew(["result", id]).stdout.toString().trim();
+  const record = JSON.parse(readFileSync(join(repo, ".crew", "jobs", `${id}.json`), "utf8")) as { status: string; costUsd?: number };
+  const asked = existsSync(join(root, "args-again"))
+    ? { prompt: readFileSync(join(root, "stdin-again"), "utf8"), args: readFileSync(join(root, "args-again"), "utf8").split("\0") }
+    : null;
+  return { first: out.split("\n", 1)[0] ?? "", out, status: record.status, costUsd: record.costUsd, asked, session: readFileSync(join(root, "sid-first"), "utf8").trim() };
 }
 
 const PASS = `Verdict: PASS ${SHA}\n\nAll good.`;
 const FAIL = `Verdict: FAIL ${SHA}\n\nA button is gone.`;
 const WOKEN = "The background command has ended; nothing changes.";
 
-test("a word said after the report does not replace it: the report comes first, the later word below, and it says so", () => {
+test("a review whose last message has no verdict is asked for it once, in its own session, and the answer is its report", () => {
   for (const role of ["design-check", "reviewer-claude"]) {
-    const r = resultOf(role, [{ text: "I look at the screens first." }, { text: PASS }, { text: WOKEN }]);
+    const r = run(role, WOKEN, PASS);
     expect(r.first).toBe(`Verdict: PASS ${SHA}`);
     expect(r.out).toContain("All good.");
-    expect(r.out).toContain("Said after the report");
-    expect(r.out.split(WOKEN)).toHaveLength(2); // once
+    expect(r.out).toContain(WOKEN); // what it said before is not lost
+    expect(r.status).toBe("done");
+    expect(r.costUsd).toBe(1); // both runs are paid for
+    expect(r.asked?.args[(r.asked?.args.indexOf("--resume") ?? -1) + 1]).toBe(r.session);
+    expect(r.asked?.args).toContain("--disallowedTools"); // still read-only
+    expect(r.asked?.prompt).toContain("the verdict you hold now");
   }
 });
 
-test("of two verdicts the newest counts, so a FAIL is not replaced by an older PASS", () => {
-  expect(resultOf("design-check", [{ text: PASS }, { text: FAIL }, { text: WOKEN }]).first).toBe(`Verdict: FAIL ${SHA}`);
-  expect(resultOf("design-check", [{ text: PASS }, { text: FAIL }]).out).toBe(FAIL);
+test("the verdict it holds now counts, whatever it reported before", () => {
+  const r = run("reviewer-claude", "The full test run has now finished: 3 tests are red. Do not merge this.", FAIL);
+  expect(r.first).toBe(`Verdict: FAIL ${SHA}`);
+  expect(r.out).toContain("3 tests are red");
 });
 
-test("a PASS is not put back when the later words take it back; a FAIL is", () => {
-  const doubt = "Correction: the last test failed after all.";
-  expect(resultOf("reviewer-claude", [{ text: PASS }, { text: "One thing was wrong." }, { text: WOKEN }]).out).toBe(`Status: DONE\n${WOKEN}`);
-  expect(resultOf("reviewer-claude", [{ text: PASS }, { text: doubt }]).out).toBe(`Status: DONE\n${doubt}`);
-  expect(resultOf("reviewer-claude", [{ text: FAIL }, { text: doubt }]).first).toBe(`Verdict: FAIL ${SHA}`);
+test("no verdict the second time: the message stays as it was, and the gate finds no verdict in it", () => {
+  const quoted = `The earlier review said this:\nVerdict: PASS ${SHA}\nI could not check it.`;
+  for (const again of ["I ran out of time, so I give no verdict.", quoted, "", null]) {
+    const r = run("reviewer-claude", WOKEN, again);
+    expect(r.out.split("\n").slice(0, 2)).toEqual(["Status: DONE", WOKEN]);
+    expect(r.out).toContain("none came");
+    expect(r.status).toBe("done");
+  }
 });
 
-test("only this run's own words count, and only for the roles a gate reads", () => {
-  expect(resultOf("reviewer-claude", [{ text: PASS, before: true }, { text: WOKEN }]).out).toBe(`Status: DONE\n${WOKEN}`);
-  expect(resultOf("reviewer-claude", [{ text: PASS, subagent: true }, { text: WOKEN }]).out).toBe(`Status: DONE\n${WOKEN}`);
-  expect(resultOf("builder", [{ text: PASS }, { text: "Status: DONE" }]).out).toBe("Status: DONE");
+test("a report with its verdict, another role and a failed run are not asked", () => {
+  for (const r of [run("design-check", PASS), run("design-check", FAIL), run("builder", "Status: DONE"), run("reviewer-claude", "out of credit", "", true)]) {
+    expect(r.asked).toBeNull();
+  }
+  expect(run("design-check", FAIL).out).toBe(FAIL);
 });

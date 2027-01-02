@@ -17,7 +17,7 @@ and Ponytail prompt ideas.
 | `start --role <role> --brief <file> [--branch <name>] [--continue <job-id>] [--timeout <dur>] [--local] [--paths <a,b>] [--without-skill <name>] [--design <path[#frame]>] [--no-design "<reason>"] [--new-approach "<what changed>"] [--of <branch>] [--base <branch>] [--owner-ok "<the owner's words>"] [--queue]` | Creates a job and a worktree under `.crew/worktrees/`, starts the worker detached, prints `Started job <id>`. |
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
-| `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). A Claude review or design check whose last message has no verdict (a background command woke it after the report): the report is put back in front, and the later words below it. A PASS is not, when those words speak of a failure or a mistake. |
+| `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). A Claude review or design check whose last message has no verdict is asked for it once, in its own session (five minutes at most); `result` then shows the answer and, below it, the message before. |
 | `cancel <job-id>` | SIGTERM, then SIGKILL, to the job's whole process group. |
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |

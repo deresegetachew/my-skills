@@ -52,7 +52,7 @@ import {
   readJob,
   writeJob,
 } from "./store.ts";
-import { reportWithVerdict } from "./report.ts";
+import { ASK_AGAIN, ASK_AGAIN_MS, afterAsking, owesVerdict } from "./report.ts";
 import { assignSkills, briefWithSkills, describeSkills, openedSkills, undoOnRefusal } from "./skills.ts";
 import { SKILLS_USAGE, cmdSkills } from "./skills_cmd.ts";
 import { CrewCliError, type CrewErrorPayload, type JobRecord, type JobStatus } from "./types.ts";
@@ -1041,18 +1041,20 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     const resume = Boolean(job.continuedFrom && job.conversationId);
     const sessionId = resume && job.conversationId ? job.conversationId : crypto.randomUUID();
     const timeoutMs = isClaude ? workerTimeoutMs(printTimeout) : null;
+    const claudeArgs = (session: string, resumed: boolean): string[] =>
+      buildClaudeArgs({
+        model: job.model,
+        settingsJson,
+        rulesText: readCrewRules(),
+        readOnly: isReadOnly(rolesOf(job)),
+        hideSkills: job.skills !== undefined,
+        sessionId: session,
+        resume: resumed,
+        maxTurns: job.maxTurns,
+        maxBudgetUsd: job.maxBudgetUsd,
+      });
     const workerArgs = isClaude
-      ? buildClaudeArgs({
-          model: job.model,
-          settingsJson,
-          rulesText: readCrewRules(),
-          readOnly: isReadOnly(rolesOf(job)),
-          hideSkills: job.skills !== undefined,
-          sessionId,
-          resume,
-          maxTurns: job.maxTurns,
-          maxBudgetUsd: job.maxBudgetUsd,
-        })
+      ? claudeArgs(sessionId, resume)
       : buildAgyArgs({
           briefText,
           role: job.agent ?? job.role,
@@ -1087,39 +1089,43 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
     // `crew skills find`, run by the worker, must not bring back a skill this job goes without.
     process.env.CREW_WITHOUT_SKILLS = job.skills?.without.join(",") ?? "";
     const forGuard = { CREW_JOB: job.id, CREW_READ_ONLY: isReadOnly(rolesOf(job)) ? "1" : "" };
-    const startedAt = new Date().toISOString();
-    const proc = Bun.spawn([isClaude ? "claude" : "agy", ...workerArgs], {
-      cwd: job.worktree,
-      stdin: isClaude ? new Blob([briefText]) : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: isClaude
-        ? claudeJobEnv(process.env, { CREW_ROOT: crewRootForWorkers(), CREW_BUN: process.execPath, ...forGuard })
-        : { ...process.env, ...forGuard },
-    });
-    activeProc = proc;
+    /** One run of the worker, to its end. */
+    const work = async (args: string[], input: string, limitMs: number | null) => {
+      const proc = Bun.spawn([isClaude ? "claude" : "agy", ...args], {
+        cwd: job.worktree,
+        stdin: isClaude ? new Blob([input]) : "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: isClaude
+          ? claudeJobEnv(process.env, { CREW_ROOT: crewRootForWorkers(), CREW_BUN: process.execPath, ...forGuard })
+          : { ...process.env, ...forGuard },
+      });
+      activeProc = proc;
 
-    let workerTimedOut = false;
-    const timer =
-      timeoutMs === null
-        ? null
-        : setTimeout(() => {
-            workerTimedOut = true;
-            // Tool commands (and their children) would keep the output pipes open, so stop the whole tree.
-            killProcessTree(proc.pid, "SIGTERM");
-            setTimeout(() => killProcessTree(proc.pid, "SIGKILL"), 2000).unref();
-          }, timeoutMs);
+      let workerTimedOut = false;
+      const timer =
+        limitMs === null
+          ? null
+          : setTimeout(() => {
+              workerTimedOut = true;
+              // Tool commands (and their children) would keep the output pipes open, so stop the whole tree.
+              killProcessTree(proc.pid, "SIGTERM");
+              setTimeout(() => killProcessTree(proc.pid, "SIGKILL"), 2000).unref();
+            }, limitMs);
 
-    const stdoutPromise = new Response(proc.stdout).text();
-    const stderrPromise = new Response(proc.stderr).text();
-    const exitCode = await proc.exited;
-    if (timer) clearTimeout(timer);
-    // Before the output is read: a server left in the background can hold the pipe open and keep the job waiting.
-    await stopLeftovers(new Set([job.id]));
-    const pipes = Promise.all([stdoutPromise, stderrPromise]);
-    const [stdoutText, stderrText] = workerTimedOut
-      ? await Promise.race([pipes, Bun.sleep(3000).then((): [string, string] => ["", ""])])
-      : await pipes;
+      const stdoutPromise = new Response(proc.stdout).text();
+      const stderrPromise = new Response(proc.stderr).text();
+      const exitCode = await proc.exited;
+      if (timer) clearTimeout(timer);
+      // Before the output is read: a server left in the background can hold the pipe open and keep the job waiting.
+      await stopLeftovers(new Set([job.id]));
+      const pipes = Promise.all([stdoutPromise, stderrPromise]);
+      const [stdoutText, stderrText] = workerTimedOut
+        ? await Promise.race([pipes, Bun.sleep(3000).then((): [string, string] => ["", ""])])
+        : await pipes;
+      return { exitCode, stdoutText, stderrText, workerTimedOut };
+    };
+    const { exitCode, stdoutText, stderrText, workerTimedOut } = await work(workerArgs, briefText, timeoutMs);
 
     writeFileSync(job.stdoutFile, stdoutText, "utf8");
     writeFileSync(
@@ -1145,11 +1151,19 @@ async function cmdExec(repoRoot: string, args: string[]): Promise<number> {
       return exitCodeForStatus(latest.status);
     }
 
-    const parsed = isClaude
+    let parsed = isClaude
       ? parseClaudeOutput(stdoutText, stderrText, exitCode, workerTimedOut, sessionId)
       : parseAgyOutput(stdoutText, stderrText, exitCode);
-    if (isClaude && exitCode === 0 && !parsed.isError && !parsed.timedOut) {
-      parsed.resultText = reportWithVerdict(job.role, parsed.resultText, parsed.conversationId, startedAt);
+    if (isClaude && owesVerdict(job.role, parsed)) {
+      const session = parsed.conversationId ?? sessionId;
+      const again = await work(claudeArgs(session, true), ASK_AGAIN, ASK_AGAIN_MS);
+      appendFileSync(job.logFile, `[job ${job.id}] asked once more for the verdict: exit=${again.exitCode}\n--- stderr ---\n${again.stderrText}\n--- stdout ---\n${again.stdoutText}\n`);
+      if (cancelRequested()) {
+        const now = readJob(repoRoot, job.id);
+        if (now?.status !== "canceled") writeJob(repoRoot, { ...(now ?? job), pid: process.pid, status: "canceled", end: new Date().toISOString(), exit: again.exitCode });
+        return 4;
+      }
+      parsed = afterAsking(parsed, parseClaudeOutput(again.stdoutText, again.stderrText, again.exitCode, again.workerTimedOut, session));
     }
     const endTime = new Date().toISOString();
     const effectiveConversationId = parsed.conversationId ?? job.conversationId;

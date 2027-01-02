@@ -12,7 +12,7 @@ const SUBMODULE_TIMEOUT_MS = 120_000;
 /** Whole paths: the worker runs it in its own worktree, where bun may not be on PATH. */
 const FIND_CMD = `'${process.execPath}' '${CREW_TS}' skills find`;
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -299,29 +299,19 @@ function canonicalSkillFile(path: string, worktree: string): string {
   return canonicalizePath(isAbsolute(home) ? home : join(worktree, home));
 }
 
-/** The transcript Claude Code kept of a session on this machine, one JSON object a line. Null when there is none to read. */
-export function readTranscript(sessionId: string | null): string | null {
-  if (!sessionId) return null;
-  try {
-    const projects = join(claudeDir(), "projects");
-    const folder = readdirSync(projects).find((d) => existsSync(join(projects, d, `${sessionId}.jsonl`)));
-    return folder === undefined ? null : readFileSync(join(projects, folder, `${sessionId}.jsonl`), "utf8");
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The skills a finished claude job opened (its SKILL.md read by Read, Bash or the Skill tool, without an error), from
  * the session's transcript: the ones it was given and any it found itself. Null when there is no transcript to read.
  */
 export function openedSkills(sessionId: string | null, worktree: string, given: JobSkill[]): string[] | null {
-  const transcript = readTranscript(sessionId);
-  if (transcript === null) return null;
+  if (!sessionId) return null;
   try {
+    const projects = join(claudeDir(), "projects");
+    const folder = readdirSync(projects).find((d) => existsSync(join(projects, d, `${sessionId}.jsonl`)));
+    if (folder === undefined) return null;
     const files = given.map((s) => ({ name: s.name, file: canonicalizePath(s.path) }));
     const opened = new Set<string>();
-    for (const call of toolCalls(transcript)) {
+    for (const call of toolCalls(readFileSync(join(projects, folder, `${sessionId}.jsonl`), "utf8"))) {
       if (call.name === "Skill") {
         opened.add(String(call.input.skill));
         continue;

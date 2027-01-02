@@ -1,45 +1,52 @@
-/** The report of a review whose last message is not the report. */
+/** A review that ends without a verdict is asked for it once, in its own session. */
 import { GATES, type GateName, hasRole, readVerdict } from "./gate.ts";
-import { isRecord, readTranscript } from "./skills.ts";
+import type { UsageMetrics } from "./types.ts";
+import type { ParsedWorkerOutput } from "./worker.ts";
 
-/** Words with which an agent takes its verdict back. After them a PASS is not restored; a FAIL still is. */
-const SECOND_THOUGHTS = /\b(?:fail|incorrect|correction|mistake|withdraw|withdrew|retract|wrong)/i;
-
-/** What the agent itself wrote since `since` (ISO), oldest first: no tool calls, and nothing of its own subagents. */
-function messages(transcript: string, since: string): string[] {
-  const texts: string[] = [];
-  for (const line of transcript.split("\n")) {
-    if (!line.includes('"text"')) continue;
-    let entry: unknown;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isRecord(entry) || entry.type !== "assistant" || entry.isSidechain === true) continue;
-    if (typeof entry.timestamp !== "string" || !(Date.parse(entry.timestamp) >= Date.parse(since))) continue;
-    const content = isRecord(entry.message) && Array.isArray(entry.message.content) ? (entry.message.content as unknown[]) : [];
-    for (const part of content) {
-      if (isRecord(part) && part.type === "text" && typeof part.text === "string" && part.text.trim()) texts.push(part.text.trim());
-    }
-  }
-  return texts;
-}
+/** The second turn only repeats a report. */
+export const ASK_AGAIN_MS = 5 * 60_000;
 
 /**
- * Claude Code gives only an agent's last message. When a background command ends after the report, the agent is woken,
- * says a word about it, and that word would stand in place of the verdict the merge gate reads. So for the roles a gate
- * reads, a last message without a verdict is put below the newest message of this run that starts with one.
+ * The agent is asked, never its older messages: only it knows whether a verdict still stands after what it saw since.
+ * `claude -p` gives only the last message, so a word said after the report (a background command woke the agent) hides it.
  */
-export function reportWithVerdict(role: string, last: string, sessionId: string | null, since: string): string {
-  if (!(Object.keys(GATES) as GateName[]).some((gate) => hasRole(role, gate)) || readVerdict(last)) return last;
-  const said = messages(readTranscript(sessionId) ?? "", since);
-  const at = said.findLastIndex((text) => readVerdict(text) !== null);
-  const report = said[at];
-  if (report === undefined) return last;
-  const after = said.slice(at + 1);
-  if (after.at(-1) !== last.trim()) after.push(last.trim());
-  const later = after.join("\n\n");
-  if (readVerdict(report)?.pass && SECOND_THOUGHTS.test(later)) return last;
-  return `${report}\n\n---\nSaid after the report (the runner put the report back in front, so its verdict counts):\n\n${later}`;
+export const ASK_AGAIN = `Your last message does not start with a verdict, and the merge gate reads only the first line of your last message.
+Send your whole report again as one message. Its first line is exactly \`Verdict: PASS <full sha>\` or \`Verdict: FAIL <full sha>\`:
+the verdict you hold now, with everything you have seen since the report, also what a command that ended later showed.
+If you did not finish the check, or no longer stand by a verdict, give no verdict line and say why.
+Start nothing new.
+`;
+
+function gives(out: ParsedWorkerOutput): boolean {
+  return !out.isError && !out.timedOut && out.resultText.trim() !== "";
+}
+
+/** Whether a finished worker owes a verdict that a merge gate reads, and its last message has none. */
+export function owesVerdict(role: string, out: ParsedWorkerOutput): boolean {
+  return gives(out) && (Object.keys(GATES) as GateName[]).some((gate) => hasRole(role, gate)) && !readVerdict(out.resultText);
+}
+
+function sum(a: UsageMetrics | null, b: UsageMetrics | null): UsageMetrics | null {
+  if (!a || !b) return a ?? b;
+  const total: UsageMetrics = { ...a };
+  for (const [key, value] of Object.entries(b)) {
+    const before = total[key];
+    total[key] = typeof value === "number" && typeof before === "number" ? before + value : value;
+  }
+  return total;
+}
+
+/** The answer that counts after asking: the second one when it has a verdict, else the first as it was. Both are paid for. */
+export function afterAsking(first: ParsedWorkerOutput, second: ParsedWorkerOutput): ParsedWorkerOutput {
+  const before = first.resultText.trim();
+  const answer = gives(second) ? second.resultText.trim() : "";
+  const resultText = readVerdict(answer)
+    ? `${answer}\n\n---\nThe runner asked for this report, because the last message had no verdict. That message was:\n\n${before}`
+    : `${before}\n\n---\nThe runner asked once more for a verdict, and none came.${answer ? ` The answer was:\n\n${answer}` : ""}`;
+  return {
+    ...first,
+    resultText,
+    usage: sum(first.usage, second.usage),
+    turns: first.turns == null && second.turns == null ? null : (first.turns ?? 0) + (second.turns ?? 0),
+  };
 }
