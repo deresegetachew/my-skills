@@ -13,6 +13,7 @@ export const ASK_AGAIN_MS = 5 * 60_000;
 export const ASK_AGAIN = `Your last message does not start with a verdict, and the merge gate reads only the first line of your last message.
 Send your whole report again as one message. Its first line is exactly \`Verdict: PASS <full sha>\` or \`Verdict: FAIL <full sha>\`:
 the verdict you hold now, with everything you have seen since the report, also what a command that ended later showed.
+Commands you left running were stopped: what they had not shown yet counts as not checked.
 If you did not finish the check, or no longer stand by a verdict, give no verdict line and say why.
 Start nothing new.
 `;
@@ -26,6 +27,7 @@ export function owesVerdict(role: string, out: ParsedWorkerOutput): boolean {
   return gives(out) && (Object.keys(GATES) as GateName[]).some((gate) => hasRole(role, gate)) && !readVerdict(out.resultText);
 }
 
+/** Tokens are reported per run, but a resumed session's cost is that of the whole session so far (measured, 2 Jan 2027). */
 function sum(a: UsageMetrics | null, b: UsageMetrics | null): UsageMetrics | null {
   if (!a || !b) return a ?? b;
   const total: UsageMetrics = { ...a };
@@ -33,6 +35,8 @@ function sum(a: UsageMetrics | null, b: UsageMetrics | null): UsageMetrics | nul
     const before = total[key];
     total[key] = typeof value === "number" && typeof before === "number" ? before + value : value;
   }
+  const costs = [a.total_cost_usd, b.total_cost_usd].filter((cost) => cost !== undefined);
+  if (costs.length > 0) total.total_cost_usd = Math.max(...costs);
   return total;
 }
 

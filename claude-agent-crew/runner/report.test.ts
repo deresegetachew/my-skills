@@ -17,6 +17,7 @@ interface Ran {
   out: string;
   status: string;
   costUsd: number | undefined;
+  outputTokens: number | undefined;
   /** What the second run was asked, and its arguments; null when there was none. */
   asked: { prompt: string; args: string[] } | null;
   session: string;
@@ -34,9 +35,10 @@ function run(role: string, last: string, again: string | null = "", lastFails = 
   for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x"]]) {
     if (Bun.spawnSync(["git", ...args], { cwd: repo, env }).exitCode !== 0) throw new Error(`git ${args.join(" ")}`);
   }
-  const answer = (text: string | null, fails: boolean): string => JSON.stringify({ type: "result", is_error: fails, result: text ?? "no", session_id: "SID", total_cost_usd: 0.5 });
-  writeFileSync(join(root, "first"), answer(last, lastFails));
-  writeFileSync(join(root, "again"), answer(again, again === null));
+  const answer = (text: string | null, fails: boolean, cost: number): string =>
+    JSON.stringify({ type: "result", is_error: fails, result: text ?? "no", session_id: "SID", total_cost_usd: cost, usage: { output_tokens: 10 } });
+  writeFileSync(join(root, "first"), answer(last, lastFails, 0.5));
+  writeFileSync(join(root, "again"), answer(again, again === null, 0.75));
   writeFileSync(join(root, "bin", "claude"), `#!/usr/bin/env bash
 n=first
 for a in "$@"; do [ "$a" = --resume ] && n=again; done
@@ -54,10 +56,11 @@ sed "s/SID/$sid/" "${root}/$n"
   if (!id) throw new Error(`crew run: ${ran.stdout.toString()}${ran.stderr.toString()}`);
   const out = crew(["result", id]).stdout.toString().trim();
   const record = JSON.parse(readFileSync(join(repo, ".crew", "jobs", `${id}.json`), "utf8")) as { status: string; costUsd?: number };
+  const usage = JSON.parse(readFileSync(join(repo, ".crew", "usage.jsonl"), "utf8").trim()) as { usage: { output_tokens?: number } };
   const asked = existsSync(join(root, "args-again"))
     ? { prompt: readFileSync(join(root, "stdin-again"), "utf8"), args: readFileSync(join(root, "args-again"), "utf8").split("\0") }
     : null;
-  return { first: out.split("\n", 1)[0] ?? "", out, status: record.status, costUsd: record.costUsd, asked, session: readFileSync(join(root, "sid-first"), "utf8").trim() };
+  return { first: out.split("\n", 1)[0] ?? "", out, status: record.status, costUsd: record.costUsd, outputTokens: usage.usage.output_tokens, asked, session: readFileSync(join(root, "sid-first"), "utf8").trim() };
 }
 
 const PASS = `Verdict: PASS ${SHA}\n\nAll good.`;
@@ -71,7 +74,8 @@ test("a review whose last message has no verdict is asked for it once, in its ow
     expect(r.out).toContain("All good.");
     expect(r.out).toContain(WOKEN); // what it said before is not lost
     expect(r.status).toBe("done");
-    expect(r.costUsd).toBe(1); // both runs are paid for
+    expect(r.costUsd).toBe(0.75); // a resumed session reports its cost as a whole
+    expect(r.outputTokens).toBe(20); // but its tokens per run
     expect(r.asked?.args[(r.asked?.args.indexOf("--resume") ?? -1) + 1]).toBe(r.session);
     expect(r.asked?.args).toContain("--disallowedTools"); // still read-only
     expect(r.asked?.prompt).toContain("the verdict you hold now");
