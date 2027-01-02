@@ -686,7 +686,7 @@ async function startJob(repoRoot: string, args: string[]): Promise<number> {
     let res: SshResult;
     try {
       // A start fetches the branch and makes a worktree, which takes a busy machine longer than any other call.
-      res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget }, { extraMs: 2 * envMs("CREW_SSH_TIMEOUT_MS", 60_000) });
+      res = runSsh(sshCmd, { code: "SSH_START_FAILED", what: `starting a ${role} job`, target: machineTarget }, { extraMs: envMs("CREW_SSH_TIMEOUT_MS", 60_000) / 2 });
     } catch (err) {
       if (err instanceof CrewCliError) throw callOff(remoteJob, err.message);
       throw err;
@@ -1554,27 +1554,65 @@ function cmdResult(repoRoot: string, args: string[]): number {
 /** What ssh itself exits with when it cannot connect or loses the connection. */
 const SSH_LOST = 255;
 
+interface RemoteJob {
+  id: string;
+  machineName: string;
+  machineTarget: string;
+  remotePath: string;
+}
+
+/** Calls a job off on its machine, started or not: "off", how it had already ended, or null when the machine gave no answer. */
+function callOffThere(job: RemoteJob): "off" | { ended: string } | null {
+  const cmd = buildSshCrewCommand({ sshCommand: job.machineTarget, remotePath: job.remotePath, crewArgs: ["cancel", "--not-started", job.id] });
+  try {
+    // With the start before it this stays below two minutes, where many callers stop a command.
+    const res = runSsh(cmd, { code: "SSH_START_FAILED", what: `calling off job "${job.id}"`, target: job.machineTarget }, { maxMs: 25_000 });
+    if (res.exitCode === 0) return "off";
+    const ended = /"code":"JOB_NOT_RUNNING".*\(?status:? \\?"?(done|error|canceled|attention)/.exec(res.stderr.toString())?.[1];
+    return ended === undefined ? null : ended === "canceled" ? "off" : { ended };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A start whose answer never came may have started the job all the same, and nobody here would know its number. So it
- * is called off by the number it was given, and the error says whether that worked.
+ * is called off by the number it was given, and the error says what came of it.
  */
-function callOff(job: { id: string; machineName: string; machineTarget: string; remotePath: string }, why: string): CrewCliError {
-  const cmd = buildSshCrewCommand({ sshCommand: job.machineTarget, remotePath: job.remotePath, crewArgs: ["cancel", "--not-started", job.id] });
-  let done = false;
-  try {
-    const res = runSsh(cmd, { code: "SSH_START_FAILED", what: `calling off job "${job.id}"`, target: job.machineTarget });
-    done = res.exitCode === 0 || /"code":"JOB_NOT_RUNNING"/.test(res.stderr.toString());
-  } catch {
-    // said below
+function callOff(job: RemoteJob, why: string): CrewCliError {
+  const { id, machineName: on } = job;
+  const seen = callOffThere(job);
+  if (seen === "off") {
+    return new CrewCliError("SSH_START_FAILED", `${why} The job was called off on "${on}", so nothing of it runs there.`, `Look at how busy ${on} is, then start the job again.`);
   }
-  return done
-    ? new CrewCliError("SSH_START_FAILED", `${why} The job was called off on "${job.machineName}", so nothing of it runs there.`, `Look at how busy ${job.machineName} is, then start the job again.`)
-    : new CrewCliError("SSH_START_FAILED", `${why} It could not be called off either: it may be running on "${job.machineName}" as ${job.id}.`, `Verify SSH connectivity (${job.machineTarget}) and that ${job.remotePath} exists on ${job.machineName}. When it answers, run this before you start the job again: ${[...cmd.slice(0, -1), shellQuote(cmd.at(-1) ?? "")].join(" ")}`);
+  if (seen) {
+    return new CrewCliError("SSH_START_FAILED", `${why} The job had started all the same and has already ended on "${on}" (${id}, status: ${seen.ended}).`, `Look at what it did before you start it again: \`result ${id}\`, run in ${job.remotePath} on ${on}.`);
+  }
+  return new CrewCliError(
+    "SSH_START_FAILED",
+    `${why} It could not be called off either: if the start reached "${on}", the job runs there as ${id}.`,
+    `Verify SSH connectivity (${job.machineTarget}) and that ${job.remotePath} exists on ${on}. When it answers, run this before you start the job again: ${RUNNER_CMD} cancel ${id} --on ${on}`,
+  );
+}
+
+/** `cancel <id> --on <machine>`: for a job this machine has no record of, since its start gave no answer. */
+function cancelOn(repoRoot: string, id: string, machineName: string): number {
+  assertValidJobId(id);
+  const config = readCrewConfig(repoRoot);
+  const [machineTarget, remotePath] = [config.machines?.[machineName], config.paths?.[machineName]];
+  if (!machineTarget || machineTarget === "local" || !remotePath) {
+    throw new CrewCliError("UNKNOWN_MACHINE", `"${machineName}" is not another machine with a path in .claude/crew.json.`, `Use one of: ${Object.keys(config.paths ?? {}).join(", ") || "none"}.`);
+  }
+  const seen = callOffThere({ id, machineName, machineTarget, remotePath });
+  if (seen === null) throw new CrewCliError("SSH_EXEC_FAILED", `"${machineName}" did not call job "${id}" off.`, `Verify SSH connectivity (${machineTarget}), then run it again.`);
+  console.log(seen === "off" ? `Job ${id} does not run on ${machineName}.` : `Job ${id} had already ended on ${machineName} (status: ${seen.ended}).`);
+  return 0;
 }
 
 async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
   const { positionals, flags, help } = parseFlags(args, {
     booleanFlags: ["not-started"],
+    valueFlags: ["on"],
     maxPositionals: 1,
     usage: `Run: ${RUNNER_CMD} cancel <job-id>`,
   });
@@ -1592,6 +1630,8 @@ async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
     );
   }
 
+  const on = stringFlag(flags, "on");
+  if (on !== undefined) return cancelOn(repoRoot, jobId, on);
   if (flags.has("not-started")) {
     // For a job whose start may still be on its way: the mark stays, so a start or a supervisor that comes later stops at it.
     ensureCrewDirs(repoRoot);

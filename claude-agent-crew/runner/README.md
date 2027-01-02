@@ -18,7 +18,7 @@ and Ponytail prompt ideas.
 | `wait <job-id> [--timeout 10m]` | Blocks until the job leaves `running` or the timeout passes. |
 | `status [job-id]` | One job in detail, or the list when no id is given. |
 | `result <job-id>` | Prints the worker's final answer (first line `Status: DONE` / `ATTENTION` / ...). A Claude review or design check whose last message has no verdict is asked for it once, in its own session (five minutes at most, on top of `--timeout`; the job's turn and cost limits are passed again); `result` then shows the answer and, below it, the message before. |
-| `cancel <job-id>` | SIGTERM, then SIGKILL, to the job's whole process group. |
+| `cancel <job-id> [--on <machine>]` | SIGTERM, then SIGKILL, to the job's whole process group. `--on` is for a job this machine has no record of, because its remote start gave no answer. |
 | `list` | One line per job. Running remote jobs are refreshed over ssh first (best effort). |
 | `skills find <words>` / `skills list --role <role> [--paths <a,b>] [--brief <file>]` / `skills check` / `skills usage` | Which installed skill fits, what a job would get, what is wrong, what jobs opened (see "Skill routes"). |
 | `clean` | Stops what finished jobs left running, and removes worktrees that are safe to remove (see below). |
@@ -553,8 +553,8 @@ those are not found.
   already be on the remote. A brief anywhere else (such as the orchestrator's scratch folder) is copied over ssh to
   `.crew/briefs/` in the remote repo first.
   Every ssh call has a timeout (`CREW_SSH_TIMEOUT_MS`, default 60 s; `wait` adds its own `--timeout`, and
-  a remote `start` gets three times as long). When a remote start gives no answer, its job is called off on that machine by
-  the number this one gave it, and the error says so; if that fails too, it names the job and the command to run later.
+  a remote `start` gets half as long again). When a remote start gives no answer, its job is called off on that machine by
+  the number this one gave it, and the error says so; if that fails too, it names the job and the command to run later (`cancel <id> --on <machine>`).
 - Environment knobs, mainly for tests: `CREW_LOCK_WAIT_MS` (default 5000), `CREW_PID_GRACE_MS`,
   `CREW_SSH_TIMEOUT_MS`, `CREW_QUEUE_POLL_MS`; for `merge-when-green` and `ci`: `CREW_POLL_MS` (time between looks, default 30000),
   `CREW_GH_RETRY_MS` (time between tries of a failed `gh` call, default 10000), `CREW_GH_TIMEOUT_MS` (one `gh`

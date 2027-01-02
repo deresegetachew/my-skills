@@ -18,6 +18,8 @@ interface Machines {
   root: string;
   /** What the other machine's runner recorded, by job id. */
   there: () => Record<string, { status: string }>;
+  /** Runs a command of the runner on this machine. */
+  crew: (args: string[]) => { stdout: Buffer; stderr: Buffer };
   start: () => { code: number; err: { code: string; message: string; fix: string } };
 }
 
@@ -33,7 +35,7 @@ function machines(onStart: string, onCancel = 'bash -c "$cmd"'): Machines {
   const home = join(root, "home");
   for (const dir of [join(here, ".claude"), join(root, "bin"), join(home, ".claude", "skills")]) mkdirSync(dir, { recursive: true });
   symlinkSync(dirname(import.meta.dir), join(home, ".claude", "skills", "claude-agent-crew"));
-  const env: Record<string, string | undefined> = { ...process.env, HOME: home, CREW_SSH_TIMEOUT_MS: "1500", PATH: `${join(root, "bin")}:${dirname(process.execPath)}:${process.env.PATH ?? ""}` };
+  const env: Record<string, string | undefined> = { ...process.env, HOME: home, CREW_SSH_TIMEOUT_MS: "4000", PATH: `${join(root, "bin")}:${dirname(process.execPath)}:${process.env.PATH ?? ""}` };
   writeFileSync(join(here, ".claude", "crew.json"), JSON.stringify({ roles: { far: { worker: "agy", machine: "pc" } }, machines: { pc: "ssh u@pc" }, paths: { pc: there } }));
   const git = (args: string[], cwd: string): void => {
     const r = Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, env, stderr: "pipe" });
@@ -58,6 +60,7 @@ esac
   return {
     root,
     there: () => Object.fromEntries((existsSync(jobs) ? readdirSync(jobs) : []).filter((f) => f.endsWith(".json")).map((f) => [f.slice(0, -5), JSON.parse(readFileSync(join(jobs, f), "utf8")) as { status: string }])),
+    crew: (args) => Bun.spawnSync([process.execPath, CREW_TS, ...args], { cwd: here, env, stdout: "pipe", stderr: "pipe" }),
     start: () => {
       const p = Bun.spawnSync([process.execPath, CREW_TS, "start", "--role", "far", "--brief", join(root, "brief.md")], { cwd: here, env, stdout: "pipe", stderr: "pipe" });
       return { code: p.exitCode ?? 1, err: JSON.parse(p.stderr.toString().trim() || "{}") as { code: string; message: string; fix: string } };
@@ -75,7 +78,7 @@ const alive = (pid: number): boolean => {
 };
 
 test("a job that started, whose answer came too late, is stopped there, and the error says so", () => {
-  const m = machines('bash -c "$cmd" > /dev/null; exec sleep 6');
+  const m = machines('bash -c "$cmd" > /dev/null; exec sleep 9');
   const r = m.start();
   expect([r.code, r.err.code]).toEqual([1, "SSH_START_FAILED"]);
   expect(r.err.message).toContain("timed out");
@@ -85,7 +88,7 @@ test("a job that started, whose answer came too late, is stopped there, and the 
 });
 
 test("a start that only arrives after the call-off starts nothing", async () => {
-  const m = machines(`( sleep 7; bash -c "$cmd" > "$(dirname "$0")/../late" 2>&1; echo over >> "$(dirname "$0")/../late" ) > /dev/null 2>&1 & exec sleep 6`);
+  const m = machines(`( sleep 12; bash -c "$cmd" > "$(dirname "$0")/../late" 2>&1; echo over >> "$(dirname "$0")/../late" ) > /dev/null 2>&1 & exec sleep 9`);
   expect(m.start().err.message).toContain("was called off");
   const late = join(m.root, "late");
   for (let n = 0; n < 100 && !(existsSync(late) && readFileSync(late, "utf8").includes("over")); n++) await Bun.sleep(200);
@@ -94,17 +97,26 @@ test("a start that only arrives after the call-off starts nothing", async () => 
   expect(existsSync(join(m.root, "worker"))).toBe(false);
 });
 
-test("a lost connection is called off too; when that fails, the error names the job and the command that stops it", () => {
+test("when the call-off fails too, the error names the job and a command that stops it once the machine answers", () => {
   const m = machines('bash -c "$cmd" > /dev/null; exit 255', "exit 255");
   const r = m.start();
-  const [id] = Object.keys(m.there());
+  const [id = ""] = Object.keys(m.there());
   expect(r.err.code).toBe("SSH_START_FAILED");
-  expect(r.err.message).toContain(`may be running on "pc" as ${id}`);
-  expect(m.there()[id ?? ""]?.status).toBe("running");
-  // The command it names really stops the job, once the machine answers.
-  const command = r.err.fix.slice(r.err.fix.indexOf("ssh u@pc "));
+  expect(r.err.message).toContain(`if the start reached "pc", the job runs there as ${id}`);
+  expect(r.err.fix).toEndWith(` cancel ${id} --on pc`);
+  expect(m.there()[id]?.status).toBe("running");
+  expect(m.crew(["cancel", id, "--on", "pc"]).stderr.toString()).toContain("SSH_EXEC_FAILED"); // still away: nothing is claimed
   writeFileSync(join(m.root, "bin", "ssh"), '#!/usr/bin/env bash\nexec bash -c "${@: -1}"\n');
-  const done = Bun.spawnSync(["bash", "-c", command], { env: { ...process.env, HOME: join(m.root, "home"), PATH: `${join(m.root, "bin")}:${dirname(process.execPath)}:${process.env.PATH ?? ""}` }, stderr: "pipe" });
-  expect(done.stderr.toString()).toBe("");
-  expect(m.there()[id ?? ""]?.status).toBe("canceled");
+  expect(m.crew(["cancel", id, "--on", "pc"]).stdout.toString()).toContain(`Job ${id} does not run on pc.`);
+  expect(m.there()[id]?.status).toBe("canceled");
+});
+
+test("a job that had already ended there is not said to be called off", () => {
+  const m = machines('bash -c "$cmd" > /dev/null; sleep 2; exit 255');
+  writeFileSync(join(m.root, "bin", "agy"), `#!/usr/bin/env bash\necho '{"result":"Status: DONE","conversation_id":"c"}'\n`);
+  const r = m.start();
+  const [id = ""] = Object.keys(m.there());
+  expect(m.there()[id]?.status).toBe("done");
+  expect(r.err.message).toContain(`has already ended on "pc" (${id}, status: done)`);
+  expect(r.err.message).not.toContain("called off");
 });
