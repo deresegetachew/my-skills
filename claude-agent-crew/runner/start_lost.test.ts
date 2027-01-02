@@ -98,21 +98,21 @@ test("a start that only arrives after the call-off starts nothing", async () => 
 });
 
 test("when the call-off fails too, the error names the job and a command that stops it once the machine answers", () => {
-  const m = machines('bash -c "$cmd" > /dev/null; exit 255', "exit 255");
+  const m = machines('bash -c "$cmd" > /dev/null; exit 255', "echo no route to pc >&2; exit 255");
   const r = m.start();
   const [id = ""] = Object.keys(m.there());
   expect(r.err.code).toBe("SSH_START_FAILED");
   expect(r.err.message).toContain(`if the start reached "pc", the job runs there as ${id}`);
   expect(r.err.fix).toEndWith(` cancel ${id} --on pc`);
   expect(m.there()[id]?.status).toBe("running");
-  expect(m.crew(["cancel", id, "--on", "pc"]).stderr.toString()).toContain("SSH_EXEC_FAILED"); // still away: nothing is claimed
+  expect(m.crew(["cancel", id, "--on", "pc"]).stderr.toString()).toMatch(/SSH_EXEC_FAILED.*no route to pc/); // still away: nothing is claimed
   writeFileSync(join(m.root, "bin", "ssh"), '#!/usr/bin/env bash\nexec bash -c "${@: -1}"\n');
   expect(m.crew(["cancel", id, "--on", "pc"]).stdout.toString()).toContain(`Job ${id} does not run on pc.`);
   expect(m.there()[id]?.status).toBe("canceled");
 });
 
 test("a job that had already ended there is not said to be called off", () => {
-  const m = machines('bash -c "$cmd" > /dev/null; sleep 2; exit 255');
+  const m = machines('bash -c "$cmd" > /dev/null; for _ in $(seq 50); do grep -qs \'"status": "done"\' "$(dirname "$0")"/../there/.crew/jobs/*.json && break; sleep 0.1; done; exit 255');
   writeFileSync(join(m.root, "bin", "agy"), `#!/usr/bin/env bash\necho '{"result":"Status: DONE","conversation_id":"c"}'\n`);
   const r = m.start();
   const [id = ""] = Object.keys(m.there());

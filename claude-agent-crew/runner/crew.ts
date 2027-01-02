@@ -1561,17 +1561,18 @@ interface RemoteJob {
   remotePath: string;
 }
 
-/** Calls a job off on its machine, started or not: "off", how it had already ended, or null when the machine gave no answer. */
-function callOffThere(job: RemoteJob): "off" | { ended: string } | null {
+/** Calls a job off on its machine, started or not: "off", how it had already ended, or why it is not known to be off. */
+function callOffThere(job: RemoteJob): "off" | { ended: string } | { failed: string } {
   const cmd = buildSshCrewCommand({ sshCommand: job.machineTarget, remotePath: job.remotePath, crewArgs: ["cancel", "--not-started", job.id] });
   try {
-    // With the start before it this stays below two minutes, where many callers stop a command.
+    // Short, since many callers stop a command after two minutes, and the start before it took most of that.
     const res = runSsh(cmd, { code: "SSH_START_FAILED", what: `calling off job "${job.id}"`, target: job.machineTarget }, { maxMs: 25_000 });
     if (res.exitCode === 0) return "off";
     const ended = /"code":"JOB_NOT_RUNNING".*\(?status:? \\?"?(done|error|canceled|attention)/.exec(res.stderr.toString())?.[1];
-    return ended === undefined ? null : ended === "canceled" ? "off" : { ended };
-  } catch {
-    return null;
+    if (ended === undefined) return { failed: res.stderr.toString().trim() || `exit ${res.exitCode}` };
+    return ended === "canceled" ? "off" : { ended };
+  } catch (err) {
+    return { failed: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -1585,12 +1586,12 @@ function callOff(job: RemoteJob, why: string): CrewCliError {
   if (seen === "off") {
     return new CrewCliError("SSH_START_FAILED", `${why} The job was called off on "${on}", so nothing of it runs there.`, `Look at how busy ${on} is, then start the job again.`);
   }
-  if (seen) {
+  if ("ended" in seen) {
     return new CrewCliError("SSH_START_FAILED", `${why} The job had started all the same and has already ended on "${on}" (${id}, status: ${seen.ended}).`, `Look at what it did before you start it again: \`result ${id}\`, run in ${job.remotePath} on ${on}.`);
   }
   return new CrewCliError(
     "SSH_START_FAILED",
-    `${why} It could not be called off either: if the start reached "${on}", the job runs there as ${id}.`,
+    `${why} It could not be called off either (${seen.failed}): if the start reached "${on}", the job runs there as ${id}.`,
     `Verify SSH connectivity (${job.machineTarget}) and that ${job.remotePath} exists on ${on}. When it answers, run this before you start the job again: ${RUNNER_CMD} cancel ${id} --on ${on}`,
   );
 }
@@ -1604,7 +1605,9 @@ function cancelOn(repoRoot: string, id: string, machineName: string): number {
     throw new CrewCliError("UNKNOWN_MACHINE", `"${machineName}" is not another machine with a path in .claude/crew.json.`, `Use one of: ${Object.keys(config.paths ?? {}).join(", ") || "none"}.`);
   }
   const seen = callOffThere({ id, machineName, machineTarget, remotePath });
-  if (seen === null) throw new CrewCliError("SSH_EXEC_FAILED", `"${machineName}" did not call job "${id}" off.`, `Verify SSH connectivity (${machineTarget}), then run it again.`);
+  if (seen !== "off" && "failed" in seen) {
+    throw new CrewCliError("SSH_EXEC_FAILED", `"${machineName}" did not call job "${id}" off: ${seen.failed}`, `Do what that says, or verify SSH connectivity (${machineTarget}), then run it again.`);
+  }
   console.log(seen === "off" ? `Job ${id} does not run on ${machineName}.` : `Job ${id} had already ended on ${machineName} (status: ${seen.ended}).`);
   return 0;
 }
@@ -1614,7 +1617,7 @@ async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
     booleanFlags: ["not-started"],
     valueFlags: ["on"],
     maxPositionals: 1,
-    usage: `Run: ${RUNNER_CMD} cancel <job-id>`,
+    usage: `Run: ${RUNNER_CMD} cancel <job-id> [--on <machine>]`,
   });
   if (help) {
     printHelp();
@@ -1626,7 +1629,7 @@ async function cmdCancel(repoRoot: string, args: string[]): Promise<number> {
     throw new CrewCliError(
       "MISSING_JOB_ID",
       "Missing required <job-id> argument.",
-      `Run: ${RUNNER_CMD} cancel <job-id>`,
+      `Run: ${RUNNER_CMD} cancel <job-id> [--on <machine>]`,
     );
   }
 
@@ -1913,7 +1916,7 @@ Commands:
   wait <job-id> [--timeout 10m]
   status [job-id]
   result <job-id>
-  cancel <job-id>
+  cancel <job-id> [--on <machine>]
   list
   clean
   ${RUN_USAGE}
